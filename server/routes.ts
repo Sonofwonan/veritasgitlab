@@ -26,6 +26,13 @@ import { registerRecoveryRequests } from "./security/recovery-requests";
 import { registerClientSettings } from "./client-settings";
 import { destroySession, finishLogin, regenerateSession, saveSession } from "./security/session";
 import { institutionalDestinationSchema } from "@shared/institutional-destination";
+import { setupAdminAuth } from "./admin-auth";
+import {
+  recordTransactionAudit,
+  registerAdminLedgerRoutes,
+  reviewApproveClientRequestSchema,
+  reviewRejectSchema,
+} from "./admin-ledger";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -173,12 +180,8 @@ export async function registerRoutes(
   const requireFundsAccess = fundsAccessGuard(pool);
   const requireFundsAccessOrDeposit = fundsAccessGuard(pool, true);
 
-  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "admin123";
-  const requireAdmin = (req: any, res: any, next: any) => {
-    const key = req.headers["x-admin-key"];
-    if (key !== ADMIN_PASSWORD) return res.status(401).json({ message: "Unauthorized" });
-    next();
-  };
+  const { requireAdmin, requireIdentifiedStaff } = await setupAdminAuth(app, pool);
+  registerAdminLedgerRoutes(app, pool, requireAdmin, requireIdentifiedStaff);
 
   await registerFeeRoutes(app, pool, requireAdmin, requireAuth);
   await registerHistoricalBalanceRoutes(app, pool, requireAdmin);
@@ -374,10 +377,19 @@ export async function registerRoutes(
             description: `External Deposit to ${accountLabel(toAccount)}`,
             transactionType: 'transfer',
             status: 'pending',
+            entryOrigin: 'client',
             isDemo: false,
           }).returning();
 
           return t;
+        });
+        await recordTransactionAudit(pool, {
+          transactionId: transaction?.id ?? null,
+          entryOrigin: "client",
+          action: "client_submitted",
+          actorType: "client",
+          actorName: (req.user as User).name,
+          reason: `Client submitted deposit request to ${accountLabel(toAccount)}`,
         });
         return res.status(201).json(transaction);
       }
@@ -411,6 +423,15 @@ export async function registerRoutes(
         );
       }
       
+      await recordTransactionAudit(pool, {
+        transactionId: transaction?.id ?? null,
+        entryOrigin: "client",
+        action: "client_submitted",
+        actorType: "client",
+        actorName: (req.user as User).name,
+        reason: isInternalTransfer ? "Client internal account transfer" : "Client transfer request",
+      });
+
       res.status(201).json({ 
         ...transaction,
         note: "Transfer Security Protocol Initiated. Status: PENDING. This transaction requires administrative verification and your subsequent attention to finalize. Please monitor your secure notifications for completion instructions."
@@ -615,10 +636,20 @@ export async function registerRoutes(
           transactionType: 'payment',
           status: 'pending',
           cashDebitDeferred: true,
+          entryOrigin: 'client',
           isDemo: false,
         }).returning();
 
         return t;
+      });
+
+      await recordTransactionAudit(pool, {
+        transactionId: transaction?.id ?? null,
+        entryOrigin: "client",
+        action: "client_submitted",
+        actorType: "client",
+        actorName: (req.user as User).name,
+        reason: "Client submitted wire / external payment request",
       });
 
       res.status(201).json(transaction);
@@ -839,13 +870,6 @@ export async function registerRoutes(
     }
   });
 
-  // Verify admin password
-  app.post("/api/admin/verify", (req, res) => {
-    const { password } = req.body;
-    if (password === ADMIN_PASSWORD) return res.json({ ok: true });
-    res.status(401).json({ message: "Invalid password" });
-  });
-
   // Platform stats
   app.get("/api/admin/stats", requireAdmin, async (req, res) => {
     try {
@@ -854,12 +878,18 @@ export async function registerRoutes(
       const [pendingCount] = await db.select({ count: sql<number>`count(*)` }).from(transactions).where(eq(transactions.status, "pending"));
       const [totalVolume] = await db.select({ sum: sql<string>`coalesce(sum(amount), 0)` }).from(transactions).where(eq(transactions.status, "completed"));
       const [totalAssets] = await db.select({ sum: sql<string>`coalesce(sum(balance), 0)` }).from(accounts);
+      let pendingSecondAdminCount = 0;
+      try {
+        const { rows } = await pool.query(`SELECT COUNT(*)::int AS count FROM admin_posting_requests WHERE status = 'pending_second_admin'`);
+        pendingSecondAdminCount = rows[0]?.count ?? 0;
+      } catch { /* ignore when DB mock */ }
       res.json({
-        userCount: Number(userCount.count),
-        txCount: Number(txCount.count),
-        pendingCount: Number(pendingCount.count),
-        totalVolume: totalVolume.sum,
-        totalAssets: totalAssets.sum,
+        userCount: Number(userCount?.count ?? 0),
+        txCount: Number(txCount?.count ?? 0),
+        pendingCount: Number(pendingCount?.count ?? 0),
+        pendingSecondAdminCount,
+        totalVolume: totalVolume?.sum ?? "0",
+        totalAssets: totalAssets?.sum ?? "0",
       });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
@@ -914,56 +944,73 @@ export async function registerRoutes(
     }
   });
 
-  // All transactions with user info
-  app.get("/api/admin/transactions", requireAdmin, async (req, res) => {
-    try {
-      const statusFilter = req.query.status as string | undefined;
-      const allTxns = await db.select().from(transactions).orderBy(desc(transactions.createdAt));
-      const filtered = statusFilter ? allTxns.filter(t => t.status === statusFilter) : allTxns;
-
-      // Enrich with user info via fromAccount
-      const enriched = await Promise.all(filtered.map(async (t) => {
-        let userName = "Unknown";
-        let userEmail = "";
-        if (t.fromAccountId) {
-          const [acc] = await db.select().from(accounts).where(eq(accounts.id, t.fromAccountId));
-          if (acc) {
-            const [u] = await db.select().from(users).where(eq(users.id, acc.userId));
-            if (u) { userName = u.name; userEmail = u.email; }
-          }
-        } else if (t.toAccountId) {
-          const [acc] = await db.select().from(accounts).where(eq(accounts.id, t.toAccountId));
-          if (acc) {
-            const [u] = await db.select().from(users).where(eq(users.id, acc.userId));
-            if (u) { userName = u.name; userEmail = u.email; }
-          }
-        }
-        return { ...t, userName, userEmail };
-      }));
-
-      res.json(enriched);
-    } catch (err: any) {
-      res.status(500).json({ message: err.message });
-    }
-  });
-
-  // Approve a pending transaction
+  // Approve a pending client transaction (after verifying real-world movement)
   app.post("/api/admin/transactions/:id/approve", requireAdmin, async (req, res) => {
     try {
-      if (!process.env.ADMIN_PASSWORD) return res.status(503).json({ message: "Payment verification is not configured" });
+      if (!req.adminStaff && !process.env.ADMIN_PASSWORD) {
+        return res.status(503).json({ message: "Payment verification is not configured" });
+      }
       const id = parseInt(req.params.id);
-      await approvePayment(pool,id);
+      let verificationNote: string | undefined;
+      if (req.adminStaff) {
+        const parsed = reviewApproveClientRequestSchema.parse(req.body);
+        verificationNote = parsed.verificationNote?.trim() || undefined;
+      } else if (req.body && typeof req.body.verificationNote === "string") {
+        verificationNote = req.body.verificationNote.trim() || undefined;
+      }
+
+      await approvePayment(pool, id);
+
+      const staffName = req.adminStaff
+        ? `${req.adminStaff.displayName} (@${req.adminStaff.username})`
+        : "Configured administrator";
+      const reasonText = verificationNote || "Real-world funds movement verified";
+
+      await pool.query(
+        `UPDATE transactions
+         SET approved_by_staff_id = $2,
+             approved_by_staff_name = $3,
+             approved_at = NOW(),
+             audit_reason = COALESCE(audit_reason, $4)
+         WHERE id = $1`,
+        [id, req.adminStaff?.id ?? null, staffName, reasonText],
+      );
+
+      await recordTransactionAudit(pool, {
+        transactionId: id,
+        entryOrigin: "client",
+        action: "request_approved",
+        actorType: "staff",
+        actorStaffId: req.adminStaff?.id ?? null,
+        actorName: staffName,
+        reason: reasonText,
+      });
 
       res.json({ ok: true, message: "Transaction approved" });
     } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Verification confirmation is required" });
+      }
       res.status(err instanceof FundsAccessError ? err.status : 500).json({ message: err instanceof FundsAccessError ? err.message : "Payment approval failed" });
     }
   });
 
-  // Reject a pending transaction
+  // Reject a pending client transaction (requires rejection reason for staff reviews)
   app.post("/api/admin/transactions/:id/reject", requireAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
+      let reason = "Rejected by administrator";
+      if (req.adminStaff) {
+        const parsed = reviewRejectSchema.parse(req.body);
+        reason = parsed.reason;
+      } else if (req.body && typeof req.body.reason === "string" && req.body.reason.trim()) {
+        reason = req.body.reason.trim().slice(0, 500);
+      }
+
+      const staffName = req.adminStaff
+        ? `${req.adminStaff.displayName} (@${req.adminStaff.username})`
+        : "Configured administrator";
+
       await db.transaction(async (tx) => {
         const [txn] = await tx.select().from(transactions).where(eq(transactions.id, id)).for("update");
         if (!txn) throw new FundsAccessError("Transaction not found",404);
@@ -975,12 +1022,32 @@ export async function registerRoutes(
             .where(eq(accounts.id, txn.fromAccountId));
         }
         await tx.update(transactions)
-          .set({ status: "failed" })
+          .set({
+            status: "failed",
+            adminNotes: reason,
+            approvedByStaffId: req.adminStaff?.id ?? null,
+            approvedByStaffName: staffName,
+            approvedAt: new Date(),
+            auditReason: reason,
+          } as any)
           .where(eq(transactions.id, id));
+      });
+
+      await recordTransactionAudit(pool, {
+        transactionId: id,
+        entryOrigin: "client",
+        action: "request_rejected",
+        actorType: "staff",
+        actorStaffId: req.adminStaff?.id ?? null,
+        actorName: staffName,
+        reason,
       });
 
       res.json({ ok: true, message: "Transaction rejected" });
     } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Rejection reason is required" });
+      }
       res.status(err instanceof FundsAccessError ? err.status : 500).json({ message: err.message });
     }
   });

@@ -7,10 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import {
-  Users, ArrowLeftRight, Clock, TrendingUp, CheckCircle2,
+  Users, ArrowLeftRight, Clock, CheckCircle2,
   XCircle, ShieldCheck, LogOut, Wallet, Eye, EyeOff,
   RefreshCw, DollarSign, Activity, FileText, ChevronDown, ChevronUp, Building2,
-  Lock, Unlock, Snowflake, Copy, History
+  Lock, Unlock, Snowflake, Copy, History, UserPlus, UserCheck, ShieldAlert, KeyRound
 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog as ShadDialog, DialogContent as ShadDialogContent, DialogHeader as ShadDialogHeader, DialogTitle as ShadDialogTitle, DialogFooter as ShadDialogFooter } from "@/components/ui/dialog";
@@ -21,9 +21,21 @@ import { ClientCurrencyPanel } from "@/components/admin/client-currency-panel";
 import { DebtRestrictionPanel } from "@/components/admin/debt-restriction-panel";
 import { HistoricalBalances } from "@/components/admin/historical-balances";
 import { AdminRecoveryRequests } from "@/components/admin/recovery-requests";
+import { AdminTransactions, type AdminStaff } from "@/components/admin/admin-transactions";
 import { destinationCountryName } from "@shared/institutional-destination";
 
-const SESSION_KEY = "vw_admin_key";
+type AdminAuthSession = {
+  token: string;
+  staff: AdminStaff | null;
+  legacyKeyMode: boolean;
+};
+
+type AdminAuthStatus = {
+  configured: boolean;
+  bootstrapRequired: boolean;
+  envPasswordConfigured: boolean;
+  staffCount: number;
+};
 
 function fmt(amount: string | number) {
   return formatCAD(amount);
@@ -34,6 +46,7 @@ function adminFetch(path: string, adminKey: string, options: RequestInit = {}) {
     ...options,
     headers: {
       "Content-Type": "application/json",
+      "Authorization": `Bearer ${adminKey}`,
       "x-admin-key": adminKey,
       ...(options.headers || {}),
     },
@@ -41,28 +54,93 @@ function adminFetch(path: string, adminKey: string, options: RequestInit = {}) {
 }
 
 // ─── Login Screen ─────────────────────────────────────────────────────────────
-function AdminLogin({ onLogin }: { onLogin: (key: string) => void }) {
+function AdminLogin({ onLogin }: { onLogin: (session: AdminAuthSession) => void }) {
+  const [mode, setMode] = useState<"staff" | "enroll" | "legacy">("staff");
+  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const { data: authStatus, isLoading: statusLoading } = useQuery<AdminAuthStatus>({
+    queryKey: ["/api/admin/auth/status"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/auth/status");
+      if (!res.ok) throw new Error("Unable to load administrator status");
+      return res.json();
+    },
+    staleTime: 0,
+  });
+
+  const effectiveMode: "bootstrap" | "staff" | "enroll" | "legacy" = authStatus?.bootstrapRequired
+    ? "bootstrap"
+    : authStatus && authStatus.staffCount === 0 && authStatus.envPasswordConfigured && mode === "staff"
+      ? "enroll"
+      : mode;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError("");
     try {
+      if (effectiveMode === "bootstrap") {
+        const res = await fetch("/api/admin/auth/bootstrap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, displayName, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data?.message || "Failed to create initial administrator.");
+          return;
+        }
+        onLogin({ token: data.token, staff: data.staff, legacyKeyMode: false });
+        return;
+      }
+
+      if (effectiveMode === "enroll") {
+        const res = await fetch("/api/admin/auth/enroll-with-master", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, displayName, password, adminPassword }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data?.message || "Failed to enroll staff administrator.");
+          return;
+        }
+        onLogin({ token: data.token, staff: data.staff, legacyKeyMode: false });
+        return;
+      }
+
+      if (effectiveMode === "legacy") {
+        const res = await fetch("/api/admin/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data?.message || "Incorrect admin credential.");
+          return;
+        }
+        onLogin({ token: password, staff: null, legacyKeyMode: true });
+        return;
+      }
+
       const res = await fetch("/api/admin/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ username, password }),
       });
-      if (res.ok) {
-        sessionStorage.setItem(SESSION_KEY, password);
-        onLogin(password);
-      } else {
-        setError("Incorrect password. Please try again.");
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data?.message || "Invalid staff credentials.");
+        return;
       }
+      onLogin({ token: data.token, staff: data.staff, legacyKeyMode: Boolean(data.legacyKeyMode) });
     } catch {
       setError("Connection error. Please try again.");
     } finally {
@@ -78,46 +156,173 @@ function AdminLogin({ onLogin }: { onLogin: (key: string) => void }) {
             <ShieldCheck className="w-8 h-8 text-primary" />
           </div>
           <h1 className="text-2xl font-bold text-white">Admin Portal</h1>
-          <p className="text-slate-400 mt-1 text-sm">Veritas Wealth</p>
+          <p className="text-slate-400 mt-1 text-sm">Veritas Wealth · Dual-Control Administration</p>
         </div>
 
         <Card className="bg-slate-800/50 border-slate-700 backdrop-blur">
-          <CardContent className="pt-6">
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-slate-300">Admin Password</label>
-                <div className="relative">
-                  <Input
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder="Enter admin password"
-                    className="bg-slate-700/50 border-slate-600 text-white placeholder:text-slate-500 pr-10"
-                    data-testid="input-admin-password"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(v => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
+          <CardContent className="pt-6 space-y-4">
+            {statusLoading ? (
+              <div className="flex items-center justify-center py-8 text-slate-400 text-sm">
+                <RefreshCw className="w-4 h-4 animate-spin mr-2" /> Checking administrator setup…
               </div>
-              {error && (
-                <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded-lg px-3 py-2">{error}</p>
-              )}
-              <Button
-                type="submit"
-                className="w-full"
-                disabled={!password || loading}
-                data-testid="button-admin-login"
-              >
-                {loading ? <RefreshCw className="w-4 h-4 mr-2 animate-spin" /> : <ShieldCheck className="w-4 h-4 mr-2" />}
-                Sign In to Admin
-              </Button>
-            </form>
+            ) : (
+              <>
+                {effectiveMode === "bootstrap" ? (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-1">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <UserPlus className="w-3.5 h-3.5" /> Initial Staff Administrator Setup
+                    </p>
+                    <p className="text-amber-200/80">
+                      No admin credential is configured yet. Create the first individual staff administrator account to lock down the portal. After signing in, enroll a second staff admin for dual-control posting approvals.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 p-1 rounded-lg bg-slate-900/60 border border-slate-700">
+                    {(authStatus?.staffCount ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => { setMode("staff"); setError(""); }}
+                        className={`flex-1 text-xs font-medium py-1.5 px-2.5 rounded-md transition-colors ${effectiveMode === "staff" ? "bg-primary text-white" : "text-slate-400 hover:text-white"}`}
+                      >
+                        Staff Sign In
+                      </button>
+                    )}
+                    {authStatus?.envPasswordConfigured && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => { setMode("enroll"); setError(""); }}
+                          className={`flex-1 text-xs font-medium py-1.5 px-2.5 rounded-md transition-colors ${effectiveMode === "enroll" ? "bg-primary text-white" : "text-slate-400 hover:text-white"}`}
+                        >
+                          Enroll Staff
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setMode("legacy"); setError(""); }}
+                          className={`flex-1 text-xs font-medium py-1.5 px-2.5 rounded-md transition-colors ${effectiveMode === "legacy" ? "bg-primary text-white" : "text-slate-400 hover:text-white"}`}
+                        >
+                          Admin Key
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {effectiveMode === "legacy" && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-200 flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                    <span>
+                      Shared Admin Key mode grants portal access to enroll staff, but cannot approve or post money movements until you sign in as an identified staff member.
+                    </span>
+                  </div>
+                )}
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  {(effectiveMode === "bootstrap" || effectiveMode === "enroll") && (
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-slate-300">Full Name (Audit Display Name)</label>
+                      <Input
+                        value={displayName}
+                        onChange={e => setDisplayName(e.target.value)}
+                        placeholder="e.g. Morgan Vance"
+                        className="bg-slate-700/50 border-slate-600 text-white placeholder:text-slate-500"
+                        data-testid="input-staff-display-name"
+                        autoFocus
+                      />
+                    </div>
+                  )}
+
+                  {effectiveMode !== "legacy" && (
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-slate-300">Staff Username</label>
+                      <Input
+                        value={username}
+                        onChange={e => setUsername(e.target.value)}
+                        placeholder="e.g. morgan.vance"
+                        className="bg-slate-700/50 border-slate-600 text-white placeholder:text-slate-500"
+                        data-testid="input-admin-username"
+                        autoFocus={effectiveMode === "staff"}
+                      />
+                    </div>
+                  )}
+
+                  {effectiveMode === "enroll" && (
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-slate-300">Configured Admin Password</label>
+                      <Input
+                        type="password"
+                        value={adminPassword}
+                        onChange={e => setAdminPassword(e.target.value)}
+                        placeholder="Shared ADMIN_PASSWORD from server config"
+                        className="bg-slate-700/50 border-slate-600 text-white placeholder:text-slate-500"
+                        data-testid="input-master-admin-password"
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-medium text-slate-300">
+                      {effectiveMode === "legacy"
+                        ? "Configured Admin Password"
+                        : effectiveMode === "staff"
+                          ? "Staff Password"
+                          : "Personal Staff Password (min 10 chars)"}
+                    </label>
+                    <div className="relative">
+                      <Input
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={e => setPassword(e.target.value)}
+                        placeholder={effectiveMode === "legacy" ? "Enter configured admin password" : "Enter password"}
+                        className="bg-slate-700/50 border-slate-600 text-white placeholder:text-slate-500 pr-10"
+                        data-testid="input-admin-password"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(v => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {error && (
+                    <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded-lg px-3 py-2">{error}</p>
+                  )}
+
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={
+                      loading ||
+                      !password ||
+                      (effectiveMode !== "legacy" && !username.trim()) ||
+                      ((effectiveMode === "bootstrap" || effectiveMode === "enroll") && !displayName.trim()) ||
+                      (effectiveMode === "enroll" && !adminPassword)
+                    }
+                    data-testid="button-admin-login"
+                  >
+                    {loading ? (
+                      <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+                    ) : effectiveMode === "bootstrap" || effectiveMode === "enroll" ? (
+                      <UserPlus className="w-4 h-4 mr-2" />
+                    ) : effectiveMode === "legacy" ? (
+                      <KeyRound className="w-4 h-4 mr-2" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4 mr-2" />
+                    )}
+                    {effectiveMode === "bootstrap"
+                      ? "Create Initial Staff Admin & Sign In"
+                      : effectiveMode === "enroll"
+                        ? "Enroll Staff Account & Sign In"
+                        : effectiveMode === "legacy"
+                          ? "Sign In with Admin Key"
+                          : "Sign In to Admin"}
+                  </Button>
+                </form>
+              </>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -242,9 +447,22 @@ function ApplicationCard({ app, onApprove, onReject, isPending }: {
 }
 
 // ─── Main Dashboard ───────────────────────────────────────────────────────────
-function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: () => void }) {
+function AdminDashboard({
+  adminKey,
+  currentStaff,
+  legacyKeyMode,
+  onLogout,
+}: {
+  adminKey: string;
+  currentStaff: AdminStaff | null;
+  legacyKeyMode: boolean;
+  onLogout: () => void;
+}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  const [staffDialogOpen, setStaffDialogOpen] = useState(false);
+  const [newStaffForm, setNewStaffForm] = useState({ username: "", displayName: "", password: "" });
 
   const adminGet = useCallback((path: string) =>
     adminFetch(path, adminKey).then(async r => {
@@ -259,43 +477,68 @@ function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: ()
     refetchInterval: 30000,
   });
 
-  const { data: pendingTxns = [], isLoading: pendingLoading } = useQuery({
-    queryKey: ["/api/admin/transactions", "pending"],
-    queryFn: () => adminGet("/api/admin/transactions?status=pending"),
-    refetchInterval: 15000,
-  });
-
-  const { data: allTxns = [], isLoading: allTxnsLoading } = useQuery({
-    queryKey: ["/api/admin/transactions"],
-    queryFn: () => adminGet("/api/admin/transactions"),
-  });
-
   const { data: allUsers = [], isLoading: usersLoading } = useQuery({
     queryKey: ["/api/admin/users"],
     queryFn: () => adminGet("/api/admin/users"),
   });
 
-  const approveMutation = useMutation({
-    mutationFn: (id: number) =>
-      adminFetch(`/api/admin/transactions/${id}/approve`, adminKey, { method: "POST" }).then(r => r.json()),
-    onSuccess: (data) => {
-      toast({ title: "Transaction Approved", description: data.message });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
-    },
-    onError: () => toast({ title: "Error", description: "Failed to approve transaction", variant: "destructive" }),
+  const { data: staffList = [], isLoading: staffLoading, refetch: refetchStaff } = useQuery<any[]>({
+    queryKey: ["/api/admin/staff"],
+    queryFn: () => adminGet("/api/admin/staff"),
   });
 
-  const rejectMutation = useMutation({
-    mutationFn: (id: number) =>
-      adminFetch(`/api/admin/transactions/${id}/reject`, adminKey, { method: "POST" }).then(r => r.json()),
-    onSuccess: (data) => {
-      toast({ title: "Transaction Rejected", description: data.message });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+  const createStaffMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch("/api/admin/staff", adminKey, {
+        method: "POST",
+        body: JSON.stringify(newStaffForm),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.message || "Failed to add staff administrator");
+      return data;
     },
-    onError: () => toast({ title: "Error", description: "Failed to reject transaction", variant: "destructive" }),
+    onSuccess: (created) => {
+      toast({
+        title: "Staff administrator added",
+        description: `${created.displayName} (@${created.username}) can now sign in to create or approve postings.`,
+      });
+      setNewStaffForm({ username: "", displayName: "", password: "" });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/auth/status"] });
+    },
+    onError: (err: any) => {
+      toast({ title: "Could not add staff admin", description: err.message, variant: "destructive" });
+    },
   });
+
+  const toggleStaffActiveMutation = useMutation({
+    mutationFn: async ({ id, active }: { id: number; active: boolean }) => {
+      const res = await adminFetch(`/api/admin/staff/${id}`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({ active }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.message || "Failed to update staff status");
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
+      toast({ title: "Staff access updated" });
+    },
+    onError: (err: any) => {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const handleSignOut = async () => {
+    try {
+      await adminFetch("/api/admin/logout", adminKey, { method: "POST" });
+    } catch {
+      // Clear local session regardless of network failure
+    }
+    queryClient.clear();
+    onLogout();
+  };
 
   const { data: instTransfers = [], isLoading: instLoading } = useQuery({
     queryKey: ["/api/admin/institutional-transfers"],
@@ -462,7 +705,7 @@ function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: ()
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900">
       {/* Header */}
       <div className="border-b border-slate-700 bg-slate-800/50 backdrop-blur sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-primary/20 border border-primary/30 flex items-center justify-center">
               <ShieldCheck className="w-4 h-4 text-primary" />
@@ -472,34 +715,175 @@ function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: ()
               <p className="text-slate-400 text-xs mt-0.5">Admin Portal</p>
             </div>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onLogout}
-            className="text-slate-400 hover:text-white hover:bg-slate-700"
-            data-testid="button-admin-logout"
-          >
-            <LogOut className="w-4 h-4 mr-2" />
-            Sign Out
-          </Button>
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
+            {currentStaff ? (
+              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300">
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>{currentStaff.displayName}</span>
+                <span className="text-emerald-400/70 font-mono">(@{currentStaff.username})</span>
+              </div>
+            ) : (
+              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300">
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>Shared Key Mode</span>
+              </div>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => { setStaffDialogOpen(true); refetchStaff(); }}
+              className="border-slate-600 text-slate-200 hover:bg-slate-700"
+              data-testid="button-manage-staff"
+            >
+              <UserPlus className="w-3.5 h-3.5 mr-1.5" />
+              Staff Access ({Array.isArray(staffList) ? staffList.filter((s: any) => s.active).length : 0})
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleSignOut}
+              className="text-slate-400 hover:text-white hover:bg-slate-700"
+              data-testid="button-admin-logout"
+            >
+              <LogOut className="w-4 h-4 mr-2" />
+              Sign Out
+            </Button>
+          </div>
         </div>
       </div>
 
+      {/* Staff Access Dialog */}
+      <ShadDialog open={staffDialogOpen} onOpenChange={setStaffDialogOpen}>
+        <ShadDialogContent className="bg-slate-800 border-slate-700 text-white max-w-lg">
+          <ShadDialogHeader>
+            <ShadDialogTitle className="flex items-center gap-2 text-white">
+              <UserCheck className="w-4 h-4 text-primary" />
+              Staff Administrators (Dual Control)
+            </ShadDialogTitle>
+          </ShadDialogHeader>
+          <div className="space-y-5 py-2">
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Every direct deposit, transfer posting, or reversal created by a staff administrator requires approval from a different active staff administrator before client balances change.
+            </p>
+
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {staffLoading ? (
+                <div className="flex items-center justify-center py-6 text-slate-400 text-xs">
+                  <RefreshCw className="w-4 h-4 animate-spin mr-2" /> Loading staff…
+                </div>
+              ) : (Array.isArray(staffList) ? staffList : []).length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">No staff accounts created yet.</p>
+              ) : (
+                (Array.isArray(staffList) ? staffList : []).map((s: any) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-slate-700 bg-slate-900/40 px-3 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-white truncate">{s.displayName}</span>
+                        <span className="text-xs font-mono text-slate-400">@{s.username}</span>
+                        {currentStaff?.id === s.id && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/20 text-primary">You</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        {s.active ? "Active" : "Deactivated"} · Added {new Date(s.createdAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                    {currentStaff && currentStaff.id !== s.id && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={toggleStaffActiveMutation.isPending}
+                        onClick={() => toggleStaffActiveMutation.mutate({ id: s.id, active: !s.active })}
+                        className="h-7 text-xs border-slate-600 text-slate-300 hover:bg-slate-700"
+                      >
+                        {s.active ? "Deactivate" : "Reactivate"}
+                      </Button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="border-t border-slate-700 pt-4 space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">Add Another Staff Administrator</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  value={newStaffForm.displayName}
+                  onChange={e => setNewStaffForm(f => ({ ...f, displayName: e.target.value }))}
+                  placeholder="Full name (e.g. Alex Chen)"
+                  className="bg-slate-700 border-slate-600 text-white placeholder:text-slate-500 text-sm"
+                  data-testid="input-new-staff-name"
+                />
+                <Input
+                  value={newStaffForm.username}
+                  onChange={e => setNewStaffForm(f => ({ ...f, username: e.target.value }))}
+                  placeholder="Username (e.g. alex.chen)"
+                  className="bg-slate-700 border-slate-600 text-white placeholder:text-slate-500 text-sm"
+                  data-testid="input-new-staff-username"
+                />
+              </div>
+              <Input
+                type="password"
+                value={newStaffForm.password}
+                onChange={e => setNewStaffForm(f => ({ ...f, password: e.target.value }))}
+                placeholder="Initial password (min 10 characters)"
+                className="bg-slate-700 border-slate-600 text-white placeholder:text-slate-500 text-sm"
+                data-testid="input-new-staff-password"
+              />
+              <Button
+                type="button"
+                disabled={
+                  createStaffMutation.isPending ||
+                  !newStaffForm.displayName.trim() ||
+                  !newStaffForm.username.trim() ||
+                  newStaffForm.password.length < 10
+                }
+                onClick={() => createStaffMutation.mutate()}
+                className="w-full"
+                data-testid="button-create-staff"
+              >
+                {createStaffMutation.isPending ? <RefreshCw className="w-3.5 h-3.5 mr-2 animate-spin" /> : <UserPlus className="w-3.5 h-3.5 mr-2" />}
+                Create Staff Administrator
+              </Button>
+            </div>
+          </div>
+        </ShadDialogContent>
+      </ShadDialog>
+
       <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+        {legacyKeyMode && !currentStaff && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+              <span>
+                You signed in with the shared Admin Key. To create, approve, or reverse money movements, add a staff administrator under <strong>Staff Access</strong> and sign in with your personal staff credentials.
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Stats */}
         <div>
           <h2 className="text-white font-semibold mb-4">Platform Overview</h2>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
             <StatCard icon={Users} label="Total Users" value={statsLoading ? "—" : stats?.userCount ?? 0} />
             <StatCard icon={ArrowLeftRight} label="Transactions" value={statsLoading ? "—" : stats?.txCount ?? 0} />
-            <StatCard icon={Clock} label="Pending" value={statsLoading ? "—" : stats?.pendingCount ?? 0} color="text-amber-400" />
+            <StatCard
+              icon={Clock}
+              label="Pending Review"
+              value={statsLoading ? "—" : (stats?.pendingCount ?? 0) + (stats?.pendingSecondAdminCount ?? 0)}
+              color="text-amber-400"
+            />
             <StatCard icon={DollarSign} label="Total Volume" value={statsLoading ? "—" : fmt(stats?.totalVolume ?? 0)} color="text-emerald-400" />
             <StatCard icon={Wallet} label="Account cash balances · CAD" value={statsLoading ? "—" : fmt(stats?.totalAssets ?? 0)} color="text-sky-400" />
           </div>
         </div>
 
         {/* Tabs */}
-        <Tabs defaultValue="applications">
+        <Tabs defaultValue="transactions">
           <TabsList className="bg-slate-800 border border-slate-700 flex-wrap h-auto gap-1 p-1">
             <TabsTrigger value="applications" className="data-[state=active]:bg-primary data-[state=active]:text-white text-slate-400">
               <FileText className="w-3.5 h-3.5 mr-1.5" />
@@ -510,16 +894,14 @@ function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: ()
                 </span>
               )}
             </TabsTrigger>
-            <TabsTrigger value="pending" className="data-[state=active]:bg-primary data-[state=active]:text-white text-slate-400">
-              Pending Txns
-              {Array.isArray(pendingTxns) && pendingTxns.length > 0 && (
-                <span className="ml-2 bg-amber-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center">
-                  {pendingTxns.length}
+            <TabsTrigger value="transactions" className="data-[state=active]:bg-primary data-[state=active]:text-white text-slate-400" data-testid="tab-admin-transactions">
+              <ArrowLeftRight className="w-3.5 h-3.5 mr-1.5" />
+              Transactions
+              {((stats?.pendingCount ?? 0) + (stats?.pendingSecondAdminCount ?? 0)) > 0 && (
+                <span className="ml-2 bg-amber-500 text-white text-xs rounded-full min-w-5 h-5 px-1 flex items-center justify-center">
+                  {(stats?.pendingCount ?? 0) + (stats?.pendingSecondAdminCount ?? 0)}
                 </span>
               )}
-            </TabsTrigger>
-            <TabsTrigger value="all-txns" className="data-[state=active]:bg-primary data-[state=active]:text-white text-slate-400">
-              All Transactions
             </TabsTrigger>
             <TabsTrigger value="users" className="data-[state=active]:bg-primary data-[state=active]:text-white text-slate-400">
               Users
@@ -650,139 +1032,13 @@ function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: ()
             </Card>
           </TabsContent>
 
-          {/* ── Pending Approvals ── */}
-          <TabsContent value="pending" className="mt-4">
-            <Card className="bg-slate-800/40 border-slate-700">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-white text-base flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-amber-400" />
-                  Pending Transactions
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {pendingLoading ? (
-                  <div className="flex items-center justify-center py-12 text-slate-400">
-                    <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
-                  </div>
-                ) : !Array.isArray(pendingTxns) || pendingTxns.length === 0 ? (
-                  <div className="text-center py-12">
-                    <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto mb-3 opacity-60" />
-                    <p className="text-slate-400">No pending transactions</p>
-                    <p className="text-slate-500 text-sm mt-1">All caught up!</p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {(Array.isArray(pendingTxns) ? pendingTxns : []).map((txn: any) => (
-                      <div
-                        key={txn.id}
-                        className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-xl bg-slate-700/30 border border-slate-600/50"
-                        data-testid={`txn-pending-${txn.id}`}
-                      >
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-white font-semibold">TXN-{txn.id}</span>
-                            <StatusBadge status={txn.status} />
-                            <span className="text-xs text-slate-500 capitalize bg-slate-600/40 px-2 py-0.5 rounded-full">{txn.transactionType}</span>
-                          </div>
-                          <p className="text-slate-300 text-sm mt-1 truncate">{txn.description || "No description"}</p>
-                          <div className="flex flex-wrap gap-3 mt-2 text-xs text-slate-400">
-                            <span>User: <span className="text-slate-300 font-medium">{txn.userName}</span></span>
-                            <span className="text-slate-600">•</span>
-                            <span>{txn.userEmail}</span>
-                            <span className="text-slate-600">•</span>
-                            <span>{new Date(txn.createdAt).toLocaleString()}</span>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-4">
-                          <span className="text-white font-bold text-lg whitespace-nowrap">{fmt(txn.amount)}</span>
-                          <div className="flex gap-2">
-                            <Button
-                              size="sm"
-                              onClick={() => approveMutation.mutate(txn.id)}
-                              disabled={approveMutation.isPending || rejectMutation.isPending}
-                              className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
-                              data-testid={`button-approve-${txn.id}`}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Approve
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => rejectMutation.mutate(txn.id)}
-                              disabled={approveMutation.isPending || rejectMutation.isPending}
-                              className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1"
-                              data-testid={`button-reject-${txn.id}`}
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              Reject
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* ── All Transactions ── */}
-          <TabsContent value="all-txns" className="mt-4">
-            <Card className="bg-slate-800/40 border-slate-700">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-white text-base flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-sky-400" />
-                  All Transactions
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                {allTxnsLoading ? (
-                  <div className="flex items-center justify-center py-12 text-slate-400">
-                    <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-slate-700 text-slate-400 text-xs uppercase tracking-wide">
-                          <th className="text-left py-3 pr-4 font-medium">ID</th>
-                          <th className="text-left py-3 pr-4 font-medium">User</th>
-                          <th className="text-left py-3 pr-4 font-medium">Type</th>
-                          <th className="text-left py-3 pr-4 font-medium">Description</th>
-                          <th className="text-right py-3 pr-4 font-medium">Amount</th>
-                          <th className="text-left py-3 pr-4 font-medium">Status</th>
-                          <th className="text-left py-3 font-medium">Date</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-700/50">
-                        {(allTxns as any[]).map((txn: any) => (
-                          <tr key={txn.id} className="hover:bg-slate-700/20" data-testid={`txn-row-${txn.id}`}>
-                            <td className="py-3 pr-4 text-slate-300 font-mono text-xs">TXN-{txn.id}</td>
-                            <td className="py-3 pr-4">
-                              <div className="text-slate-200 font-medium">{txn.userName}</div>
-                              <div className="text-slate-500 text-xs">{txn.userEmail}</div>
-                            </td>
-                            <td className="py-3 pr-4">
-                              <span className="capitalize text-slate-300">{txn.transactionType}</span>
-                            </td>
-                            <td className="py-3 pr-4 text-slate-400 max-w-[200px] truncate">{txn.description || "—"}</td>
-                            <td className="py-3 pr-4 text-right font-semibold text-white whitespace-nowrap">{fmt(txn.amount)}</td>
-                            <td className="py-3 pr-4"><StatusBadge status={txn.status} /></td>
-                            <td className="py-3 text-slate-500 text-xs whitespace-nowrap">
-                              {new Date(txn.createdAt).toLocaleDateString()}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {(allTxns as any[]).length === 0 && (
-                      <p className="text-center text-slate-400 py-8">No transactions yet</p>
-                    )}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+          {/* ── Unified Transactions (Review Requests, Direct Postings, Immutable Ledger & Audit Trail) ── */}
+          <TabsContent value="transactions" className="mt-4">
+            <AdminTransactions
+              adminKey={adminKey}
+              currentStaff={currentStaff}
+              allUsers={Array.isArray(allUsers) ? allUsers : []}
+            />
           </TabsContent>
 
           {/* ── Users ── */}
@@ -1384,15 +1640,21 @@ function AdminDashboard({ adminKey, onLogout }: { adminKey: string; onLogout: ()
 
 // ─── Admin Page (entry point) ─────────────────────────────────────────────────
 export default function AdminPage() {
-  const [adminKey, setAdminKey] = useState<string | null>(() => sessionStorage.getItem(SESSION_KEY));
+  const [session, setSession] = useState<AdminAuthSession | null>(null);
 
-  const handleLogin = (key: string) => setAdminKey(key);
+  const handleLogin = (nextSession: AdminAuthSession) => setSession(nextSession);
 
   const handleLogout = () => {
-    sessionStorage.removeItem(SESSION_KEY);
-    setAdminKey(null);
+    setSession(null);
   };
 
-  if (!adminKey) return <AdminLogin onLogin={handleLogin} />;
-  return <AdminDashboard adminKey={adminKey} onLogout={handleLogout} />;
+  if (!session) return <AdminLogin onLogin={handleLogin} />;
+  return (
+    <AdminDashboard
+      adminKey={session.token}
+      currentStaff={session.staff}
+      legacyKeyMode={session.legacyKeyMode}
+      onLogout={handleLogout}
+    />
+  );
 }

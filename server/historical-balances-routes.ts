@@ -7,9 +7,13 @@ import { initializeHistoricalBalances } from "./historical-balances-schema";
 export async function registerHistoricalBalanceRoutes(app: Express, pool: Pool, requireAdmin: RequestHandler) {
   await initializeHistoricalBalances(pool);
   const service = new HistoricalBalanceService(pool);
-  const admin: RequestHandler = (req,res,next) => {
-    if (!process.env.ADMIN_PASSWORD) return void res.status(503).json({ message: "Administrator authentication is not configured" });
-    requireAdmin(req,res,next);
+  const admin: RequestHandler = (req, res, next) => {
+    requireAdmin(req, res, () => {
+      if (!process.env.ADMIN_PASSWORD && !req.adminStaff) {
+        return void res.status(503).json({ message: "Administrator authentication is not configured" });
+      }
+      next();
+    });
   };
   const jsonOnly: RequestHandler = (req,res,next) => {
     if (!req.is("application/json")) return void res.status(415).json({ message: "Submit reviewed evidence as JSON" });

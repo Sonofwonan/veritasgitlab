@@ -39,16 +39,20 @@ export async function registerRecoveryRequests(app: Express, authenticated: Requ
     res.status(202).json(request);
   }));
 
-  const adminConfigured: RequestHandler = (_req, res, next) => {
-    if (!process.env.ADMIN_PASSWORD) return void res.status(503).json({message: "Administrator access is not configured."});
-    next();
+  const adminConfigured: RequestHandler = (req, res, next) => {
+    requireAdmin(req, res, () => {
+      if (!process.env.ADMIN_PASSWORD && !req.adminStaff) {
+        return void res.status(503).json({ message: "Administrator access is not configured." });
+      }
+      next();
+    });
   };
-  app.get(adminRecoveryRequestPath, adminConfigured, requireAdmin, securityHandler(async (_req, res) => {
+  app.get(adminRecoveryRequestPath, adminConfigured, securityHandler(async (_req, res) => {
     const { rows } = await pool.query(`SELECT r.id,r.status,r.created_at AS "createdAt",r.reviewed_at AS "reviewedAt",
       u.name,u.client_ref AS "clientRef" FROM client_recovery_requests r JOIN users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 200`);
     res.json(rows);
   }));
-  app.post(`${adminRecoveryRequestPath}/:id/:action`, adminConfigured, requireAdmin, securityOrigin, securityHandler(async (req, res) => {
+  app.post(`${adminRecoveryRequestPath}/:id/:action`, adminConfigured, securityOrigin, securityHandler(async (req, res) => {
     const id = z.coerce.number().int().positive().parse(req.params.id);
     const action = z.enum(["issue", "reject"]).parse(req.params.action);
     const input = z.object({ identityVerified: z.boolean() }).strict().parse(req.body);

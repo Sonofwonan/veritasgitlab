@@ -21,8 +21,12 @@ export async function registerFeeRoutes(app: Express, pool: Pool, requireAdmin: 
   };
   // Preserve existing admin authentication but never accept its legacy fallback for billing.
   const feeAdmin: RequestHandler = (req, res, next) => {
-    if (!process.env.ADMIN_PASSWORD) return void res.status(503).json({ message: "Billing administrator authentication is not configured" });
-    requireAdmin(req, res, next);
+    requireAdmin(req, res, () => {
+      if (!process.env.ADMIN_PASSWORD && !req.adminStaff) {
+        return void res.status(503).json({ message: "Billing administrator authentication is not configured" });
+      }
+      next();
+    });
   };
   const feeClient: RequestHandler = (req, res, next) => {
     if (!req.isAuthenticated()) return void res.status(401).json({ message: "Sign in to review your service fees" });

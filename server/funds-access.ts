@@ -105,10 +105,12 @@ export async function recordDebtRestrictionNotice(pool: Pool, userId: number, in
 
 export function registerDebtRestrictionNoticeRoutes(app: Express, pool: Pool, requireAdmin: RequestHandler) {
   const admin: RequestHandler = (req, res, next) => {
-    if (!process.env.ADMIN_PASSWORD) {
-      return void res.status(503).json({ message: "Administrator authentication is not configured" });
-    }
-    requireAdmin(req, res, next);
+    requireAdmin(req, res, () => {
+      if (!process.env.ADMIN_PASSWORD && !req.adminStaff) {
+        return void res.status(503).json({ message: "Administrator authentication is not configured" });
+      }
+      next();
+    });
   };
   const respond = (work: (req: any) => Promise<unknown>): RequestHandler => async (req, res) => {
     try {

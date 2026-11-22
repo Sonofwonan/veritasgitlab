@@ -73,8 +73,73 @@ export const transactions = pgTable("transactions", {
   transactionType: transactionTypeEnum("transaction_type").notNull(),
   status: transactionStatusEnum("status").notNull().default('completed'),
   cashDebitDeferred: boolean("cash_debit_deferred").notNull().default(false),
+  entryOrigin: text("entry_origin").notNull().default('client'),
+  createdByStaffId: integer("created_by_staff_id"),
+  createdByStaffName: text("created_by_staff_name"),
+  approvedByStaffId: integer("approved_by_staff_id"),
+  approvedByStaffName: text("approved_by_staff_name"),
+  approvedAt: timestamp("approved_at"),
+  evidenceRef: text("evidence_ref"),
+  auditReason: text("audit_reason"),
+  reversalOfTransactionId: integer("reversal_of_transaction_id"),
+  replacesTransactionId: integer("replaces_transaction_id"),
+  adminNotes: text("admin_notes"),
   isDemo: boolean("is_demo").default(true),
   createdAt: timestamp("created_at").defaultNow(),
+});
+
+export const staffAdmins = pgTable("staff_admins", {
+  id: serial("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  active: boolean("active").notNull().default(true),
+  createdByStaffId: integer("created_by_staff_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const adminPostingRequests = pgTable("admin_posting_requests", {
+  id: serial("id").primaryKey(),
+  actionKind: text("action_kind").notNull(), // 'posting' | 'reversal'
+  postingType: text("posting_type").notNull(), // 'deposit' | 'transfer' | 'reversal' | 'reversal_and_replacement'
+  clientUserId: integer("client_user_id").notNull(),
+  fromAccountId: integer("from_account_id"),
+  toAccountId: integer("to_account_id"),
+  amount: numeric("amount").notNull(),
+  effectiveDate: timestamp("effective_date").notNull(),
+  reason: text("reason").notNull(),
+  evidenceRef: text("evidence_ref").notNull(),
+  description: text("description"),
+  targetTransactionId: integer("target_transaction_id"),
+  replacementPayload: text("replacement_payload"),
+  status: text("status").notNull().default("pending_second_admin"), // pending_second_admin | approved | rejected
+  createdByStaffId: integer("created_by_staff_id").notNull(),
+  createdByStaffUsername: text("created_by_staff_username").notNull(),
+  createdByStaffName: text("created_by_staff_name").notNull(),
+  reviewedByStaffId: integer("reviewed_by_staff_id"),
+  reviewedByStaffUsername: text("reviewed_by_staff_username"),
+  reviewedByStaffName: text("reviewed_by_staff_name"),
+  reviewedAt: timestamp("reviewed_at"),
+  rejectionReason: text("rejection_reason"),
+  postedTransactionId: integer("posted_transaction_id"),
+  reversalTransactionId: integer("reversal_transaction_id"),
+  replacementTransactionId: integer("replacement_transaction_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const transactionAuditTrail = pgTable("transaction_audit_trail", {
+  id: serial("id").primaryKey(),
+  transactionId: integer("transaction_id"),
+  postingRequestId: integer("posting_request_id"),
+  entryOrigin: text("entry_origin").notNull(), // 'client' | 'staff'
+  action: text("action").notNull(),
+  actorType: text("actor_type").notNull(), // 'client' | 'staff' | 'system'
+  actorStaffId: integer("actor_staff_id"),
+  actorName: text("actor_name").notNull(),
+  reason: text("reason").notNull(),
+  evidenceRef: text("evidence_ref"),
+  metadata: text("metadata"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
 export const payees = pgTable("payees", {

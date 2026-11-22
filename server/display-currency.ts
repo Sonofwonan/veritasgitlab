@@ -77,10 +77,12 @@ export async function registerDisplayCurrencyRoutes(app: Express, pool: Pool, re
   const db = drizzle(pool);
   // As with billing controls, never permit the legacy default admin password.
   const admin: RequestHandler = (req, res, next) => {
-    if (!process.env.ADMIN_PASSWORD) {
-      return void res.status(503).json({ message: "Administrator authentication is not configured" });
-    }
-    requireAdmin(req, res, next);
+    requireAdmin(req, res, () => {
+      if (!process.env.ADMIN_PASSWORD && !req.adminStaff) {
+        return void res.status(503).json({ message: "Administrator authentication is not configured" });
+      }
+      next();
+    });
   };
   const endpoint = (work: (req: any) => Promise<unknown>): RequestHandler => async (req, res) => {
     try { res.json(await work(req)); }
