@@ -11,7 +11,7 @@ const viteLogger = createLogger();
 export async function setupVite(server: Server, app: Express) {
   const serverOptions = {
     middlewareMode: true,
-    hmr: { server, path: "/vite-hmr" },
+    hmr: process.env.DISABLE_HMR === "true" ? false : { server, path: "/vite-hmr" },
     allowedHosts: true as const,
   };
 

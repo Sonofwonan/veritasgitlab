@@ -1,10 +1,11 @@
 import { Express, Request, Response, NextFunction } from "express";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
+import createMemoryStore from "memorystore";
 import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
 import { randomBytes } from "crypto";
-import { pool } from "./db";
+import { hasDatabaseConfig, pool } from "./db";
 import { storage } from "./storage";
 import { User } from "@shared/schema";
 import { comparePasswords, hashPassword } from "./security/crypto";
@@ -12,6 +13,7 @@ import { getSecurity } from "./security/store";
 import { destroySession } from "./security/session";
 
 const PgSession = connectPg(session);
+const MemoryStore = createMemoryStore(session);
 const dummyPasswordHash = hashPassword(randomBytes(32).toString("hex"));
 
 const INACTIVITY_LIMIT_MS = 25 * 60 * 1000; // 25 minutes
@@ -28,14 +30,20 @@ function isPollingRequest(req: Request): boolean {
 }
 
 export function setupAuth(app: Express) {
-  if (!process.env.SESSION_SECRET) throw new Error("SESSION_SECRET is required.");
+  const sessionSecret = process.env.SESSION_SECRET || "veritas-dev-session-secret";
+  const sessionStore = hasDatabaseConfig
+    ? new PgSession({
+        pool,
+        createTableIfMissing: true,
+        tableName: "session",
+      })
+    : new MemoryStore({
+        checkPeriod: 86400000,
+      });
+
   const sessionSettings: session.SessionOptions = {
-    store: new PgSession({ 
-      pool, 
-      createTableIfMissing: true, 
-      tableName: 'session'
-    }),
-    secret: process.env.SESSION_SECRET,
+    store: sessionStore,
+    secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
     rolling: false,
