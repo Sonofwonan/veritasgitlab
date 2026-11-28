@@ -56,19 +56,21 @@ import {
   REFERENCE_MARKET_QUOTES,
   registerAdminControlRoutes,
 } from "./admin-controls";
+import { ensureNotificationTables, registerNotificationRoutes } from "./notifications";
+import { ensureKycTables, getClientKycBundle, registerKycRoutes } from "./kyc";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
 const authToken = process.env.TWILIO_AUTH_TOKEN;
 const whatsappNumber = process.env.TWILIO_WHATSAPP_NUMBER;
-const adminWhatsappNumber = "+1-478-416-5940";
+const adminWhatsappNumber = (process.env.ADMIN_WHATSAPP_NUMBER || "").trim();
 
 const twilioClient = accountSid && authToken ? twilio(accountSid, authToken) : null;
 
 // Send notification for external transfers (not internal transfers between same user's accounts)
 async function sendTransferNotification(transactionId: number, userName: string, amount: string, fromAccount: string, toAccountInfo: string) {
-  if (!twilioClient || !whatsappNumber) {
-    console.warn('Twilio not configured. Skipping notification.');
+  if (!twilioClient || !whatsappNumber || !adminWhatsappNumber) {
+    console.warn('Twilio or ADMIN_WHATSAPP_NUMBER not configured. Skipping transfer WhatsApp notification.');
     return null;
   }
 
@@ -263,6 +265,10 @@ export async function registerRoutes(
     requireFundsAccess,
     requireNoLiquidation,
   });
+  await ensureNotificationTables(pool);
+  registerNotificationRoutes(app, pool, requireAdmin, requireAuth);
+  await ensureKycTables(pool);
+  registerKycRoutes(app, pool, requireAdmin, requireAuth);
   app.post(api.auth.register.path, (_req, res) => {
     res.status(410).json({
       message: "Direct registration is disabled. Submit an application and wait for approval.",
@@ -326,9 +332,10 @@ export async function registerRoutes(
     });
     if (state.mfa_enabled) {
       await regenerateSession(req);
+      const challengeTtlMinutes = Math.max(5, Number(state.mfa_challenge_ttl_minutes || 5));
       req.session.pendingMfa = {
         userId: user.id, version: state.version, passwordStamp: digest(user.password),
-        expiresAt: Date.now() + 5 * 60 * 1000, attempts: 0,
+        expiresAt: Date.now() + challengeTtlMinutes * 60 * 1000, attempts: 0,
       };
       await saveSession(req);
       return void res.status(202).json({ mfaRequired: true });
@@ -1167,6 +1174,76 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/public/inquiries", async (req, res) => {
+    try {
+      await rateLimit(`public-inquiry-ip:${req.ip}`, 10);
+      const inquirySchema = z.object({
+        name: z.string().trim().min(2, "Name is required").max(120),
+        email: z.string().trim().email("Valid email is required").max(254),
+        jurisdiction: z.string().trim().min(2).max(120).optional().default("Switzerland / Europe"),
+        message: z.string().trim().min(10, "Please share a brief overview of your inquiry (at least 10 characters).").max(3000),
+      });
+      const input = inquirySchema.parse(req.body);
+      const referenceId = `INQ-${randomBytes(4).toString("hex").toUpperCase()}`;
+
+      await recordComplianceAudit({
+        action: "public_advisory_inquiry",
+        category: "advisory_inquiry",
+        severity: "info",
+        actorType: "system",
+        actorLabel: input.email,
+        req,
+        metadata: {
+          referenceId,
+          name: input.name,
+          email: input.email,
+          jurisdiction: input.jurisdiction,
+          messagePreview: input.message.slice(0, 500),
+        },
+      });
+
+      const recipient = (process.env.ADMIN_INQUIRY_EMAIL || process.env.SMTP_FROM || "").trim();
+      const smtpHost = (process.env.SMTP_HOST || "").trim();
+      if (smtpHost && recipient) {
+        try {
+          const nodemailer = await import("nodemailer");
+          const port = parseInt(process.env.SMTP_PORT || "587", 10) || 587;
+          const transporter = nodemailer.default.createTransport({
+            host: smtpHost,
+            port,
+            secure: process.env.SMTP_SECURE === "true" || port === 465,
+            auth: process.env.SMTP_USER && process.env.SMTP_PASS
+              ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+              : undefined,
+          });
+          await transporter.sendMail({
+            from: process.env.SMTP_FROM || process.env.SMTP_USER || "no-reply@veritaswealth.local",
+            to: recipient,
+            replyTo: input.email,
+            subject: `[Veritas Advisory Inquiry ${referenceId}] ${input.name} (${input.jurisdiction})`,
+            text: `Reference: ${referenceId}\nName: ${input.name}\nEmail: ${input.email}\nPreferred Desk: ${input.jurisdiction}\n\n${input.message}`,
+          });
+        } catch (mailErr) {
+          console.warn("[inquiry] SMTP delivery failed:", (mailErr as Error)?.message || mailErr);
+        }
+      }
+
+      return res.status(201).json({
+        ok: true,
+        referenceId,
+        message: "Advisory inquiry received.",
+      });
+    } catch (err: any) {
+      if (err instanceof SecurityError) {
+        return res.status(err.status).json({ message: err.message });
+      }
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid inquiry details" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to submit advisory inquiry" });
+    }
+  });
+
   app.post("/api/account-activation/inspect", async (req, res) => {
     res.set("Cache-Control", "no-store");
     try {
@@ -1750,7 +1827,14 @@ export async function registerRoutes(
           [userId],
         ),
         safeQuery(
-          `SELECT mfa_enabled AS "mfaEnabled", version FROM client_security WHERE user_id = $1`,
+          `SELECT mfa_enabled AS "mfaEnabled",
+                  version,
+                  pending_expires AS "pendingSetupExpiresAt",
+                  (pending_secret IS NOT NULL) AS "hasPendingSetup",
+                  COALESCE(mfa_challenge_ttl_minutes, 5) AS "challengeTtlMinutes",
+                  COALESCE(mfa_setup_ttl_minutes, 10) AS "setupTtlMinutes",
+                  COALESCE(mfa_session_ttl_hours, 8) AS "sessionTtlHours"
+           FROM client_security WHERE user_id = $1`,
           [userId],
         ),
         safeQuery(
@@ -1875,11 +1959,12 @@ export async function registerRoutes(
       ]);
 
       const totalBalance = userAccounts.reduce((sum, acc) => sum + Number(acc.balance || 0), 0);
-      const [bankingPreferences, clientControls, userCards, activeSessions] = await Promise.all([
+      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle] = await Promise.all([
         getClientBankingPreferences(pool, userId),
         getClientControlRecord(pool, userId),
         getCardsForUser(pool, userId),
         listClientActiveSessions(userId),
+        getClientKycBundle(pool, userId),
       ]);
 
       res.json({
@@ -1892,9 +1977,17 @@ export async function registerRoutes(
         bankingPreferences,
         controls: clientControls,
         cards: userCards,
+        kyc: kycBundle,
         security: {
           mfaEnabled: Boolean(securityRows[0]?.mfaEnabled),
           version: Number(securityRows[0]?.version ?? 0),
+          hasPendingSetup: Boolean(securityRows[0]?.hasPendingSetup),
+          pendingSetupExpiresAt: securityRows[0]?.pendingSetupExpiresAt
+            ? new Date(securityRows[0].pendingSetupExpiresAt).toISOString()
+            : null,
+          challengeTtlMinutes: Number(securityRows[0]?.challengeTtlMinutes ?? 5),
+          setupTtlMinutes: Number(securityRows[0]?.setupTtlMinutes ?? 10),
+          sessionTtlHours: Number(securityRows[0]?.sessionTtlHours ?? 8),
           events: securityEvents,
           sessions: activeSessions,
           recoveryRequests,
@@ -2261,8 +2354,7 @@ export async function registerRoutes(
   });
 
   // Client: list own institutional transfers
-  app.get("/api/institutional-transfers", async (req, res) => {
-    if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
+  app.get("/api/institutional-transfers", requireAuth, async (req, res) => {
     try {
       const user = req.user as any;
       const records = await storage.getInstitutionalTransfers(user.id);

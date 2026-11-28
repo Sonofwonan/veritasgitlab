@@ -44,6 +44,8 @@ import {
   Plus,
   Settings,
   Palette,
+  FileCheck2,
+  Mail,
 } from "lucide-react";
 import {
   Dialog as ShadDialog,
@@ -78,6 +80,8 @@ import { ClientDetailView, type ResetLinkResult } from "@/components/admin/clien
 import { PlatformControlsPanel } from "@/components/admin/platform-controls";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { HoldingsAndCardsPanel } from "@/components/admin/holdings-cards-panel";
+import { AdminKycPanel } from "@/components/admin/admin-kyc-panel";
+import { NotificationCenterPanel } from "@/components/admin/notification-center-panel";
 import { adminFetch, StatusLabel } from "@/components/admin/admin-status";
 import { destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel } from "@shared/onboarding-options";
@@ -99,6 +103,7 @@ type AdminAuthStatus = {
 type AdminSection =
   | "overview"
   | "users"
+  | "kyc"
   | "applications"
   | "account-requests"
   | "transactions"
@@ -108,6 +113,7 @@ type AdminSection =
   | "fees"
   | "historical-balances"
   | "security"
+  | "notifications"
   | "platform"
   | "admin-settings";
 
@@ -581,6 +587,7 @@ function AdminDashboard({
     preferences.defaultSection || "overview",
   );
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
+  const [notifyTargetUserId, setNotifyTargetUserId] = useState<number | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const refreshIntervalMs =
     preferences.refreshIntervalSeconds > 0 ? preferences.refreshIntervalSeconds * 1000 : false;
@@ -649,6 +656,12 @@ function AdminDashboard({
       queryKey: ["/api/admin/platform-settings"],
       queryFn: () => adminGet("/api/admin/platform-settings"),
     });
+
+  const { data: kycQueue = [] } = useQuery<any[]>({
+    queryKey: ["/api/admin/kyc"],
+    queryFn: () => adminGet("/api/admin/kyc"),
+    refetchInterval: refreshIntervalMs,
+  });
 
   const createClientMutation = useMutation({
     mutationFn: async () => {
@@ -1101,6 +1114,13 @@ function AdminDashboard({
     () => (Array.isArray(allPayees) ? allPayees.filter((p: any) => p.status === "pending_approval").length : 0),
     [allPayees],
   );
+  const pendingKycCount = useMemo(
+    () =>
+      Array.isArray(kycQueue)
+        ? kycQueue.filter((item: any) => item.status === "pending_review" || item.status === "action_required").length
+        : 0,
+    [kycQueue],
+  );
 
   const filteredUsers = useMemo(() => {
     const list = Array.isArray(allUsers) ? allUsers : [];
@@ -1147,6 +1167,13 @@ function AdminDashboard({
       items: [
         { id: "overview", label: "Overview", icon: LayoutDashboard },
         { id: "users", label: "Client Directory", icon: Users, badge: Array.isArray(allUsers) ? allUsers.length : 0 },
+        {
+          id: "kyc",
+          label: "KYC Verification",
+          icon: FileCheck2,
+          badge: pendingKycCount > 0 ? pendingKycCount : undefined,
+          testId: "tab-admin-kyc",
+        },
         { id: "applications", label: "Applications", icon: FileText, badge: pendingAppsCount > 0 ? pendingAppsCount : undefined },
         {
           id: "account-requests",
@@ -1198,6 +1225,7 @@ function AdminDashboard({
     {
       title: "System Controls",
       items: [
+        { id: "notifications", label: "Email & SMS Center", icon: Mail, testId: "tab-admin-notifications" },
         { id: "platform", label: "Platform & UI Controls", icon: Sliders, testId: "tab-admin-platform" },
         { id: "admin-settings", label: "Admin Settings", icon: Settings, testId: "tab-admin-settings" },
       ],
@@ -1207,6 +1235,7 @@ function AdminDashboard({
   const sectionLabels: Record<AdminSection, string> = {
     overview: "Operations Overview",
     users: "Client Directory",
+    kyc: "Self-Hosted KYC & Identity Verification",
     applications: "Account Applications",
     "account-requests": "Client Account Opening Requests",
     transactions: "Transactions & Dual-Control Postings",
@@ -1216,6 +1245,7 @@ function AdminDashboard({
     fees: "Service & Management Fees",
     "historical-balances": "Historical Balances",
     security: "Security, Compliance Audit & 2FA Recovery",
+    notifications: "Email, SMS & In-App Notification Center",
     platform: "Platform & Client UI Controls",
     "admin-settings": "Administrator Settings & Themes",
   };
@@ -1979,6 +2009,11 @@ function AdminDashboard({
               onBack={() => setSelectedClientId(null)}
               onOpenCurrency={u => setCurrencyClient(u)}
               onOpenDebtNotice={u => setDebtNoticeClient(u)}
+              onNotifyClient={uid => {
+                setNotifyTargetUserId(uid);
+                setSelectedClientId(null);
+                setActiveSection("notifications");
+              }}
               onFreeze={u => {
                 setFreezeDialog({ user: u });
                 setFreezeReason("");
@@ -3310,12 +3345,32 @@ function AdminDashboard({
             />
           )}
 
+          {/* ── VIEW 2B: SELF-HOSTED KYC VERIFICATION QUEUE ── */}
+          {activeSection === "kyc" && (
+            <AdminKycPanel adminKey={adminKey} onOpenClientProfile={openClientProfile} />
+          )}
+
           {/* ── VIEW 9: SECURITY, COMPLIANCE AUDIT & RECOVERY REQUESTS ── */}
           {activeSection === "security" && (
             <div className="space-y-6">
               <ComplianceAuditPanel adminKey={adminKey} />
               <AdminRecoveryRequests adminKey={adminKey} />
             </div>
+          )}
+
+          {/* ── VIEW 9B: SELF-HOSTED EMAIL, SMS & IN-APP NOTIFICATION CENTER ── */}
+          {activeSection === "notifications" && (
+            <NotificationCenterPanel
+              adminKey={adminKey}
+              users={(Array.isArray(allUsers) ? allUsers : []).map((user: any) => ({
+                id: user.id,
+                name: user.name,
+                email: user.email,
+                phoneNumber: user.phoneNumber ?? null,
+                clientRef: user.clientRef ?? null,
+              }))}
+              defaultUserId={notifyTargetUserId}
+            />
           )}
 
           {/* ── VIEW 10: PLATFORM & CLIENT UI CONTROLS ── */}

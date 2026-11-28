@@ -10,6 +10,9 @@ export type SecurityState = {
   user_id: number; version: number; mfa_enabled: boolean; secret: string | null;
   last_totp_step: string; pending_secret: string | null; pending_expires: Date | null;
   pending_session: string | null;
+  mfa_challenge_ttl_minutes: number;
+  mfa_setup_ttl_minutes: number;
+  mfa_session_ttl_hours: number;
 };
 
 export type AuditOptions = {
@@ -50,6 +53,12 @@ let memoryComplianceNextId = 1;
 const memoryActiveSessions = new Map<string, MemoryActiveSession>();
 const memoryRevokedSessionDigests = new Map<string, number>();
 const lastTouchBySession = new Map<string, number>();
+const memorySecurityPolicies = new Map<number, {
+  challengeTtlMinutes: number;
+  setupTtlMinutes: number;
+  sessionTtlHours: number;
+  pendingSetupExpiresAt: string | null;
+}>();
 
 const CLIENT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const SESSION_TOUCH_INTERVAL_MS = 60 * 1000;
@@ -85,8 +94,14 @@ export async function initializeSecurity() {
       pending_secret TEXT,
       pending_expires TIMESTAMPTZ,
       pending_session TEXT,
+      mfa_challenge_ttl_minutes INTEGER NOT NULL DEFAULT 5,
+      mfa_setup_ttl_minutes INTEGER NOT NULL DEFAULT 10,
+      mfa_session_ttl_hours INTEGER NOT NULL DEFAULT 8,
       CHECK (NOT mfa_enabled OR secret IS NOT NULL)
     );
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_challenge_ttl_minutes INTEGER NOT NULL DEFAULT 5;
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_setup_ttl_minutes INTEGER NOT NULL DEFAULT 10;
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_session_ttl_hours INTEGER NOT NULL DEFAULT 8;
     CREATE TABLE IF NOT EXISTS client_security_recovery (
       id BIGSERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -172,17 +187,176 @@ export async function initializeSecurity() {
 }
 
 export async function getSecurity(userId: number): Promise<SecurityState> {
+  const mem = memorySecurityPolicies.get(userId);
+  const defaults: SecurityState = {
+    user_id: userId,
+    version: 0,
+    mfa_enabled: false,
+    secret: null,
+    last_totp_step: "-1",
+    pending_secret: null,
+    pending_expires: mem?.pendingSetupExpiresAt ? new Date(mem.pendingSetupExpiresAt) : null,
+    pending_session: null,
+    mfa_challenge_ttl_minutes: mem?.challengeTtlMinutes ?? 5,
+    mfa_setup_ttl_minutes: mem?.setupTtlMinutes ?? 10,
+    mfa_session_ttl_hours: mem?.sessionTtlHours ?? 8,
+  };
   if (!hasDatabaseConfig) {
-    return {
-      user_id: userId, version: 0, mfa_enabled: false, secret: null,
-      last_totp_step: "-1", pending_secret: null, pending_expires: null, pending_session: null,
-    };
+    return defaults;
   }
   const result = await pool.query("SELECT * FROM client_security WHERE user_id=$1", [userId]);
-  return result.rows[0] || {
-    user_id: userId, version: 0, mfa_enabled: false, secret: null,
-    last_totp_step: "-1", pending_secret: null, pending_expires: null, pending_session: null,
+  const row = result.rows[0];
+  if (!row) return defaults;
+  return {
+    ...row,
+    mfa_challenge_ttl_minutes: Number(row.mfa_challenge_ttl_minutes || 5),
+    mfa_setup_ttl_minutes: Number(row.mfa_setup_ttl_minutes || 10),
+    mfa_session_ttl_hours: Number(row.mfa_session_ttl_hours || 8),
   };
+}
+
+export async function extendClient2faExpiration(
+  userId: number,
+  options: {
+    challengeTtlMinutes?: number;
+    setupTtlMinutes?: number;
+    sessionTtlHours?: number;
+    extendPendingSetupMinutes?: number;
+    extendPendingChallengeMinutes?: number;
+  },
+): Promise<{
+  challengeTtlMinutes: number;
+  setupTtlMinutes: number;
+  sessionTtlHours: number;
+  pendingSetupExpiresAt: string | null;
+  hasPendingSetup: boolean;
+  extendedPendingChallenges: number;
+  extendedActiveSessions: number;
+}> {
+  if (!hasDatabaseConfig) {
+    const existing = memorySecurityPolicies.get(userId) ?? {
+      challengeTtlMinutes: 5,
+      setupTtlMinutes: 10,
+      sessionTtlHours: 8,
+      pendingSetupExpiresAt: null,
+    };
+    const next = {
+      challengeTtlMinutes: options.challengeTtlMinutes ?? existing.challengeTtlMinutes,
+      setupTtlMinutes: options.setupTtlMinutes ?? existing.setupTtlMinutes,
+      sessionTtlHours: options.sessionTtlHours ?? existing.sessionTtlHours,
+      pendingSetupExpiresAt: existing.pendingSetupExpiresAt,
+    };
+    if (options.extendPendingSetupMinutes && existing.pendingSetupExpiresAt) {
+      const base = Math.max(Date.now(), new Date(existing.pendingSetupExpiresAt).getTime());
+      next.pendingSetupExpiresAt = new Date(base + options.extendPendingSetupMinutes * 60 * 1000).toISOString();
+    }
+    memorySecurityPolicies.set(userId, next);
+    let extendedActiveSessions = 0;
+    if (options.sessionTtlHours) {
+      const targetIso = new Date(Date.now() + options.sessionTtlHours * 60 * 60 * 1000).toISOString();
+      for (const sess of Array.from(memoryActiveSessions.values())) {
+        if (sess.userId === userId && !sess.revokedAt && sess.mfaVerified) {
+          sess.expiresAt = targetIso;
+          extendedActiveSessions += 1;
+        }
+      }
+    }
+    return {
+      ...next,
+      hasPendingSetup: Boolean(next.pendingSetupExpiresAt),
+      extendedPendingChallenges: 0,
+      extendedActiveSessions,
+    };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("INSERT INTO client_security(user_id) VALUES($1) ON CONFLICT DO NOTHING", [userId]);
+    const { rows: [current] } = await client.query(
+      "SELECT * FROM client_security WHERE user_id=$1 FOR UPDATE",
+      [userId],
+    );
+
+    const challengeTtlMinutes = options.challengeTtlMinutes ?? Number(current.mfa_challenge_ttl_minutes || 5);
+    const setupTtlMinutes = options.setupTtlMinutes ?? Number(current.mfa_setup_ttl_minutes || 10);
+    const sessionTtlHours = options.sessionTtlHours ?? Number(current.mfa_session_ttl_hours || 8);
+
+    let nextPendingExpires: Date | null = current.pending_expires ? new Date(current.pending_expires) : null;
+    if (options.extendPendingSetupMinutes && current.pending_secret) {
+      const baseMs = Math.max(Date.now(), nextPendingExpires ? nextPendingExpires.getTime() : Date.now());
+      nextPendingExpires = new Date(baseMs + options.extendPendingSetupMinutes * 60 * 1000);
+    }
+
+    await client.query(
+      `UPDATE client_security
+       SET mfa_challenge_ttl_minutes = $2,
+           mfa_setup_ttl_minutes = $3,
+           mfa_session_ttl_hours = $4,
+           pending_expires = $5
+       WHERE user_id = $1`,
+      [userId, challengeTtlMinutes, setupTtlMinutes, sessionTtlHours, nextPendingExpires],
+    );
+
+    let extendedPendingChallenges = 0;
+    const addChallengeMinutes = options.extendPendingChallengeMinutes ?? options.challengeTtlMinutes;
+    if (addChallengeMinutes) {
+      const targetExpiresMs = Date.now() + addChallengeMinutes * 60 * 1000;
+      const targetExpireDate = new Date(Math.max(targetExpiresMs, Date.now() + 60 * 60 * 1000));
+      const { rowCount } = await client.query(
+        `UPDATE session
+         SET sess = jsonb_set(
+               sess::jsonb,
+               '{pendingMfa,expiresAt}',
+               to_jsonb(
+                 GREATEST(
+                   COALESCE((sess::jsonb->'pendingMfa'->>'expiresAt')::bigint, 0),
+                   $2::bigint
+                 )
+               )
+             )::json,
+             expire = GREATEST(expire, $3::timestamp)
+         WHERE sess::jsonb->'pendingMfa'->>'userId' = $1`,
+        [String(userId), targetExpiresMs, targetExpireDate],
+      ).catch(() => ({ rowCount: 0 }));
+      extendedPendingChallenges = Number(rowCount || 0);
+    }
+
+    let extendedActiveSessions = 0;
+    if (options.sessionTtlHours !== undefined) {
+      const targetExpire = new Date(Date.now() + sessionTtlHours * 60 * 60 * 1000);
+      const { rowCount } = await client.query(
+        `UPDATE client_active_sessions
+         SET expires_at = GREATEST(expires_at, $2)
+         WHERE user_id = $1 AND revoked_at IS NULL AND mfa_verified = TRUE`,
+        [userId, targetExpire],
+      ).catch(() => ({ rowCount: 0 }));
+      extendedActiveSessions = Number(rowCount || 0);
+
+      await client.query(
+        `UPDATE session
+         SET expire = GREATEST(expire, $2::timestamp)
+         WHERE sess::jsonb->'passport'->>'user' = $1`,
+        [String(userId), targetExpire],
+      ).catch(() => {});
+    }
+
+    await client.query("COMMIT");
+    return {
+      challengeTtlMinutes,
+      setupTtlMinutes,
+      sessionTtlHours,
+      pendingSetupExpiresAt: nextPendingExpires ? nextPendingExpires.toISOString() : null,
+      hasPendingSetup: Boolean(current.pending_secret),
+      extendedPendingChallenges,
+      extendedActiveSessions,
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function safeUser(user: User) {
@@ -240,12 +414,17 @@ export async function consumeFactor(db: PoolClient, state: SecurityState, code: 
   }
 }
 
-export async function upsertClientActiveSession(req: Request, userId: number, mfaVerified: boolean) {
+export async function upsertClientActiveSession(req: Request, userId: number, mfaVerified: boolean, sessionTtlHours?: number) {
   if (!req.sessionID) return;
   const ctx = extractRequestAuditContext(req);
   const sessionDigest = digest(req.sessionID);
   const sessionPrefix = sessionDigest.slice(0, 12);
-  const expiresAt = new Date(Date.now() + CLIENT_SESSION_TTL_MS);
+  let ttlMs = CLIENT_SESSION_TTL_MS;
+  if (mfaVerified) {
+    const hours = sessionTtlHours ?? (await getSecurity(userId)).mfa_session_ttl_hours ?? 8;
+    ttlMs = Math.max(1, hours) * 60 * 60 * 1000;
+  }
+  const expiresAt = new Date(Date.now() + ttlMs);
 
   memoryRevokedSessionDigests.delete(sessionDigest);
   lastTouchBySession.set(sessionDigest, Date.now());

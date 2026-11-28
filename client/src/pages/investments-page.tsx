@@ -17,28 +17,13 @@ import { useClientControls } from "@/hooks/use-client-controls";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
-import { TrendingUp, BookOpen, Zap, DollarSign, Settings, Zap as ZapIcon, Plus, Lock } from "lucide-react";
+import { TrendingUp, DollarSign, Lock } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
 import { InfoTip } from "@/components/ui/info-tip";
 
 const STOCKS = ["AAPL", "GOOGL", "TSLA", "AMZN", "MSFT"];
 const ETFS = ["SPY", "QQQ", "IVV", "VOO", "VTI"];
-const ROBO_PORTFOLIOS = [
-  { id: "conservative", name: "Conservative", allocation: "80% Bonds, 20% Stocks", risk: "Low" },
-  { id: "balanced", name: "Balanced", allocation: "60% Stocks, 40% Bonds", risk: "Medium" },
-  { id: "growth", name: "Growth", allocation: "80% Stocks, 20% Bonds", risk: "High" },
-  { id: "aggressive", name: "Aggressive Growth", allocation: "95% Stocks, 5% Cash", risk: "Very High" },
-];
-
-const RESEARCH_ARTICLES = [
-  { title: "Market Volatility: What You Should Know", category: "Market Analysis", date: "Dec 24, 2025" },
-  { title: "Diversification Strategy Guide", category: "Strategy", date: "Dec 23, 2025" },
-  { title: "Tax-Loss Harvesting Explained", category: "Tax Planning", date: "Dec 21, 2025" },
-  { title: "Advanced Order Types Guide", category: "Trading Tools", date: "Dec 24, 2025" },
-  { title: "Risk Management Strategies", category: "Risk", date: "Dec 23, 2025" },
-  { title: "Technical Analysis Mastery", category: "Technical Analysis", date: "Dec 22, 2025" },
-];
 
 export default function InvestmentsPage() {
   const access = useFundsAccess();
@@ -62,23 +47,6 @@ export default function InvestmentsPage() {
   const [selectedETF, setSelectedETF] = useState("SPY");
   const [etfAmount, setEtfAmount] = useState("");
   const [etfAccount, setEtfAccount] = useState<string>("");
-
-  // Robo-Advisor State
-  const [selectedRobo, setSelectedRobo] = useState("balanced");
-  const [roboAccount, setRoboAccount] = useState<string>("");
-
-  // Options Trading State
-  const [optionType, setOptionType] = useState<"call" | "put">("call");
-  const [strikePrice, setStrikePrice] = useState("");
-  const [expiration, setExpiration] = useState("");
-  const [optionAccount, setOptionAccount] = useState<string>("");
-
-  // Advanced Orders State
-  const [orderType, setOrderType] = useState("limit");
-  const [limitPrice, setLimitPrice] = useState("");
-  const [stopPrice, setStopPrice] = useState("");
-  const [trailingPercent, setTrailingPercent] = useState("");
-  const [orderAccount, setOrderAccount] = useState<string>("");
 
   // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
@@ -142,74 +110,32 @@ export default function InvestmentsPage() {
 
   const handleFractionalBuy = () => {
     if (access.blocked) return;
-    rejectUnpricedOrder();
-  };
-
-  const handleRoboSetup = () => {
-    if (!roboAccount) {
+    if (pricingBlocked) return rejectUnpricedOrder();
+    if (!etfAccount) {
       toast({ title: "Select an account", variant: "destructive" });
       return;
     }
-    const portfolio = ROBO_PORTFOLIOS.find(p => p.id === selectedRobo);
-    toast({ 
-      title: "Robo-Advisor Activated", 
-      description: `Your ${portfolio?.name} portfolio is now actively managed. Rebalancing happens quarterly.` 
-    });
-  };
-
-  const handlePlaceOption = () => {
-    if (!optionAccount) {
-      toast({ title: "Select an account", variant: "destructive" });
+    const parsed = Number(etfAmount);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      toast({ title: "Enter an investment amount", variant: "destructive" });
       return;
     }
-    if (!strikePrice || !expiration) {
-      toast({ title: "Fill in all required fields", variant: "destructive" });
-      return;
-    }
-    toast({
-      title: "Options Order Placed",
-      description: `${optionType.toUpperCase()} contract on ${selectedSymbol} at $${strikePrice} strike, expires ${expiration}. Order submitted to market.`
-    });
-    setStrikePrice("");
-    setExpiration("");
-  };
-
-  const handlePlaceOrder = () => {
-    if (!orderAccount) {
-      toast({ title: "Select an account", variant: "destructive" });
-      return;
-    }
-    
-    let description = "";
-    if (orderType === "limit") {
-      if (!limitPrice) {
-        toast({ title: "Enter limit price", variant: "destructive" });
-        return;
-      }
-      description = `Limit order on ${selectedSymbol} at $${limitPrice}`;
-    } else if (orderType === "stop" || orderType === "stop-limit") {
-      if (!stopPrice) {
-        toast({ title: "Enter stop price", variant: "destructive" });
-        return;
-      }
-      description = `${orderType === 'stop' ? 'Stop-Loss' : 'Stop-Limit'} order on ${selectedSymbol} at $${stopPrice}`;
-    } else if (orderType === "trailing") {
-      if (!trailingPercent) {
-        toast({ title: "Enter trailing percentage", variant: "destructive" });
-        return;
-      }
-      description = `Trailing stop order on ${selectedSymbol} at ${trailingPercent}%`;
-    } else {
-      description = `Market order on ${selectedSymbol}`;
-    }
-    
-    toast({
-      title: "Advanced Order Placed",
-      description: `${description}. Order is now active and monitoring the market.`
-    });
-    setLimitPrice("");
-    setStopPrice("");
-    setTrailingPercent("");
+    buyMutation.mutate(
+      {
+        accountId: parseInt(etfAccount, 10),
+        symbol: selectedETF,
+        amount: etfAmount,
+      },
+      {
+        onSuccess: () => {
+          toast({ title: "Purchase Successful", description: `Bought $${etfAmount} of ${selectedETF}` });
+          setEtfAmount("");
+        },
+        onError: (err) => {
+          toast({ title: "Failed", description: err.message, variant: "destructive" });
+        },
+      },
+    );
   };
 
   return (
@@ -472,9 +398,9 @@ export default function InvestmentsPage() {
                         data-funds-action=""
                         className="w-full bg-[#0B2218] hover:bg-[#133526] text-white rounded-md"
                         onClick={handleFractionalBuy}
-                        disabled={pricingBlocked && !access.blocked}
+                        disabled={(pricingBlocked && !access.blocked) || buyMutation.isPending}
                       >
-                        Buy Fractional Shares
+                        {buyMutation.isPending ? "Processing..." : "Buy Fractional Shares"}
                       </Button>
                     </CardContent>
                   </Card>

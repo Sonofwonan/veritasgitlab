@@ -1,6 +1,6 @@
 import type { Request } from "express";
 import type { User } from "@shared/schema";
-import { markSessionRevoked, upsertClientActiveSession } from "./store";
+import { getSecurity, markSessionRevoked, upsertClientActiveSession } from "./store";
 
 declare module "express-session" {
   interface SessionData {
@@ -29,6 +29,12 @@ export async function finishLogin(req: Request, user: User, version: number, mfa
   req.session.authVersion = version;
   req.session.mfaVerified = mfaVerified;
   req.session.lastActivity = Date.now();
+  let sessionTtlHours: number | undefined;
+  if (mfaVerified) {
+    const sec = await getSecurity(user.id).catch(() => null);
+    sessionTtlHours = sec?.mfa_session_ttl_hours ?? 8;
+    req.session.cookie.maxAge = Math.max(1, sessionTtlHours) * 60 * 60 * 1000;
+  }
   await saveSession(req);
-  await upsertClientActiveSession(req, user.id, mfaVerified);
+  await upsertClientActiveSession(req, user.id, mfaVerified, sessionTtlHours);
 }

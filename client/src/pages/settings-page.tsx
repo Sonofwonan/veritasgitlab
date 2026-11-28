@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Clock,
+  FileCheck2,
   FileText,
   Globe,
   Headphones,
@@ -38,6 +39,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { LayoutShell } from "@/components/layout-shell";
 import { SecuritySettings } from "@/components/security-settings";
+import { ClientKycPanel } from "@/components/client-kyc-panel";
+import { ClientNotificationsInbox } from "@/components/client-notifications-inbox";
 import { apiRequest } from "@/lib/queryClient";
 import { applyThemeMode, normalizeThemeMode, type ThemeMode } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -470,8 +473,9 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           >
             {[
               { value: "contact", label: "Profile & Contact", icon: UserRound },
+              { value: "kyc", label: "KYC Verification", icon: FileCheck2 },
               { value: "security", label: "Security & Sessions", icon: Shield },
-              { value: "notifications", label: "Alerts & Statements", icon: Bell },
+              { value: "notifications", label: "Inbox & Alerts", icon: Bell },
               { value: "preferences", label: "Portal & Display", icon: SlidersHorizontal },
               { value: "support", label: "Private Advisor", icon: Headphones },
             ].map(({ value, label, icon: Icon }) => (
@@ -770,13 +774,19 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             </section>
           </TabsContent>
 
-          {/* ── 2. Security & Sessions ──────────────────────────────────── */}
+          {/* ── 2. KYC Verification ─────────────────────────────────────── */}
+          <TabsContent value="kyc" className="m-0">
+            <ClientKycPanel />
+          </TabsContent>
+
+          {/* ── 3. Security & Sessions ──────────────────────────────────── */}
           <TabsContent value="security" className="m-0">
             <SecuritySettings />
           </TabsContent>
 
-          {/* ── 3. Notifications & Statements ───────────────────────────── */}
+          {/* ── 4. Notifications & Statements ───────────────────────────── */}
           <TabsContent value="notifications" className="m-0 space-y-5">
+            <ClientNotificationsInbox />
             <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
               <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">

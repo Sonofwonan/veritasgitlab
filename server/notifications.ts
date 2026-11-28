@@ -1,0 +1,915 @@
+import type { Express, RequestHandler } from "express";
+import type { Pool } from "pg";
+import nodemailer from "nodemailer";
+import twilio from "twilio";
+import { z } from "zod";
+import {
+  DEFAULT_NOTIFICATION_CHANNEL_CONFIG,
+  notificationChannelConfigSchema,
+  notificationTemplateUpdateSchema,
+  sendNotificationSchema,
+  type ChannelDeliveryResult,
+  type ClientNotificationRecord,
+  type NotificationCategory,
+  type NotificationChannel,
+  type NotificationChannelConfig,
+  type NotificationPriority,
+  type NotificationTemplateRecord,
+  type NotificationTransportStatus,
+} from "@shared/notifications";
+import { users, type User } from "@shared/schema";
+import { db, hasDatabaseConfig } from "./db";
+import { eq } from "drizzle-orm";
+import { audit, recordComplianceAudit } from "./security/store";
+import { getMemoryUsersForAdmin } from "./admin-controls";
+
+const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = [
+  {
+    key: "2fa_expiration_extended",
+    name: "2FA Verification Window Extended",
+    category: "security",
+    subject: "Two-Factor Authentication Window Updated — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nYour Veritas Wealth advisor has updated your two-factor authentication verification windows: {{details}}.\n\nIf you did not request this adjustment, please contact your Private Client Advisory Desk immediately.",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+  {
+    key: "kyc_submitted",
+    name: "KYC Submission Received",
+    category: "kyc",
+    subject: "KYC Identity Package Received — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nWe have received your KYC verification details and supporting documents for compliance review. Our onboarding desk typically completes verification within 1–2 business days.",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+  {
+    key: "kyc_verified",
+    name: "KYC Verification Approved",
+    category: "kyc",
+    subject: "Identity & KYC Verification Complete — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nYour Veritas Wealth identity and KYC compliance review is now verified. {{details}}",
+    defaultChannels: ["in_app", "email", "sms"],
+    enabled: true,
+  },
+  {
+    key: "kyc_action_required",
+    name: "KYC Additional Documentation Needed",
+    category: "kyc",
+    subject: "Action Required: KYC Documentation Update — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nPlease sign in to your Veritas Wealth Settings → KYC Verification tab to provide updated documentation: {{details}}",
+    defaultChannels: ["in_app", "email", "sms"],
+    enabled: true,
+  },
+  {
+    key: "kyc_rejected",
+    name: "KYC Review Declined",
+    category: "kyc",
+    subject: "Important: KYC Verification Update — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nYour recent KYC verification submission could not be approved. Reason: {{details}}\n\nPlease review and resubmit clear documentation or contact your private advisor.",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+  {
+    key: "kyc_expiring_soon",
+    name: "KYC Periodic Re-Verification Notice",
+    category: "kyc",
+    subject: "Periodic KYC Re-Verification Notice — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nAs part of regulatory custody maintenance, your KYC profile requires periodic renewal: {{details}}.",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+  {
+    key: "wire_status_update",
+    name: "Wire & Transfer Status Notice",
+    category: "transfer",
+    subject: "Wire Instruction Update — {{clientRef}}",
+    body: "Hello {{clientName}},\n\nThere is an update regarding your transfer or wire instruction: {{details}}",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+  {
+    key: "security_alert",
+    name: "Account Security Notice",
+    category: "security",
+    subject: "Security Notice for Account {{clientRef}}",
+    body: "Hello {{clientName}},\n\n{{details}}\n\nPlease review your Security & Sessions activity in your Veritas Wealth portal.",
+    defaultChannels: ["in_app", "email", "sms"],
+    enabled: true,
+  },
+  {
+    key: "custom_advisory",
+    name: "Private Client Advisory Message",
+    category: "advisory",
+    subject: "Message from Veritas Wealth Advisory — {{clientRef}}",
+    body: "Hello {{clientName}},\n\n{{details}}\n\nWarm regards,\nVeritas Wealth Private Client Desk",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+];
+
+let memoryChannelConfig: NotificationChannelConfig = { ...DEFAULT_NOTIFICATION_CHANNEL_CONFIG };
+const memoryTemplates = new Map<string, NotificationTemplateRecord>(
+  DEFAULT_TEMPLATES.map((t) => [t.key, { ...t, updatedAt: new Date().toISOString() }]),
+);
+const memoryNotifications: ClientNotificationRecord[] = [];
+let memoryNotificationNextId = 1;
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderTemplateText(text: string, vars: Record<string, string>): string {
+  return text
+    .replace(/\{\{\s*clientName\s*\}\}/g, vars.clientName || "Valued Client")
+    .replace(/\{\{\s*clientRef\s*\}\}/g, vars.clientRef || "Private Client")
+    .replace(/\{\{\s*details\s*\}\}/g, vars.details || "");
+}
+
+function buildEmailHtml(subject: string, body: string, fromName: string): string {
+  const safeSubject = escapeHtml(subject);
+  const safeFrom = escapeHtml(fromName);
+  const paragraphs = body
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 14px;line-height:1.6;color:#1e293b;">${escapeHtml(p).replace(/\n/g, "<br/>")}</p>`)
+    .join("");
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+      <div style="background:#0b2218;padding:18px 24px;border-bottom:2px solid #c6a15b;">
+        <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#c6a15b;">Veritas Wealth Management</div>
+        <div style="font-size:16px;font-weight:600;color:#ffffff;margin-top:4px;">${safeSubject}</div>
+      </div>
+      <div style="padding:24px;font-size:14px;">${paragraphs}</div>
+      <div style="padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;">
+        Sent by ${safeFrom}. Please sign in directly at your official Veritas Wealth client portal to take action.
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
+function normalizePhoneNumber(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("+")) {
+    const cleaned = "+" + trimmed.slice(1).replace(/\D/g, "");
+    return cleaned.length >= 8 ? cleaned : null;
+  }
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length >= 11 && digits.length <= 15) return `+${digits}`;
+  return null;
+}
+
+export async function ensureNotificationTables(pool: Pool): Promise<void> {
+  if (!hasDatabaseConfig) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS notification_channel_settings (
+      id INTEGER PRIMARY KEY DEFAULT 1,
+      config_json TEXT NOT NULL,
+      updated_by TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_templates (
+      key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      default_channels TEXT[] NOT NULL DEFAULT ARRAY['in_app','email']::TEXT[],
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS client_notifications (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL DEFAULT 'general',
+      priority TEXT NOT NULL DEFAULT 'normal',
+      template_key TEXT,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      channels_requested TEXT[] NOT NULL DEFAULT ARRAY['in_app']::TEXT[],
+      delivery_results JSONB NOT NULL DEFAULT '{}'::jsonb,
+      sent_by_staff_name TEXT,
+      read_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS client_notifications_user_idx ON client_notifications(user_id, created_at DESC, id DESC);
+  `);
+
+  for (const tpl of DEFAULT_TEMPLATES) {
+    await pool.query(
+      `INSERT INTO notification_templates (key, name, category, subject, body, default_channels, enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (key) DO NOTHING`,
+      [tpl.key, tpl.name, tpl.category, tpl.subject, tpl.body, tpl.defaultChannels, tpl.enabled],
+    );
+  }
+}
+
+export async function getChannelConfig(pool: Pool): Promise<NotificationChannelConfig> {
+  if (!hasDatabaseConfig) {
+    return { ...memoryChannelConfig };
+  }
+  try {
+    const { rows } = await pool.query(`SELECT config_json FROM notification_channel_settings WHERE id = 1`);
+    if (!rows[0]) return { ...DEFAULT_NOTIFICATION_CHANNEL_CONFIG };
+    const parsed = notificationChannelConfigSchema.safeParse(JSON.parse(rows[0].config_json));
+    return parsed.success ? parsed.data : { ...DEFAULT_NOTIFICATION_CHANNEL_CONFIG };
+  } catch {
+    return { ...DEFAULT_NOTIFICATION_CHANNEL_CONFIG };
+  }
+}
+
+export async function updateChannelConfig(
+  pool: Pool,
+  next: NotificationChannelConfig,
+  staffName: string,
+): Promise<NotificationChannelConfig> {
+  const valid = notificationChannelConfigSchema.parse(next);
+  if (!hasDatabaseConfig) {
+    memoryChannelConfig = valid;
+    return valid;
+  }
+  await pool.query(
+    `INSERT INTO notification_channel_settings (id, config_json, updated_by, updated_at)
+     VALUES (1, $1, $2, NOW())
+     ON CONFLICT (id) DO UPDATE
+       SET config_json = $1, updated_by = $2, updated_at = NOW()`,
+    [JSON.stringify(valid), staffName],
+  );
+  return valid;
+}
+
+export async function getTransportStatus(pool: Pool): Promise<NotificationTransportStatus> {
+  const config = await getChannelConfig(pool);
+  const smtpHost = (config.smtpHost || process.env.SMTP_HOST || "").trim();
+  const smtpUser = (config.smtpUser || process.env.SMTP_USER || "").trim();
+  const smtpPass = (process.env.SMTP_PASS || "").trim();
+  const twilioSid = (process.env.TWILIO_ACCOUNT_SID || "").trim();
+  const twilioToken = (process.env.TWILIO_AUTH_TOKEN || "").trim();
+  const twilioSmsFrom = (config.twilioFromNumber || process.env.TWILIO_PHONE_NUMBER || "").trim();
+  const twilioWaFrom = (process.env.TWILIO_WHATSAPP_NUMBER || "").trim();
+
+  return {
+    config,
+    envStatus: {
+      smtpHostConfigured: Boolean(smtpHost),
+      smtpUserConfigured: Boolean(smtpUser),
+      smtpPassConfigured: Boolean(smtpPass),
+      smtpReady: Boolean(smtpHost && smtpUser && smtpPass),
+      twilioSidConfigured: Boolean(twilioSid),
+      twilioTokenConfigured: Boolean(twilioToken),
+      twilioSmsFromConfigured: Boolean(twilioSmsFrom),
+      twilioSmsReady: Boolean(twilioSid && twilioToken && twilioSmsFrom),
+      twilioWhatsappConfigured: Boolean(twilioWaFrom),
+      twilioWhatsappReady: Boolean(twilioSid && twilioToken && twilioWaFrom),
+    },
+  };
+}
+
+async function deliverEmailChannel(
+  config: NotificationChannelConfig,
+  toEmail: string | null | undefined,
+  subject: string,
+  body: string,
+): Promise<ChannelDeliveryResult> {
+  const now = new Date().toISOString();
+  if (!config.emailEnabled) {
+    return { status: "skipped", target: toEmail ?? null, detail: "Email channel is disabled in settings.", timestamp: now };
+  }
+  if (!toEmail || !toEmail.includes("@")) {
+    return { status: "failed", target: null, detail: "Client has no valid email address on file.", timestamp: now };
+  }
+  const host = (config.smtpHost || process.env.SMTP_HOST || "").trim();
+  const port = config.smtpHost ? config.smtpPort : Number(process.env.SMTP_PORT || config.smtpPort || 587);
+  const secure = config.smtpHost ? config.smtpSecure : process.env.SMTP_SECURE === "true" || port === 465;
+  const user = (config.smtpUser || process.env.SMTP_USER || "").trim();
+  const pass = (process.env.SMTP_PASS || "").trim();
+
+  if (!host || !user || !pass) {
+    return {
+      status: "not_configured",
+      target: toEmail,
+      detail: "SMTP transport not configured (requires SMTP_HOST, SMTP_USER, and SMTP_PASS env secret).",
+      timestamp: now,
+    };
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      auth: { user, pass },
+    });
+    const fromEmail = (config.fromEmail || process.env.SMTP_FROM || user).trim();
+    const fromName = (config.fromName || "Veritas Wealth").trim();
+    const info = await transporter.sendMail({
+      from: `"${fromName.replace(/"/g, "")}" <${fromEmail}>`,
+      to: toEmail,
+      replyTo: config.replyToEmail?.trim() || undefined,
+      subject,
+      text: body,
+      html: buildEmailHtml(subject, body, fromName),
+    });
+    return {
+      status: "sent",
+      target: toEmail,
+      messageId: info.messageId || null,
+      detail: "Dispatched via SMTP relay.",
+      timestamp: now,
+    };
+  } catch (err: any) {
+    return {
+      status: "failed",
+      target: toEmail,
+      detail: err?.message || "SMTP delivery failed.",
+      timestamp: now,
+    };
+  }
+}
+
+async function deliverSmsOrWhatsappChannel(
+  channel: "sms" | "whatsapp",
+  config: NotificationChannelConfig,
+  rawPhone: string | null | undefined,
+  subject: string,
+  body: string,
+): Promise<ChannelDeliveryResult> {
+  const now = new Date().toISOString();
+  if (channel === "sms" && !config.smsEnabled) {
+    return { status: "skipped", target: rawPhone ?? null, detail: "SMS channel is disabled in settings.", timestamp: now };
+  }
+  if (channel === "whatsapp" && !config.whatsappEnabled) {
+    return { status: "skipped", target: rawPhone ?? null, detail: "WhatsApp channel is disabled in settings.", timestamp: now };
+  }
+
+  const normalizedTo = normalizePhoneNumber(rawPhone);
+  if (!normalizedTo) {
+    return { status: "failed", target: rawPhone ?? null, detail: "Client has no valid E.164 phone number on file.", timestamp: now };
+  }
+
+  const accountSid = (process.env.TWILIO_ACCOUNT_SID || "").trim();
+  const authToken = (process.env.TWILIO_AUTH_TOKEN || "").trim();
+  const fromRaw =
+    channel === "sms"
+      ? (config.twilioFromNumber || process.env.TWILIO_PHONE_NUMBER || "").trim()
+      : (process.env.TWILIO_WHATSAPP_NUMBER || "").trim();
+
+  if (!accountSid || !authToken || !fromRaw) {
+    return {
+      status: "not_configured",
+      target: normalizedTo,
+      detail:
+        channel === "sms"
+          ? "Twilio SMS not configured (requires TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_PHONE_NUMBER)."
+          : "Twilio WhatsApp not configured (requires TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_NUMBER).",
+      timestamp: now,
+    };
+  }
+
+  try {
+    const client = twilio(accountSid, authToken);
+    const fromFormatted =
+      channel === "whatsapp"
+        ? fromRaw.startsWith("whatsapp:")
+          ? fromRaw
+          : `whatsapp:${fromRaw}`
+        : fromRaw;
+    const toFormatted = channel === "whatsapp" ? `whatsapp:${normalizedTo}` : normalizedTo;
+    const textMessage = `${subject}\n\n${body}`.slice(0, 1500);
+
+    const msg = await client.messages.create({
+      body: textMessage,
+      from: fromFormatted,
+      to: toFormatted,
+    });
+    return {
+      status: "sent",
+      target: normalizedTo,
+      messageId: msg.sid,
+      detail: `Dispatched via Twilio ${channel.toUpperCase()}.`,
+      timestamp: now,
+    };
+  } catch (err: any) {
+    return {
+      status: "failed",
+      target: normalizedTo,
+      detail: err?.message || `Twilio ${channel.toUpperCase()} delivery failed.`,
+      timestamp: now,
+    };
+  }
+}
+
+export async function dispatchNotificationToClient(
+  pool: Pool,
+  targetUser: { id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null },
+  input: {
+    channels: NotificationChannel[];
+    category: NotificationCategory;
+    priority?: NotificationPriority;
+    templateKey?: string | null;
+    subject: string;
+    body: string;
+    details?: string;
+    sentByStaffName?: string | null;
+  },
+): Promise<ClientNotificationRecord> {
+  const config = await getChannelConfig(pool);
+  const vars = {
+    clientName: targetUser.name || "Valued Client",
+    clientRef: targetUser.clientRef || `Client #${targetUser.id}`,
+    details: input.details || "",
+  };
+  const renderedSubject = renderTemplateText(input.subject, vars);
+  const renderedBody = renderTemplateText(input.body, vars);
+  const now = new Date().toISOString();
+
+  const deliveryResults: Partial<Record<NotificationChannel, ChannelDeliveryResult>> = {};
+  const uniqueChannels = Array.from(new Set(input.channels));
+
+  if (uniqueChannels.includes("in_app")) {
+    deliveryResults.in_app = config.inAppEnabled
+      ? { status: "delivered", target: targetUser.clientRef || targetUser.email, detail: "Delivered to client portal inbox.", timestamp: now }
+      : { status: "skipped", detail: "In-app inbox channel disabled.", timestamp: now };
+  }
+  if (uniqueChannels.includes("email")) {
+    deliveryResults.email = await deliverEmailChannel(config, targetUser.email, renderedSubject, renderedBody);
+  }
+  if (uniqueChannels.includes("sms")) {
+    deliveryResults.sms = await deliverSmsOrWhatsappChannel("sms", config, targetUser.phoneNumber, renderedSubject, renderedBody);
+  }
+  if (uniqueChannels.includes("whatsapp")) {
+    deliveryResults.whatsapp = await deliverSmsOrWhatsappChannel("whatsapp", config, targetUser.phoneNumber, renderedSubject, renderedBody);
+  }
+
+  if (!hasDatabaseConfig) {
+    const record: ClientNotificationRecord = {
+      id: memoryNotificationNextId++,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      userEmail: targetUser.email,
+      userPhone: targetUser.phoneNumber ?? null,
+      userClientRef: targetUser.clientRef ?? null,
+      category: input.category,
+      priority: input.priority || "normal",
+      templateKey: input.templateKey ?? null,
+      subject: renderedSubject,
+      body: renderedBody,
+      channelsRequested: uniqueChannels,
+      deliveryResults,
+      sentByStaffName: input.sentByStaffName ?? "Veritas System",
+      readAt: null,
+      createdAt: now,
+    };
+    memoryNotifications.unshift(record);
+    if (memoryNotifications.length > 500) memoryNotifications.length = 500;
+    return record;
+  }
+
+  const { rows: [row] } = await pool.query(
+    `INSERT INTO client_notifications
+      (user_id, category, priority, template_key, subject, body, channels_requested, delivery_results, sent_by_staff_name)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+     RETURNING id, user_id AS "userId", category, priority, template_key AS "templateKey",
+               subject, body, channels_requested AS "channelsRequested",
+               delivery_results AS "deliveryResults", sent_by_staff_name AS "sentByStaffName",
+               read_at AS "readAt", created_at AS "createdAt"`,
+    [
+      targetUser.id,
+      input.category,
+      input.priority || "normal",
+      input.templateKey ?? null,
+      renderedSubject,
+      renderedBody,
+      uniqueChannels,
+      JSON.stringify(deliveryResults),
+      input.sentByStaffName ?? "Veritas System",
+    ],
+  );
+
+  return {
+    ...row,
+    userName: targetUser.name,
+    userEmail: targetUser.email,
+    userPhone: targetUser.phoneNumber ?? null,
+    userClientRef: targetUser.clientRef ?? null,
+    readAt: row.readAt ? new Date(row.readAt).toISOString() : null,
+    createdAt: new Date(row.createdAt).toISOString(),
+  };
+}
+
+export async function sendTemplatedNotification(
+  pool: Pool,
+  userId: number,
+  templateKey: string,
+  details: string,
+  sentByStaffName?: string | null,
+): Promise<ClientNotificationRecord | null> {
+  try {
+    let tpl: NotificationTemplateRecord | undefined;
+    if (!hasDatabaseConfig) {
+      tpl = memoryTemplates.get(templateKey);
+    } else {
+      const { rows } = await pool.query(
+        `SELECT key, name, category, subject, body, default_channels AS "defaultChannels", enabled, updated_at AS "updatedAt"
+         FROM notification_templates WHERE key = $1`,
+        [templateKey],
+      );
+      if (rows[0]) {
+        tpl = { ...rows[0], updatedAt: new Date(rows[0].updatedAt).toISOString() };
+      }
+    }
+    if (!tpl || !tpl.enabled) return null;
+
+    let target: { id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null } | undefined;
+    if (!hasDatabaseConfig) {
+      target = getMemoryUsersForAdmin().find((u) => u.id === userId);
+    } else {
+      const [u] = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          phoneNumber: users.phoneNumber,
+          clientRef: users.clientRef,
+        })
+        .from(users)
+        .where(eq(users.id, userId));
+      target = u;
+    }
+    if (!target) return null;
+
+    return await dispatchNotificationToClient(pool, target, {
+      channels: tpl.defaultChannels,
+      category: tpl.category,
+      priority: tpl.category === "security" ? "high" : "normal",
+      templateKey: tpl.key,
+      subject: tpl.subject,
+      body: tpl.body,
+      details,
+      sentByStaffName: sentByStaffName ?? "Veritas Compliance Desk",
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function registerNotificationRoutes(
+  app: Express,
+  pool: Pool,
+  requireAdmin: RequestHandler,
+  requireAuth: RequestHandler,
+) {
+  const staffLabel = (req: any) =>
+    req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Configured Administrator";
+
+  // ── Client Notification Inbox Routes ────────────────────────────────────────
+  app.get("/api/notifications", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const userId = (req.user as User).id;
+    try {
+      if (!hasDatabaseConfig) {
+        const items = memoryNotifications.filter((n) => n.userId === userId).slice(0, 50);
+        const unreadCount = items.filter((n) => !n.readAt).length;
+        return res.json({ items, unreadCount });
+      }
+      const { rows } = await pool.query(
+        `SELECT id, user_id AS "userId", category, priority, template_key AS "templateKey",
+                subject, body, channels_requested AS "channelsRequested",
+                delivery_results AS "deliveryResults", sent_by_staff_name AS "sentByStaffName",
+                read_at AS "readAt", created_at AS "createdAt"
+         FROM client_notifications
+         WHERE user_id = $1 AND 'in_app' = ANY(channels_requested)
+         ORDER BY created_at DESC, id DESC
+         LIMIT 60`,
+        [userId],
+      );
+      const items = rows.map((r: any) => ({
+        ...r,
+        readAt: r.readAt ? new Date(r.readAt).toISOString() : null,
+        createdAt: new Date(r.createdAt).toISOString(),
+      }));
+      const unreadCount = items.filter((n: any) => !n.readAt).length;
+      return res.json({ items, unreadCount });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to load notifications" });
+    }
+  });
+
+  app.post("/api/notifications/:id/read", requireAuth, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid notification ID" });
+    const userId = (req.user as User).id;
+    try {
+      if (!hasDatabaseConfig) {
+        const item = memoryNotifications.find((n) => n.id === parsedId.data && n.userId === userId);
+        if (!item) return res.status(404).json({ message: "Notification not found" });
+        item.readAt = item.readAt || new Date().toISOString();
+        return res.json({ ok: true });
+      }
+      const { rowCount } = await pool.query(
+        `UPDATE client_notifications
+         SET read_at = COALESCE(read_at, NOW())
+         WHERE id = $1 AND user_id = $2`,
+        [parsedId.data, userId],
+      );
+      if (!rowCount) return res.status(404).json({ message: "Notification not found" });
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to mark notification read" });
+    }
+  });
+
+  app.post("/api/notifications/read-all", requireAuth, async (req, res) => {
+    const userId = (req.user as User).id;
+    try {
+      if (!hasDatabaseConfig) {
+        const now = new Date().toISOString();
+        for (const item of memoryNotifications) {
+          if (item.userId === userId && !item.readAt) item.readAt = now;
+        }
+        return res.json({ ok: true });
+      }
+      await pool.query(
+        `UPDATE client_notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL`,
+        [userId],
+      );
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to mark notifications read" });
+    }
+  });
+
+  // ── Admin Notification Center Routes ────────────────────────────────────────
+  app.get("/api/admin/notifications/status", requireAdmin, async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(await getTransportStatus(pool));
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load notification transport status" });
+    }
+  });
+
+  app.patch("/api/admin/notifications/config", requireAdmin, async (req, res) => {
+    try {
+      const parsed = notificationChannelConfigSchema.parse(req.body);
+      const saved = await updateChannelConfig(pool, parsed, staffLabel(req));
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_notification_config_updated",
+        severity: "info",
+        actorType: "admin",
+        actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+        actorLabel: staffLabel(req),
+        metadata: {
+          emailEnabled: saved.emailEnabled,
+          smsEnabled: saved.smsEnabled,
+          whatsappEnabled: saved.whatsappEnabled,
+          inAppEnabled: saved.inAppEnabled,
+          smtpHost: saved.smtpHost || null,
+          smtpPort: saved.smtpPort,
+          fromEmail: saved.fromEmail,
+        },
+      });
+      res.json({ ok: true, config: saved, status: await getTransportStatus(pool) });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid notification config" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update notification config" });
+    }
+  });
+
+  app.post("/api/admin/notifications/test", requireAdmin, async (req, res) => {
+    try {
+      const input = z
+        .object({
+          channel: z.enum(["email", "sms", "whatsapp"]),
+          recipient: z.string().trim().min(3).max(255),
+          subject: z.string().trim().min(2).max(160).default("Veritas Wealth Notification Transport Test"),
+          body: z.string().trim().min(2).max(1000).default("This is a live test notification from the Veritas Wealth Admin Control Plane."),
+        })
+        .strict()
+        .parse(req.body);
+
+      const config = await getChannelConfig(pool);
+      const result =
+        input.channel === "email"
+          ? await deliverEmailChannel(config, input.recipient, input.subject, input.body)
+          : await deliverSmsOrWhatsappChannel(input.channel, config, input.recipient, input.subject, input.body);
+
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_notification_transport_tested",
+        outcome: result.status === "sent" ? "success" : "failed",
+        severity: "info",
+        actorType: "admin",
+        actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+        actorLabel: staffLabel(req),
+        metadata: { channel: input.channel, status: result.status, detail: result.detail ?? null },
+      });
+
+      res.json({ ok: result.status === "sent", result });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid test notification request" });
+      }
+      return res.status(500).json({ message: err?.message || "Transport test failed" });
+    }
+  });
+
+  app.get("/api/admin/notifications/templates", requireAdmin, async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      if (!hasDatabaseConfig) {
+        return res.json(Array.from(memoryTemplates.values()));
+      }
+      const { rows } = await pool.query(
+        `SELECT key, name, category, subject, body, default_channels AS "defaultChannels", enabled, updated_at AS "updatedAt"
+         FROM notification_templates
+         ORDER BY category, name`,
+      );
+      return res.json(rows.map((r: any) => ({ ...r, updatedAt: new Date(r.updatedAt).toISOString() })));
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to load templates" });
+    }
+  });
+
+  app.patch("/api/admin/notifications/templates/:key", requireAdmin, async (req, res) => {
+    const key = z.string().trim().min(2).max(80).safeParse(req.params.key);
+    if (!key.success) return res.status(400).json({ message: "Invalid template key" });
+    try {
+      const input = notificationTemplateUpdateSchema.parse(req.body);
+      if (!hasDatabaseConfig) {
+        const existing = memoryTemplates.get(key.data);
+        if (!existing) return res.status(404).json({ message: "Template not found" });
+        const updated: NotificationTemplateRecord = { ...existing, ...input, updatedAt: new Date().toISOString() };
+        memoryTemplates.set(key.data, updated);
+        return res.json({ ok: true, template: updated });
+      }
+      const { rows } = await pool.query(
+        `UPDATE notification_templates
+         SET subject = $2, body = $3, enabled = $4, default_channels = $5, updated_at = NOW()
+         WHERE key = $1
+         RETURNING key, name, category, subject, body, default_channels AS "defaultChannels", enabled, updated_at AS "updatedAt"`,
+        [key.data, input.subject, input.body, input.enabled, input.defaultChannels],
+      );
+      if (!rows[0]) return res.status(404).json({ message: "Template not found" });
+      return res.json({ ok: true, template: { ...rows[0], updatedAt: new Date(rows[0].updatedAt).toISOString() } });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid template data" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update template" });
+    }
+  });
+
+  app.get("/api/admin/notifications/logs", requireAdmin, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const userIdFilter = req.query.userId ? z.coerce.number().int().positive().parse(req.query.userId) : null;
+      const limit = req.query.limit ? z.coerce.number().int().min(1).max(300).parse(req.query.limit) : 120;
+
+      if (!hasDatabaseConfig) {
+        const items = memoryNotifications
+          .filter((n) => (!userIdFilter ? true : n.userId === userIdFilter))
+          .slice(0, limit);
+        return res.json(items);
+      }
+      const params: any[] = [];
+      let where = "";
+      if (userIdFilter) {
+        params.push(userIdFilter);
+        where = `WHERE n.user_id = $1`;
+      }
+      params.push(limit);
+      const { rows } = await pool.query(
+        `SELECT n.id, n.user_id AS "userId", u.name AS "userName", u.email AS "userEmail",
+                u.phone_number AS "userPhone", u.client_ref AS "userClientRef",
+                n.category, n.priority, n.template_key AS "templateKey", n.subject, n.body,
+                n.channels_requested AS "channelsRequested", n.delivery_results AS "deliveryResults",
+                n.sent_by_staff_name AS "sentByStaffName", n.read_at AS "readAt", n.created_at AS "createdAt"
+         FROM client_notifications n
+         LEFT JOIN users u ON u.id = n.user_id
+         ${where}
+         ORDER BY n.created_at DESC, n.id DESC
+         LIMIT $${params.length}`,
+        params,
+      );
+      return res.json(
+        rows.map((r: any) => ({
+          ...r,
+          readAt: r.readAt ? new Date(r.readAt).toISOString() : null,
+          createdAt: new Date(r.createdAt).toISOString(),
+        })),
+      );
+    } catch (err: any) {
+      return res.status(400).json({ message: err?.message || "Failed to load notification logs" });
+    }
+  });
+
+  app.post("/api/admin/notifications/send", requireAdmin, async (req, res) => {
+    try {
+      const input = sendNotificationSchema.parse(req.body);
+      let recipients: Array<{ id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null }> = [];
+
+      if (!hasDatabaseConfig) {
+        const memUsers = getMemoryUsersForAdmin();
+        recipients = input.targetAllActive
+          ? memUsers.filter((u) => !u.accountFrozen)
+          : memUsers.filter((u) => input.userIds?.includes(u.id));
+      } else if (input.targetAllActive) {
+        recipients = await db
+          .select({
+            id: users.id,
+            name: users.name,
+            email: users.email,
+            phoneNumber: users.phoneNumber,
+            clientRef: users.clientRef,
+          })
+          .from(users)
+          .where(eq(users.accountFrozen, false));
+      } else {
+        const { rows } = await pool.query(
+          `SELECT id, name, email, phone_number AS "phoneNumber", client_ref AS "clientRef"
+           FROM users WHERE id = ANY($1::int[])`,
+          [input.userIds],
+        );
+        recipients = rows;
+      }
+
+      if (recipients.length === 0) {
+        return res.status(404).json({ message: "No matching client recipients found." });
+      }
+
+      const staff = staffLabel(req);
+      const sentRecords: ClientNotificationRecord[] = [];
+      for (const target of recipients) {
+        const rec = await dispatchNotificationToClient(pool, target, {
+          channels: input.channels,
+          category: input.category,
+          priority: input.priority,
+          templateKey: input.templateKey ?? null,
+          subject: input.subject,
+          body: input.body,
+          sentByStaffName: staff,
+        });
+        sentRecords.push(rec);
+      }
+
+      if (recipients.length === 1) {
+        await audit(pool, recipients[0].id, "admin_notification_dispatched", {
+          req,
+          category: "admin_action",
+          actorType: "admin",
+          actorLabel: staff,
+          targetClientRef: recipients[0].clientRef ?? null,
+          metadata: {
+            channels: input.channels,
+            notificationCategory: input.category,
+            deliveryResults: sentRecords[0]?.deliveryResults ?? {},
+          },
+        });
+      } else {
+        await recordComplianceAudit({
+          req,
+          category: "admin_action",
+          action: "admin_bulk_notification_dispatched",
+          severity: "info",
+          actorType: "admin",
+          actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+          actorLabel: staff,
+          metadata: {
+            recipientCount: recipients.length,
+            channels: input.channels,
+            notificationCategory: input.category,
+          },
+        });
+      }
+
+      res.status(201).json({
+        ok: true,
+        recipientCount: sentRecords.length,
+        records: sentRecords,
+      });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid notification payload" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to dispatch notification" });
+    }
+  });
+}

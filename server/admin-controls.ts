@@ -39,6 +39,7 @@ import { db, hasDatabaseConfig } from "./db";
 import { hashPassword } from "./security/crypto";
 import {
   audit,
+  extendClient2faExpiration,
   queryComplianceAuditLogs,
   recordComplianceAudit,
   revokeSessions,
@@ -46,6 +47,7 @@ import {
 } from "./security/store";
 import { formatComplianceAuditCsv } from "./security/audit-context";
 import { accountLabel } from "@shared/account-display";
+import { sendTemplatedNotification } from "./notifications";
 
 const ACCOUNT_TYPES = [
   "Brokerage Account",
@@ -61,8 +63,11 @@ export const REFERENCE_MARKET_QUOTES: Record<string, { price: number; name: stri
   MSFT: { price: 428.15, name: "Microsoft Corp." },
   GOOGL: { price: 178.4, name: "Alphabet Inc." },
   AMZN: { price: 205.8, name: "Amazon.com Inc." },
+  TSLA: { price: 342.6, name: "Tesla, Inc." },
   NVDA: { price: 138.9, name: "NVIDIA Corp." },
   SPY: { price: 589.25, name: "SPDR S&P 500 ETF Trust" },
+  IVV: { price: 591.4, name: "iShares Core S&P 500 ETF" },
+  VOO: { price: 541.8, name: "Vanguard S&P 500 ETF" },
   VTI: { price: 291.6, name: "Vanguard Total Stock Market ETF" },
   QQQ: { price: 504.75, name: "Invesco QQQ Trust" },
   BND: { price: 73.1, name: "Vanguard Total Bond Market ETF" },
@@ -386,6 +391,11 @@ export function getMemoryUserDetails(userId: number) {
     security: {
       mfaEnabled: Boolean(userRow.twoFactorEnabled),
       version: 1,
+      hasPendingSetup: false,
+      pendingSetupExpiresAt: null,
+      challengeTtlMinutes: 5,
+      setupTtlMinutes: 10,
+      sessionTtlHours: 8,
       events: [],
       recoveryRequests: [],
       setupTokens: [],
@@ -1152,6 +1162,74 @@ export function registerAdminControlRoutes(
       return res.status(500).json({ message: err?.message || "Failed to disable two-factor authentication" });
     } finally {
       client.release();
+    }
+  });
+
+  app.post("/api/admin/users/:id/2fa-expiration", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      const input = z
+        .object({
+          challengeTtlMinutes: z.coerce.number().int().min(5).max(1440).optional(),
+          setupTtlMinutes: z.coerce.number().int().min(10).max(10080).optional(),
+          sessionTtlHours: z.coerce.number().int().min(1).max(720).optional(),
+          extendPendingSetupMinutes: z.coerce.number().int().min(5).max(10080).optional(),
+          extendPendingChallengeMinutes: z.coerce.number().int().min(5).max(1440).optional(),
+          reason: z.string().trim().max(300).optional(),
+        })
+        .strict()
+        .refine(
+          (val) =>
+            val.challengeTtlMinutes !== undefined ||
+            val.setupTtlMinutes !== undefined ||
+            val.sessionTtlHours !== undefined ||
+            val.extendPendingSetupMinutes !== undefined ||
+            val.extendPendingChallengeMinutes !== undefined,
+          { message: "Specify at least one 2FA expiration setting or extension duration." },
+        )
+        .parse(req.body);
+
+      if (!hasDatabaseConfig) {
+        const existing = memoryUsersFallback.get(userId);
+        if (!existing) return res.status(404).json({ message: "Client not found" });
+      } else {
+        const [userRow] = await db.select({ id: users.id, clientRef: users.clientRef }).from(users).where(eq(users.id, userId));
+        if (!userRow) return res.status(404).json({ message: "Client not found" });
+      }
+
+      const result = await extendClient2faExpiration(userId, input);
+      await audit(pool, userId, "admin_2fa_expiration_extended", {
+        req,
+        category: "mfa",
+        severity: "warning",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: {
+          challengeTtlMinutes: result.challengeTtlMinutes,
+          setupTtlMinutes: result.setupTtlMinutes,
+          sessionTtlHours: result.sessionTtlHours,
+          extendPendingSetupMinutes: input.extendPendingSetupMinutes ?? null,
+          extendPendingChallengeMinutes: input.extendPendingChallengeMinutes ?? null,
+          extendedPendingChallenges: result.extendedPendingChallenges,
+          extendedActiveSessions: result.extendedActiveSessions,
+          reason: input.reason ?? null,
+        },
+      });
+      void sendTemplatedNotification(
+        pool,
+        userId,
+        "2fa_expiration_extended",
+        `Login 2FA code window ${result.challengeTtlMinutes}m · Enrollment setup window ${result.setupTtlMinutes}m · Verified session ${result.sessionTtlHours}h`,
+        staffActorLabel(req),
+      );
+      return res.json({ ok: true, ...result });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid 2FA expiration parameters" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update client 2FA expiration time" });
     }
   });
 
