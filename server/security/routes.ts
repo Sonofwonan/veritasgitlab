@@ -87,6 +87,12 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   admin_profile_updated: "Advisor updated client profile details",
   admin_controls_updated: "Advisor updated client feature permissions",
   admin_account_activated: "Advisor activated client account",
+  admin_2fa_expiration_extended: "Advisor extended two-factor authentication expiration time",
+  kyc_profile_submitted: "Submitted KYC identity & source-of-wealth profile",
+  kyc_document_uploaded: "Uploaded KYC verification document",
+  admin_kyc_document_reviewed: "Compliance officer reviewed KYC document",
+  admin_kyc_reviewed: "Compliance officer updated KYC verification status",
+  admin_notification_dispatched: "Advisor sent client notification",
 };
 
 export function registerSecurityRoutes(app: Express) {
@@ -139,20 +145,23 @@ export function registerSecurityRoutes(app: Express) {
     await rateLimit(`security:${user.id}`);
     const secret = generateSecret();
     const encrypted = encryptSecret(secret, user.id);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     const uri = generateURI({ secret, issuer: "Veritas Wealth", label: user.clientRef || String(user.id) });
     const qrCodeDataUrl = await QRCode.toDataURL(uri);
-    await withSecurity(user.id, async (db, state, current) => {
+    const expiresAt = await withSecurity(user.id, async (db, state, current) => {
       if (!await comparePasswords(currentPassword, current.password)) throw new SecurityError(400, "Your current password is incorrect.");
       if (state.mfa_enabled) throw new SecurityError(409, "Two-factor authentication is already enabled.");
-      await db.query("UPDATE client_security SET pending_secret=$2,pending_expires=$3,pending_session=$4 WHERE user_id=$1", [user.id, encrypted, expiresAt, digest(req.sessionID)]);
+      const setupTtlMinutes = Math.max(10, Number(state.mfa_setup_ttl_minutes || 10));
+      const nextExpiresAt = new Date(Date.now() + setupTtlMinutes * 60 * 1000);
+      await db.query("UPDATE client_security SET pending_secret=$2,pending_expires=$3,pending_session=$4 WHERE user_id=$1", [user.id, encrypted, nextExpiresAt, digest(req.sessionID)]);
       await audit(db, user.id, "mfa_setup_started", {
         req,
         category: "mfa",
         actorType: "client",
         actorLabel: user.clientRef || user.name,
         targetClientRef: user.clientRef ?? null,
+        metadata: { setupTtlMinutes },
       });
+      return nextExpiresAt;
     });
     res.json({ secret, qrCodeDataUrl, expiresAt: expiresAt.toISOString() });
   }));

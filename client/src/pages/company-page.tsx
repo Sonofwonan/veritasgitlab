@@ -77,6 +77,9 @@ export default function CompanyPage() {
   const [inquiryJurisdiction, setInquiryJurisdiction] = useState("Switzerland / Europe");
   const [inquiryMessage, setInquiryMessage] = useState("");
   const [inquirySent, setInquirySent] = useState(false);
+  const [inquiryRef, setInquiryRef] = useState<string | null>(null);
+  const [inquirySubmitting, setInquirySubmitting] = useState(false);
+  const [inquiryError, setInquiryError] = useState<string | null>(null);
 
   const openWealthPortal = () => {
     setMobileMenuOpen(false);
@@ -88,10 +91,33 @@ export default function CompanyPage() {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const handleInquirySubmit = (e: React.FormEvent) => {
+  const handleInquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inquiryEmail.trim() || !inquiryMessage.trim()) return;
-    setInquirySent(true);
+    if (!inquiryName.trim() || !inquiryEmail.trim() || !inquiryMessage.trim() || inquirySubmitting) return;
+    setInquirySubmitting(true);
+    setInquiryError(null);
+    try {
+      const res = await fetch("/api/public/inquiries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: inquiryName.trim(),
+          email: inquiryEmail.trim(),
+          jurisdiction: inquiryJurisdiction,
+          message: inquiryMessage.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || "Unable to submit inquiry. Please try again.");
+      }
+      setInquiryRef(data?.referenceId || null);
+      setInquirySent(true);
+    } catch (err: any) {
+      setInquiryError(err?.message || "Unable to submit inquiry. Please try again.");
+    } finally {
+      setInquirySubmitting(false);
+    }
   };
 
   return (
@@ -428,13 +454,14 @@ export default function CompanyPage() {
                   <CheckCircle2 className="w-7 h-7 text-[#113221]" />
                   <h3 className="font-serif text-2xl text-[#113221]">Inquiry received</h3>
                   <p className="text-sm text-[#113221]/75 leading-relaxed">
-                    Thank you{inquiryName ? `, ${inquiryName}` : ""}. Our private advisory desk has logged your note and will reply to{" "}
+                    Thank you{inquiryName ? `, ${inquiryName}` : ""}. Our private advisory desk has logged your note{inquiryRef ? ` (${inquiryRef})` : ""} and will reply to{" "}
                     <span className="font-medium text-[#113221]">{inquiryEmail}</span> within one business day.
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setInquirySent(false);
+                      setInquiryRef(null);
                       setInquiryMessage("");
                     }}
                     className="label-caps text-[#967432] hover:text-[#113221] transition-colors"
@@ -445,6 +472,11 @@ export default function CompanyPage() {
               ) : (
                 <form onSubmit={handleInquirySubmit} className="space-y-5">
                   <h3 className="font-serif text-2xl text-[#113221]">Private client inquiry</h3>
+                  {inquiryError && (
+                    <div role="alert" className="border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                      {inquiryError}
+                    </div>
+                  )}
                   <div className="grid sm:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
                       <label htmlFor="company-inquiry-name" className="label-caps text-[#113221]/65">Full name</label>
@@ -499,9 +531,10 @@ export default function CompanyPage() {
                   </div>
                   <button
                     type="submit"
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[#113221] text-white text-sm font-medium px-7 py-3 hover:bg-[#194730] transition-colors"
+                    disabled={inquirySubmitting}
+                    className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[#113221] text-white text-sm font-medium px-7 py-3 hover:bg-[#194730] transition-colors disabled:opacity-60"
                   >
-                    Submit inquiry <ArrowRight className="w-4 h-4 text-[#DFBD76]" />
+                    {inquirySubmitting ? "Submitting…" : "Submit inquiry"} <ArrowRight className="w-4 h-4 text-[#DFBD76]" />
                   </button>
                 </form>
               )}

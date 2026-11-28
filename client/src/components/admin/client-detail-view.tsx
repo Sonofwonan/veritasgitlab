@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Building2,
   Check,
+  Clock,
   Copy,
   CreditCard,
   FileText,
@@ -16,6 +17,7 @@ import {
   PencilLine,
   Plus,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -59,6 +61,7 @@ import {
 import { DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/client-settings";
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
+import { ClientKycReviewWorkspace } from "./admin-kyc-panel";
 
 export type ResetLinkResult = {
   userId: number;
@@ -103,6 +106,11 @@ type ClientDetailsResponse = {
   security: {
     mfaEnabled: boolean;
     version: number;
+    hasPendingSetup?: boolean;
+    pendingSetupExpiresAt?: string | null;
+    challengeTtlMinutes?: number;
+    setupTtlMinutes?: number;
+    sessionTtlHours?: number;
     events: ClientSecurityEventItem[];
     sessions?: ClientSessionItem[];
     recoveryRequests: Array<{ id: number; status: string; createdAt: string; reviewedAt: string | null }>;
@@ -142,6 +150,7 @@ type ClientDetailViewProps = {
   onBack: () => void;
   onOpenCurrency: (user: any) => void;
   onOpenDebtNotice: (user: any) => void;
+  onNotifyClient?: (userId: number) => void;
   onFreeze: (user: any) => void;
   onUnfreeze: (user: any) => void;
   onRestrict: (user: any) => void;
@@ -151,7 +160,7 @@ type ClientDetailViewProps = {
   restrictPending?: boolean;
 };
 
-type DetailTab = "overview" | "controls" | "accounts" | "cards" | "activity" | "security" | "fees";
+type DetailTab = "overview" | "kyc" | "controls" | "accounts" | "cards" | "activity" | "security" | "fees";
 
 const ACCOUNT_TYPES = [
   "Brokerage Account",
@@ -205,6 +214,7 @@ export function ClientDetailView({
   onBack,
   onOpenCurrency,
   onOpenDebtNotice,
+  onNotifyClient,
   onFreeze,
   onUnfreeze,
   onRestrict,
@@ -269,6 +279,12 @@ export function ClientDetailView({
   const [noticeDraft, setNoticeDraft] = useState<ClientNotice>(DEFAULT_CLIENT_NOTICE);
   const [controlsDirty, setControlsDirty] = useState(false);
 
+  // ── 2FA Expiration Policy State ─────────────────────────────────────────────
+  const [mfaChallengeTtl, setMfaChallengeTtl] = useState<number>(5);
+  const [mfaSetupTtl, setMfaSetupTtl] = useState<number>(10);
+  const [mfaSessionTtlHours, setMfaSessionTtlHours] = useState<number>(8);
+  const [mfaExpiryReason, setMfaExpiryReason] = useState("");
+
   useEffect(() => {
     if (!data) return;
     setProfileForm({
@@ -295,6 +311,11 @@ export function ClientDetailView({
     if (data.controls && !controlsDirty) {
       setFeaturesDraft(data.controls.features);
       setNoticeDraft(data.controls.notice);
+    }
+    if (data.security) {
+      setMfaChallengeTtl(data.security.challengeTtlMinutes ?? 5);
+      setMfaSetupTtl(data.security.setupTtlMinutes ?? 10);
+      setMfaSessionTtlHours(data.security.sessionTtlHours ?? 8);
     }
   }, [data, controlsDirty]);
 
@@ -456,6 +477,38 @@ export function ClientDetailView({
     onSuccess: () => {
       invalidateAll();
       toast({ title: "2FA Disabled", description: "Authenticator cleared and recovery codes invalidated." });
+    },
+    onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const extend2faMutation = useMutation({
+    mutationFn: async (payload: {
+      challengeTtlMinutes?: number;
+      setupTtlMinutes?: number;
+      sessionTtlHours?: number;
+      extendPendingSetupMinutes?: number;
+      extendPendingChallengeMinutes?: number;
+      reason?: string;
+    }) => {
+      const res = await adminFetch(`/api/admin/users/${userId}/2fa-expiration`, adminKey, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to extend 2FA expiration");
+      return body;
+    },
+    onSuccess: (body) => {
+      setMfaExpiryReason("");
+      invalidateAll();
+      const details: string[] = [];
+      if (body.extendedPendingChallenges > 0) details.push(`${body.extendedPendingChallenges} active login challenge extended`);
+      if (body.extendedActiveSessions > 0) details.push(`${body.extendedActiveSessions} active 2FA session extended`);
+      if (body.pendingSetupExpiresAt) details.push(`setup window valid until ${new Date(body.pendingSetupExpiresAt).toLocaleString()}`);
+      toast({
+        title: "Client 2FA Expiration Updated",
+        description: details.length > 0 ? details.join(" · ") : "2FA verification and session windows updated.",
+      });
     },
     onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
   });
@@ -710,6 +763,7 @@ export function ClientDetailView({
 
   const tabs: Array<{ id: DetailTab; label: string }> = [
     { id: "overview", label: "Overview & Profile" },
+    { id: "kyc", label: "KYC & Verification" },
     { id: "controls", label: "UI Controls & Banner" },
     { id: "accounts", label: `Accounts & Holdings (${accounts.length})` },
     { id: "cards", label: `Cards (${cards.length})` },
@@ -762,6 +816,17 @@ export function ClientDetailView({
             >
               <PencilLine className="w-3.5 h-3.5" /> Edit Profile
             </Button>
+            {onNotifyClient && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onNotifyClient(user.id)}
+                data-testid="button-notify-client"
+                className="border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40 text-xs gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" /> Notify Client
+              </Button>
+            )}
             {(user.initialDepositStatus === "required" || user.initialDepositStatus === "pending_review") && (
               <Button
                 size="sm"
@@ -1563,6 +1628,166 @@ export function ClientDetailView({
               </div>
             </section>
 
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4" data-testid="section-2fa-expiration-controls">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-emerald-400" />
+                    2FA Expiration &amp; Verification Windows
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Extend how long this client has to enter 2FA codes, finish authenticator setup, or stay verified on trusted sessions.
+                  </p>
+                </div>
+              </div>
+
+              {security.hasPendingSetup && (
+                <div className="rounded-md border border-amber-500/30 bg-amber-950/20 p-3 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-amber-200">Pending Authenticator Setup Detected</span>
+                    <span className="font-mono text-[11px] text-amber-300">
+                      {security.pendingSetupExpiresAt
+                        ? new Date(security.pendingSetupExpiresAt).getTime() > Date.now()
+                          ? `Expires ${new Date(security.pendingSetupExpiresAt).toLocaleString()}`
+                          : `Expired ${new Date(security.pendingSetupExpiresAt).toLocaleString()}`
+                        : "No expiry set"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: "Extend Setup +30 min", mins: 30 },
+                      { label: "+2 hours", mins: 120 },
+                      { label: "+24 hours", mins: 1440 },
+                    ].map((preset) => (
+                      <Button
+                        key={preset.mins}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={extend2faMutation.isPending}
+                        onClick={() =>
+                          extend2faMutation.mutate({
+                            extendPendingSetupMinutes: preset.mins,
+                            reason: mfaExpiryReason.trim() || `Extended pending 2FA setup window by ${preset.mins}m`,
+                          })
+                        }
+                        className="h-7 text-[11px] border-amber-500/40 bg-amber-950/40 text-amber-200 hover:bg-amber-900/40"
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid gap-3 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-slate-200 font-medium block">Login 2FA Code Window</span>
+                    <span className="text-[11px] text-slate-400">Time allowed to submit 6-digit code after password sign-in</span>
+                  </div>
+                  <select
+                    value={mfaChallengeTtl}
+                    onChange={(e) => setMfaChallengeTtl(Number(e.target.value))}
+                    data-testid="select-mfa-challenge-ttl"
+                    className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
+                  >
+                    <option value={5}>5 min (Default)</option>
+                    <option value={15}>15 min</option>
+                    <option value={30}>30 min</option>
+                    <option value={60}>1 hour</option>
+                    <option value={240}>4 hours</option>
+                    <option value={720}>12 hours</option>
+                    <option value={1440}>24 hours</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-slate-200 font-medium block">2FA Enrollment Setup Window</span>
+                    <span className="text-[11px] text-slate-400">QR scan &amp; confirmation expiry when enabling 2FA</span>
+                  </div>
+                  <select
+                    value={mfaSetupTtl}
+                    onChange={(e) => setMfaSetupTtl(Number(e.target.value))}
+                    data-testid="select-mfa-setup-ttl"
+                    className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
+                  >
+                    <option value={10}>10 min (Default)</option>
+                    <option value={30}>30 min</option>
+                    <option value={60}>1 hour</option>
+                    <option value={360}>6 hours</option>
+                    <option value={1440}>24 hours</option>
+                    <option value={4320}>72 hours (3 days)</option>
+                    <option value={10080}>7 days</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-slate-200 font-medium block">2FA Verified Session Lifetime</span>
+                    <span className="text-[11px] text-slate-400">Maximum duration before re-verifying 2FA on active sessions</span>
+                  </div>
+                  <select
+                    value={mfaSessionTtlHours}
+                    onChange={(e) => setMfaSessionTtlHours(Number(e.target.value))}
+                    data-testid="select-mfa-session-ttl"
+                    className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
+                  >
+                    <option value={8}>8 hours (Default)</option>
+                    <option value={12}>12 hours</option>
+                    <option value={24}>24 hours</option>
+                    <option value={72}>72 hours (3 days)</option>
+                    <option value={168}>7 days</option>
+                    <option value={336}>14 days</option>
+                    <option value={720}>30 days</option>
+                  </select>
+                </div>
+
+                <Input
+                  value={mfaExpiryReason}
+                  onChange={(e) => setMfaExpiryReason(e.target.value)}
+                  placeholder="Optional compliance note (e.g. client travel / hardware token setup)"
+                  className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                />
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={extend2faMutation.isPending}
+                    onClick={() =>
+                      extend2faMutation.mutate({
+                        challengeTtlMinutes: mfaChallengeTtl,
+                        setupTtlMinutes: mfaSetupTtl,
+                        sessionTtlHours: mfaSessionTtlHours,
+                        reason: mfaExpiryReason.trim() || undefined,
+                      })
+                    }
+                    data-testid="button-save-2fa-expiration"
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                  >
+                    {extend2faMutation.isPending ? "Applying…" : "Save & Apply 2FA Expiration"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={extend2faMutation.isPending}
+                    onClick={() =>
+                      extend2faMutation.mutate({
+                        extendPendingChallengeMinutes: 30,
+                        reason: mfaExpiryReason.trim() || "Extended active login 2FA verification window by 30 minutes",
+                      })
+                    }
+                    className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
+                  >
+                    Extend Active Login 2FA (+30 min)
+                  </Button>
+                </div>
+              </div>
+            </section>
+
             <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-white">
@@ -1703,6 +1928,11 @@ export function ClientDetailView({
             </div>
           </section>
         </div>
+      )}
+
+      {/* ── TAB: KYC & VERIFICATION ───────────────────────────────────────── */}
+      {activeTab === "kyc" && (
+        <ClientKycReviewWorkspace userId={user.id} adminKey={adminKey} />
       )}
 
       {/* ── TAB: FEES & CONTRACTS ───────────────────────────────────────────── */}

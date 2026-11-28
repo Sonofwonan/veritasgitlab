@@ -31,6 +31,14 @@ app.use("/api/admin/history", (req, res, next) => {
   });
 });
 
+const kycJson = express.json({ limit: "8mb" });
+app.use(["/api/kyc", "/api/admin/kyc"], (req, res, next) => {
+  kycJson(req, res, error => {
+    if (error) return res.status(error.status || 400).json({ message: "KYC document payload must be valid JSON and no larger than 8 MB." });
+    next();
+  });
+});
+
 app.use(
   express.json({
     verify: (req, _res, buf) => {
@@ -99,12 +107,25 @@ app.use((req, res, next) => {
   await verifyDatabaseConnection();
   await registerRoutes(httpServer, app);
 
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ message: "API endpoint not found." });
+  });
 
-    res.status(status).json({ message });
-    throw err;
+  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+    const status = err?.status || err?.statusCode || 500;
+    const isClientError = status >= 400 && status < 500;
+    const message = isClientError
+      ? err?.message || "Invalid request."
+      : process.env.NODE_ENV === "production"
+        ? "Internal Server Error"
+        : err?.message || "Internal Server Error";
+
+    if (!isClientError) {
+      console.error("[express] Unhandled error:", err);
+    }
+    if (!res.headersSent) {
+      res.status(status).json({ message });
+    }
   });
 
   // importantly only setup vite in development and after
