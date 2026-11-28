@@ -2,6 +2,14 @@ import type { Express, NextFunction, Request, Response, RequestHandler } from "e
 import type { Pool } from "pg";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import {
+  adminPasswordChangeSchema,
+  adminPreferencesSchema,
+  adminProfileUpdateSchema,
+  DEFAULT_ADMIN_PREFERENCES,
+  normalizeAdminPreferences,
+  type AdminPreferences,
+} from "@shared/admin-settings";
 import { hasDatabaseConfig } from "./db";
 import { comparePasswords, digest, hashPassword } from "./security/crypto";
 import { recordComplianceAudit } from "./security/store";
@@ -27,6 +35,7 @@ type MemoryStaff = {
   displayName: string;
   passwordHash: string;
   active: boolean;
+  preferencesJson?: string | null;
   createdByStaffId: number | null;
   createdAt: Date;
 };
@@ -35,9 +44,35 @@ type MemorySession = {
   tokenDigest: string;
   staffId: number;
   expiresAt: number;
+  createdAt: Date;
+  userAgent: string | null;
+  ipAddress: string | null;
 };
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+
+function sessionRefFromDigest(tokenDigest: string): string {
+  return digest(`admin-session-ref:${tokenDigest}`).slice(0, 16);
+}
+
+function parseStaffPreferences(raw: string | null | undefined): AdminPreferences {
+  if (!raw) return { ...DEFAULT_ADMIN_PREFERENCES };
+  try {
+    return normalizeAdminPreferences(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_ADMIN_PREFERENCES };
+  }
+}
+
+function requestSessionMeta(req?: Request): { userAgent: string | null; ipAddress: string | null } {
+  if (!req) return { userAgent: null, ipAddress: null };
+  const rawUa = req.headers["user-agent"];
+  const userAgent = typeof rawUa === "string" && rawUa.trim() ? rawUa.trim().slice(0, 240) : null;
+  const forwarded = req.headers["x-forwarded-for"];
+  const firstFwd = typeof forwarded === "string" ? forwarded.split(",")[0]?.trim() : null;
+  const ipAddress = (firstFwd || req.ip || null)?.slice(0, 80) ?? null;
+  return { userAgent, ipAddress };
+}
 
 const memoryStaff: MemoryStaff[] = [];
 const memorySessions = new Map<string, MemorySession>();
@@ -84,15 +119,22 @@ export async function initializeAdminTables(pool: Pool) {
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       active BOOLEAN NOT NULL DEFAULT TRUE,
+      preferences_json TEXT,
       created_by_staff_id INTEGER REFERENCES staff_admins(id),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE staff_admins ADD COLUMN IF NOT EXISTS preferences_json TEXT;
     CREATE TABLE IF NOT EXISTS admin_sessions (
       token_digest TEXT PRIMARY KEY,
       staff_id INTEGER NOT NULL REFERENCES staff_admins(id) ON DELETE CASCADE,
       expires_at TIMESTAMPTZ NOT NULL,
+      user_agent TEXT,
+      ip_address TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE admin_sessions
+      ADD COLUMN IF NOT EXISTS user_agent TEXT,
+      ADD COLUMN IF NOT EXISTS ip_address TEXT;
     CREATE INDEX IF NOT EXISTS admin_sessions_expires_idx ON admin_sessions(expires_at);
 
     ALTER TABLE transactions
@@ -171,7 +213,8 @@ async function findStaffByUsername(pool: Pool, username: string): Promise<Memory
   }
   const { rows } = await pool.query(
     `SELECT id, username, display_name AS "displayName", password_hash AS "passwordHash",
-       active, created_by_staff_id AS "createdByStaffId", created_at AS "createdAt"
+       active, preferences_json AS "preferencesJson",
+       created_by_staff_id AS "createdByStaffId", created_at AS "createdAt"
      FROM staff_admins WHERE username = $1`,
     [norm],
   );
@@ -209,20 +252,29 @@ async function createStaffRecord(
   return rows[0];
 }
 
-async function issueSessionToken(pool: Pool, staffId: number): Promise<string> {
+async function issueSessionToken(pool: Pool, staffId: number, req?: Request): Promise<string> {
   const token = randomBytes(32).toString("hex");
   const tokenDigest = digest(token);
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  const { userAgent, ipAddress } = requestSessionMeta(req);
   if (!hasDatabaseConfig) {
-    memorySessions.set(tokenDigest, { tokenDigest, staffId, expiresAt: expiresAt.getTime() });
+    memorySessions.set(tokenDigest, {
+      tokenDigest,
+      staffId,
+      expiresAt: expiresAt.getTime(),
+      createdAt: new Date(),
+      userAgent,
+      ipAddress,
+    });
     return token;
   }
   await pool.query(
     `DELETE FROM admin_sessions WHERE expires_at < NOW()`,
   );
   await pool.query(
-    `INSERT INTO admin_sessions (token_digest, staff_id, expires_at) VALUES ($1, $2, $3)`,
-    [tokenDigest, staffId, expiresAt],
+    `INSERT INTO admin_sessions (token_digest, staff_id, expires_at, user_agent, ip_address)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [tokenDigest, staffId, expiresAt, userAgent, ipAddress],
   );
   return token;
 }
@@ -345,7 +397,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           return void res.status(409).json({ message: "Initial administrator has already been configured." });
         }
         const staff = await createStaffRecord(pool, { ...parsed, createdByStaffId: null });
-        const token = await issueSessionToken(pool, staff.id);
+        const token = await issueSessionToken(pool, staff.id, req);
         await recordComplianceAudit({
           req,
           category: "admin_action",
@@ -355,7 +407,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           actorId: String(staff.id),
           actorLabel: `${staff.displayName} (@${staff.username})`,
         });
-        return void res.status(201).json({ ok: true, token, staff });
+        return void res.status(201).json({ ok: true, token, staff, preferences: DEFAULT_ADMIN_PREFERENCES });
       }
 
       const client = await pool.connect();
@@ -376,7 +428,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         );
         await client.query("COMMIT");
         const staff: AdminStaffIdentity = rows[0];
-        const token = await issueSessionToken(pool, staff.id);
+        const token = await issueSessionToken(pool, staff.id, req);
         await recordComplianceAudit({
           req,
           category: "admin_action",
@@ -386,7 +438,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           actorId: String(staff.id),
           actorLabel: `${staff.displayName} (@${staff.username})`,
         });
-        return void res.status(201).json({ ok: true, token, staff });
+        return void res.status(201).json({ ok: true, token, staff, preferences: DEFAULT_ADMIN_PREFERENCES });
       } catch (err) {
         await client.query("ROLLBACK");
         throw err;
@@ -441,7 +493,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           });
           return void res.status(401).json({ message: "Invalid staff credentials" });
         }
-        const token = await issueSessionToken(pool, staff.id);
+        const token = await issueSessionToken(pool, staff.id, req);
         await recordComplianceAudit({
           req,
           category: "auth",
@@ -457,6 +509,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           ok: true,
           token,
           staff: { id: staff.id, username: staff.username, displayName: staff.displayName },
+          preferences: parseStaffPreferences(staff.preferencesJson),
           legacyKeyMode: false,
         });
       }
@@ -503,12 +556,299 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
     }
   });
 
-  app.get("/api/admin/me", requireAdmin, (req, res) => {
+  app.get("/api/admin/me", requireAdmin, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    if (!req.adminStaff) {
+      return void res.json({
+        staff: null,
+        preferences: DEFAULT_ADMIN_PREFERENCES,
+        legacyKeyMode: true,
+      });
+    }
+    let preferences = { ...DEFAULT_ADMIN_PREFERENCES };
+    let createdAt: string | null = null;
+    if (!hasDatabaseConfig) {
+      const mem = memoryStaff.find(s => s.id === req.adminStaff?.id);
+      preferences = parseStaffPreferences(mem?.preferencesJson);
+      createdAt = mem?.createdAt ? mem.createdAt.toISOString() : null;
+    } else {
+      const { rows } = await pool.query(
+        `SELECT preferences_json AS "preferencesJson", created_at AS "createdAt"
+         FROM staff_admins WHERE id = $1`,
+        [req.adminStaff.id],
+      );
+      preferences = parseStaffPreferences(rows[0]?.preferencesJson);
+      createdAt = rows[0]?.createdAt ? new Date(rows[0].createdAt).toISOString() : null;
+    }
     res.json({
-      staff: req.adminStaff ?? null,
-      legacyKeyMode: !req.adminStaff,
+      staff: req.adminStaff,
+      createdAt,
+      preferences,
+      legacyKeyMode: false,
     });
+  });
+
+  app.patch("/api/admin/me", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const parsed = adminProfileUpdateSchema.parse(req.body);
+      const staffId = req.adminStaff!.id;
+
+      let updated: AdminStaffIdentity | null = null;
+      if (!hasDatabaseConfig) {
+        const mem = memoryStaff.find(s => s.id === staffId);
+        if (!mem) return void res.status(404).json({ message: "Staff administrator not found" });
+        mem.displayName = parsed.displayName;
+        updated = { id: mem.id, username: mem.username, displayName: mem.displayName };
+      } else {
+        const { rows } = await pool.query(
+          `UPDATE staff_admins SET display_name = $2 WHERE id = $1
+           RETURNING id, username, display_name AS "displayName"`,
+          [staffId, parsed.displayName],
+        );
+        updated = rows[0] ?? null;
+      }
+
+      if (!updated) return void res.status(404).json({ message: "Staff administrator not found" });
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_profile_updated",
+        severity: "info",
+        actorType: "admin",
+        actorId: String(staffId),
+        actorLabel: `${updated.displayName} (@${updated.username})`,
+      });
+      res.json({ ok: true, staff: updated });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return void res.status(400).json({ message: error.issues[0]?.message || "Invalid profile update" });
+      }
+      res.status(500).json({ message: "Failed to update administrator profile" });
+    }
+  });
+
+  app.post("/api/admin/me/password", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const parsed = adminPasswordChangeSchema.parse(req.body);
+      const staffId = req.adminStaff!.id;
+
+      if (parsed.currentPassword === parsed.newPassword) {
+        return void res.status(400).json({ message: "New password must differ from your current password." });
+      }
+
+      let currentHash: string | null = null;
+      if (!hasDatabaseConfig) {
+        const mem = memoryStaff.find(s => s.id === staffId);
+        if (!mem) return void res.status(404).json({ message: "Staff administrator not found" });
+        currentHash = mem.passwordHash;
+        const ok = await comparePasswords(parsed.currentPassword, currentHash);
+        if (!ok) return void res.status(401).json({ message: "Current password is incorrect." });
+        mem.passwordHash = await hashPassword(parsed.newPassword);
+        if (parsed.revokeOtherSessions && req.adminTokenDigest) {
+          for (const [k, s] of memorySessions.entries()) {
+            if (s.staffId === staffId && k !== req.adminTokenDigest) memorySessions.delete(k);
+          }
+        }
+      } else {
+        const { rows } = await pool.query(
+          `SELECT password_hash AS "passwordHash" FROM staff_admins WHERE id = $1`,
+          [staffId],
+        );
+        currentHash = rows[0]?.passwordHash ?? null;
+        if (!currentHash) return void res.status(404).json({ message: "Staff administrator not found" });
+        const ok = await comparePasswords(parsed.currentPassword, currentHash);
+        if (!ok) return void res.status(401).json({ message: "Current password is incorrect." });
+        const nextHash = await hashPassword(parsed.newPassword);
+        await pool.query(`UPDATE staff_admins SET password_hash = $2 WHERE id = $1`, [staffId, nextHash]);
+        if (parsed.revokeOtherSessions && req.adminTokenDigest) {
+          await pool.query(
+            `DELETE FROM admin_sessions WHERE staff_id = $1 AND token_digest <> $2`,
+            [staffId, req.adminTokenDigest],
+          );
+        }
+      }
+
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_password_changed",
+        severity: "warning",
+        actorType: "admin",
+        actorId: String(staffId),
+        actorLabel: `${req.adminStaff!.displayName} (@${req.adminStaff!.username})`,
+        metadata: { revokedOtherSessions: parsed.revokeOtherSessions },
+      });
+      res.json({ ok: true });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return void res.status(400).json({ message: error.issues[0]?.message || "Invalid password request" });
+      }
+      res.status(500).json({ message: "Failed to change administrator password" });
+    }
+  });
+
+  app.patch("/api/admin/me/preferences", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const patch = adminPreferencesSchema.parse(req.body);
+      const staffId = req.adminStaff!.id;
+
+      let existingPrefs: AdminPreferences = { ...DEFAULT_ADMIN_PREFERENCES };
+      if (!hasDatabaseConfig) {
+        const mem = memoryStaff.find(s => s.id === staffId);
+        if (!mem) return void res.status(404).json({ message: "Staff administrator not found" });
+        existingPrefs = parseStaffPreferences(mem.preferencesJson);
+        const merged = normalizeAdminPreferences({ ...existingPrefs, ...patch });
+        mem.preferencesJson = JSON.stringify(merged);
+        return void res.json({ ok: true, preferences: merged });
+      }
+
+      const { rows } = await pool.query(
+        `SELECT preferences_json AS "preferencesJson" FROM staff_admins WHERE id = $1`,
+        [staffId],
+      );
+      if (!rows[0]) return void res.status(404).json({ message: "Staff administrator not found" });
+      existingPrefs = parseStaffPreferences(rows[0].preferencesJson);
+      const merged = normalizeAdminPreferences({ ...existingPrefs, ...patch });
+      await pool.query(
+        `UPDATE staff_admins SET preferences_json = $2 WHERE id = $1`,
+        [staffId, JSON.stringify(merged)],
+      );
+      res.json({ ok: true, preferences: merged });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return void res.status(400).json({ message: error.issues[0]?.message || "Invalid preferences" });
+      }
+      res.status(500).json({ message: "Failed to save administrator preferences" });
+    }
+  });
+
+  app.get("/api/admin/me/sessions", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const staffId = req.adminStaff!.id;
+      const currentDigest = req.adminTokenDigest ?? "";
+
+      if (!hasDatabaseConfig) {
+        const list = Array.from(memorySessions.values())
+          .filter(s => s.staffId === staffId && s.expiresAt > Date.now())
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+          .map(s => ({
+            sessionRef: sessionRefFromDigest(s.tokenDigest),
+            isCurrent: s.tokenDigest === currentDigest,
+            userAgent: s.userAgent,
+            ipAddress: s.ipAddress,
+            createdAt: s.createdAt.toISOString(),
+            expiresAt: new Date(s.expiresAt).toISOString(),
+          }));
+        return void res.json(list);
+      }
+
+      const { rows } = await pool.query(
+        `SELECT token_digest AS "tokenDigest", user_agent AS "userAgent", ip_address AS "ipAddress",
+           created_at AS "createdAt", expires_at AS "expiresAt"
+         FROM admin_sessions
+         WHERE staff_id = $1 AND expires_at > NOW()
+         ORDER BY created_at DESC`,
+        [staffId],
+      );
+      const list = rows.map(r => ({
+        sessionRef: sessionRefFromDigest(r.tokenDigest),
+        isCurrent: r.tokenDigest === currentDigest,
+        userAgent: r.userAgent ?? null,
+        ipAddress: r.ipAddress ?? null,
+        createdAt: new Date(r.createdAt).toISOString(),
+        expiresAt: new Date(r.expiresAt).toISOString(),
+      }));
+      res.json(list);
+    } catch {
+      res.status(500).json({ message: "Failed to load active administrator sessions" });
+    }
+  });
+
+  app.post("/api/admin/me/sessions/revoke-others", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const staffId = req.adminStaff!.id;
+      const currentDigest = req.adminTokenDigest ?? "";
+      let revokedCount = 0;
+
+      if (!hasDatabaseConfig) {
+        for (const [k, s] of memorySessions.entries()) {
+          if (s.staffId === staffId && k !== currentDigest) {
+            memorySessions.delete(k);
+            revokedCount++;
+          }
+        }
+      } else {
+        const result = await pool.query(
+          `DELETE FROM admin_sessions WHERE staff_id = $1 AND token_digest <> $2`,
+          [staffId, currentDigest],
+        );
+        revokedCount = result.rowCount ?? 0;
+      }
+
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_other_sessions_revoked",
+        severity: "info",
+        actorType: "admin",
+        actorId: String(staffId),
+        actorLabel: `${req.adminStaff!.displayName} (@${req.adminStaff!.username})`,
+        metadata: { revokedCount },
+      });
+      res.json({ ok: true, revokedCount });
+    } catch {
+      res.status(500).json({ message: "Failed to revoke other sessions" });
+    }
+  });
+
+  app.delete("/api/admin/me/sessions/:sessionRef", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const targetRef = z.string().regex(/^[a-f0-9]{16}$/i, "Invalid session reference").parse(req.params.sessionRef);
+      const staffId = req.adminStaff!.id;
+      const currentDigest = req.adminTokenDigest ?? "";
+
+      if (targetRef === sessionRefFromDigest(currentDigest)) {
+        return void res.status(400).json({ message: "Use Sign Out to close your current active session." });
+      }
+
+      let removed = false;
+      if (!hasDatabaseConfig) {
+        for (const [k, s] of memorySessions.entries()) {
+          if (s.staffId === staffId && sessionRefFromDigest(k) === targetRef) {
+            memorySessions.delete(k);
+            removed = true;
+            break;
+          }
+        }
+      } else {
+        const { rows } = await pool.query(
+          `SELECT token_digest AS "tokenDigest" FROM admin_sessions WHERE staff_id = $1`,
+          [staffId],
+        );
+        const match = rows.find(r => sessionRefFromDigest(r.tokenDigest) === targetRef);
+        if (match) {
+          await pool.query(
+            `DELETE FROM admin_sessions WHERE staff_id = $1 AND token_digest = $2`,
+            [staffId, match.tokenDigest],
+          );
+          removed = true;
+        }
+      }
+
+      if (!removed) return void res.status(404).json({ message: "Session not found" });
+      res.json({ ok: true });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return void res.status(400).json({ message: error.issues[0]?.message || "Invalid session reference" });
+      }
+      res.status(500).json({ message: "Failed to revoke session" });
+    }
   });
 
   app.post("/api/admin/logout", requireAdmin, async (req, res) => {

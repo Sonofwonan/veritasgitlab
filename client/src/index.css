@@ -356,3 +356,309 @@
   transform: translateY(-2px);
   box-shadow: 0 8px 32px -8px rgba(14, 46, 29, 0.15);
 }
+
+/* ── Admin Console Dedicated Themes (Obsidian / Classical Heritage / Heritage Emerald) ── */
+.admin-themed[data-admin-theme="obsidian"],
+html[data-admin-portal-theme="obsidian"] {
+  --adm-canvas: #080d15;
+  --adm-surface: #0e1623;
+  --adm-surface-alt: #0b121d;
+  --adm-input: #080d15;
+  --adm-border: #1e293b;
+  --adm-sidebar: #080d15;
+  --adm-sidebar-border: #1e293b;
+  --adm-sidebar-surface: #0e1623;
+  --adm-text: #f8fafc;
+  --adm-text-secondary: #cbd5e1;
+  --adm-text-muted: #94a3b8;
+  --adm-accent: #059669;
+  --adm-accent-hover: #10b981;
+  --adm-accent-soft: rgba(16, 185, 129, 0.12);
+  --adm-accent-border: rgba(16, 185, 129, 0.32);
+  --adm-accent-text: #34d399;
+  --adm-gold: #c6a15b;
+}
+
+.admin-themed[data-admin-theme="classical"],
+html[data-admin-portal-theme="classical"] {
+  --adm-canvas: #f6f3ec;
+  --adm-surface: #ffffff;
+  --adm-surface-alt: #faf8f4;
+  --adm-input: #ffffff;
+  --adm-border: #e2dcd0;
+  --adm-sidebar: #003b73;
+  --adm-sidebar-border: rgba(255, 255, 255, 0.16);
+  --adm-sidebar-surface: rgba(255, 255, 255, 0.1);
+  --adm-text: #0b2545;
+  --adm-text-secondary: #334155;
+  --adm-text-muted: #645e53;
+  --adm-accent: #c24d24;
+  --adm-accent-hover: #a83e1a;
+  --adm-accent-soft: rgba(194, 77, 36, 0.1);
+  --adm-accent-border: rgba(194, 77, 36, 0.35);
+  --adm-accent-text: #a83e1a;
+  --adm-gold: #f6d59e;
+}
+
+.admin-themed[data-admin-theme="emerald"],
+html[data-admin-portal-theme="emerald"] {
+  --adm-canvas: #f6f7f8;
+  --adm-surface: #ffffff;
+  --adm-surface-alt: #f8fafc;
+  --adm-input: #ffffff;
+  --adm-border: #e2e8f0;
+  --adm-sidebar: #0b2218;
+  --adm-sidebar-border: rgba(255, 255, 255, 0.14);
+  --adm-sidebar-surface: rgba(255, 255, 255, 0.08);
+  --adm-text: #0f172a;
+  --adm-text-secondary: #334155;
+  --adm-text-muted: #64748b;
+  --adm-accent: #0b2218;
+  --adm-accent-hover: #133526;
+  --adm-accent-soft: rgba(11, 34, 24, 0.08);
+  --adm-accent-border: rgba(11, 34, 24, 0.28);
+  --adm-accent-text: #0f5132;
+  --adm-gold: #c6a15b;
+}
+
+/* Base layout + compact table density */
+.admin-themed[data-admin-compact="true"] table th,
+.admin-themed[data-admin-compact="true"] table td {
+  padding-top: 0.375rem !important;
+  padding-bottom: 0.375rem !important;
+}
+
+/* Light theme surface & contrast adapters for Classical Heritage and Heritage Emerald */
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) {
+  background-color: var(--adm-canvas) !important;
+  color: var(--adm-text) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] {
+  background-color: var(--adm-sidebar) !important;
+  border-color: var(--adm-sidebar-border) !important;
+  color: #ffffff !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .border-\[\#1E293B\] {
+  border-color: var(--adm-sidebar-border) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .bg-\[\#0E1623\],
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .bg-\[\#080D15\] {
+  background-color: var(--adm-sidebar-surface) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-400,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-500 {
+  color: rgba(255, 255, 255, 0.72) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-200,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-300,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-white {
+  color: #ffffff !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-emerald-400 {
+  color: var(--adm-gold) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .bg-emerald-500\/10 {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .border-emerald-500\/30 {
+  border-color: var(--adm-gold) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .hover\:bg-\[\#0E1623\]:hover {
+  background-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Non-sidebar main workspace + portals */
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [data-radix-popper-content-wrapper] {
+  color: var(--adm-text);
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-\[\#0E1623\],
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-\[\#0E1623\]\/95,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-900,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-950,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"].bg-\[\#0E1623\],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"].bg-slate-900,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] .bg-\[\#0E1623\],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] .bg-slate-900 {
+  background-color: var(--adm-surface) !important;
+  color: var(--adm-text);
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-\[\#080D15\],
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-\[\#080D15\]\/40,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-900\/80,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-900\/60,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-900\/50,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-900\/40,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-950\/60,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-950\/50,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-800\/40,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-slate-800\/50,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] .bg-\[\#080D15\],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] .bg-slate-950,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] .bg-slate-900\/60 {
+  background-color: var(--adm-surface-alt) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] input.bg-\[\#080D15\],
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] select.bg-\[\#080D15\],
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] textarea.bg-\[\#080D15\],
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] input.bg-slate-900,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] select.bg-slate-900,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] textarea.bg-slate-900,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] textarea.bg-slate-950,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] input.bg-\[\#080D15\],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] select.bg-\[\#080D15\],
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] textarea.bg-\[\#080D15\] {
+  background-color: var(--adm-input) !important;
+  color: var(--adm-text) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .border-\[\#1E293B\],
+  .border-slate-800,
+  .border-slate-800\/80,
+  .border-slate-800\/70,
+  .border-slate-700,
+  .border-slate-600,
+  .border-white\/25
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"]:is(.border-\[\#1E293B\], .border-slate-700),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.border-\[\#1E293B\], .border-slate-800, .border-slate-700) {
+  border-color: var(--adm-border) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .divide-slate-800,
+  .divide-slate-800\/80,
+  .divide-slate-800\/70
+) > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--adm-border) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .text-white,
+  .text-slate-100
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.text-white, .text-slate-100) {
+  color: var(--adm-text) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .text-slate-200,
+  .text-slate-300
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.text-slate-200, .text-slate-300) {
+  color: var(--adm-text-secondary) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .text-slate-400,
+  .text-slate-500,
+  .text-white\/40,
+  .text-white\/60,
+  .text-white\/70
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.text-slate-400, .text-slate-500) {
+  color: var(--adm-text-muted) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] input::placeholder,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] textarea::placeholder {
+  color: var(--adm-text-muted) !important;
+  opacity: 0.7;
+}
+
+/* Preserve white text on solid accent / status buttons and inside primary switches */
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .bg-emerald-600,
+  .bg-emerald-500
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.bg-emerald-600, .bg-emerald-500) {
+  background-color: var(--adm-accent) !important;
+  color: #ffffff !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .bg-emerald-600,
+  .bg-emerald-500
+):hover,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.bg-emerald-600, .bg-emerald-500):hover {
+  background-color: var(--adm-accent-hover) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  button[class*="bg-rose-"],
+  button[class*="bg-amber-"],
+  button[class*="bg-sky-"],
+  button[class*="bg-indigo-"],
+  button[class*="bg-emerald-"]
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(
+  button[class*="bg-rose-"],
+  button[class*="bg-amber-"],
+  button[class*="bg-sky-"],
+  button[class*="bg-emerald-"]
+) {
+  color: #ffffff !important;
+}
+
+/* Accents & high-contrast status tones on light surfaces */
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .text-emerald-400,
+  .text-emerald-300
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.text-emerald-400, .text-emerald-300) {
+  color: var(--adm-accent-text) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-emerald-500\/10,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-emerald-500\/15 {
+  background-color: var(--adm-accent-soft) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .border-emerald-500,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .border-emerald-500\/30 {
+  border-color: var(--adm-accent-border) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(.text-amber-200, .text-amber-300, .text-amber-400) {
+  color: #b45309 !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(.text-rose-300, .text-rose-400),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [role="dialog"] :is(.text-rose-300, .text-rose-400) {
+  color: #be123c !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(.text-sky-300, .text-sky-400) {
+  color: #0369a1 !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(.text-violet-300, .text-indigo-300) {
+  color: #4338ca !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .hover\:bg-slate-800:hover,
+  .hover\:bg-slate-900\/40:hover,
+  .hover\:bg-slate-900\/30:hover
+) {
+  background-color: var(--adm-surface-alt) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .hover\:text-white:hover {
+  color: var(--adm-text) !important;
+}
+
