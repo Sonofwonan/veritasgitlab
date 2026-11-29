@@ -2,22 +2,29 @@
   "id": "/",
   "name": "Veritas Wealth",
   "short_name": "Veritas Wealth",
+  "description": "Private wealth management, multi-currency banking, and segregated global custody for individuals, families, and institutions.",
   "start_url": "/dashboard",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f7f6f0",
-  "theme_color": "#244e3b",
+  "background_color": "#F7F9FC",
+  "theme_color": "#0A1D37",
   "icons": [
     {
-      "src": "/icons/veritas-192.png",
+      "src": "/icons/veritas-192-swiss-navy.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/veritas-512.png",
+      "src": "/icons/veritas-512-swiss-navy.png",
       "sizes": "512x512",
       "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/veritas-icon-swiss-navy.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
       "purpose": "any"
     }
   ]

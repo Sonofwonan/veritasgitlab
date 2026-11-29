@@ -70,7 +70,7 @@ export function FeeLiability({ summary, error, retry, hidden = false, loading = 
             <span>{label}</span>
           </AccountReference>
           <div className="flex flex-wrap items-baseline gap-x-1">
-            <span className="whitespace-nowrap font-mono text-lg font-semibold tabular-nums" data-testid="text-total-fee-debt">{amount(value)}</span>
+            <span className="whitespace-nowrap font-sans text-lg font-semibold tabular-nums" data-testid="text-total-fee-debt">{amount(value)}</span>
             <span className="text-sm">owed</span>
           </div>
         </div>
@@ -83,7 +83,7 @@ export function FeeLiability({ summary, error, retry, hidden = false, loading = 
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <p className="label-caps text-red-800">Total owed</p>
-          <p className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums sm:text-2xl" data-testid="text-total-fee-debt">
+          <p className="mt-1 whitespace-nowrap font-sans text-xl font-semibold tabular-nums sm:text-2xl" data-testid="text-total-fee-debt">
             {amount(totalOwed)}
           </p>
         </div>
@@ -125,10 +125,10 @@ export function AccountFeeBalance({ cash, unpaid, overdraft, hidden = false, dar
   const fmt = (value: number | string) => hidden ? "••••••" : formatBalance(value, currency);
   return (
     <div className={`mt-2 border-t pt-2 ${dark ? "border-white/10 text-red-300" : "border-red-200 text-red-800 dark:text-red-300"}`}>
-      {cashDebt > 0 && showOverdraft && <p className="break-words font-mono font-semibold" data-testid="text-fee-overdraft">Overdraft <span className="whitespace-nowrap">{fmt(cashDebt)}</span></p>}
+      {cashDebt > 0 && showOverdraft && <p className="break-words font-sans tabular-nums font-semibold" data-testid="text-fee-overdraft">Overdraft <span className="whitespace-nowrap">{fmt(cashDebt)}</span></p>}
       {unpaidAmount > 0 && <>
         <p className="mt-1 text-[10px] uppercase tracking-wide">Net account balance</p>
-        <p className="whitespace-nowrap font-mono font-semibold" data-testid="text-net-account-balance">{fmt(net)}</p>
+        <p className="whitespace-nowrap font-sans tabular-nums font-semibold" data-testid="text-net-account-balance">{fmt(net)}</p>
         <p className="mt-1 text-xs">Unpaid fees <span className="whitespace-nowrap">{fmt(unpaidAmount)}</span></p>
       </>}
     </div>

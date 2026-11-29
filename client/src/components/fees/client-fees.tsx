@@ -38,7 +38,7 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
 
   if (fees.isLoading) return <section className="mt-8 space-y-3" aria-label="Loading service-fee information"><div className="h-32 animate-pulse bg-muted/50" /><div className="h-24 animate-pulse bg-muted/50" /></section>;
   if (fees.isError || !fees.data) return <section className="mt-8 border border-border p-6">
-    <p className="font-serif text-xl">Service-fee information unavailable</p><p className="mt-1 text-sm text-muted-foreground">No fee action has been taken. Retry to check for current offers and history.</p>
+    <p className="font-sans font-semibold text-xl">Service-fee information unavailable</p><p className="mt-1 text-sm text-muted-foreground">No fee action has been taken. Retry to check for current offers and history.</p>
     <Button variant="outline" className="mt-4" onClick={() => void fees.refetch()}><RefreshCw className="mr-2 h-4 w-4" /> Retry</Button>
   </section>;
 
@@ -58,7 +58,7 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
   return <section className="mt-8 space-y-6" aria-labelledby="client-fees-heading">
     <div className="border-t-2 border-primary pt-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div><p className="label-caps text-muted-foreground">Account services</p><h2 id="client-fees-heading" className="mt-1 font-serif text-3xl">Monthly service fees</h2><p className="mt-1 max-w-2xl text-sm text-muted-foreground">Review every service, amount, and term before deciding. Nothing is charged from an offer alone.</p></div>
+        <div><p className="label-caps text-muted-foreground">Account services</p><h2 id="client-fees-heading" className="mt-1 font-sans font-semibold text-3xl">Monthly service fees</h2><p className="mt-1 max-w-2xl text-sm text-muted-foreground">Review every service, amount, and term before deciding. Nothing is charged from an offer alone.</p></div>
         <p className="label-caps text-muted-foreground">{settings.enabled ? "Processing enabled" : "Processing currently disabled"} · {balanceCurrencyLabel(currency)}</p>
       </div>
     </div>
@@ -69,15 +69,15 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
     {offers.map((enrollment: FeeEnrollment) => (
       <article key={enrollment.id} className="border border-primary/25 bg-card">
         <div className="flex flex-col gap-3 border-b border-border p-5 sm:flex-row sm:items-start sm:justify-between">
-          <div><div className="flex flex-wrap items-center gap-2"><span className="label-caps text-primary">Plan offered for your review</span><span className="border border-border px-2 py-0.5 text-xs">Version {enrollment.schedule.version}</span></div><h3 className="mt-2 font-serif text-2xl">{enrollment.schedule.name}</h3><p className="mt-1 text-sm text-muted-foreground">First prospective date: {dateLabel(enrollment.firstChargeDate)} · billing timezone: {BILLING_TIME_ZONE}</p></div>
-          <div className="sm:text-right"><p className="label-caps text-muted-foreground">Monthly total</p><p className="mt-1 font-mono text-2xl tabular-nums text-primary">{formatCAD(enrollment.schedule.total)}</p></div>
+          <div><div className="flex flex-wrap items-center gap-2"><span className="label-caps text-primary">Plan offered for your review</span><span className="border border-border px-2 py-0.5 text-xs">Version {enrollment.schedule.version}</span></div><h3 className="mt-2 font-sans font-semibold text-2xl">{enrollment.schedule.name}</h3><p className="mt-1 text-sm text-muted-foreground">First prospective date: {dateLabel(enrollment.firstChargeDate)} · billing timezone: {BILLING_TIME_ZONE}</p></div>
+          <div className="sm:text-right"><p className="label-caps text-muted-foreground">Monthly total</p><p className="mt-1 font-sans font-semibold text-2xl tabular-nums text-primary">{formatCAD(enrollment.schedule.total)}</p></div>
         </div>
         <div className="px-5">
           <h4 className="label-caps pt-4 text-muted-foreground">Exact itemized schedule · {balanceCurrencyLabel(currency)}</h4>
           <div className="divide-y divide-border">
             {enrollment.schedule.components.map(component => <div key={component.name} className="grid gap-1 py-3 sm:grid-cols-[1fr_auto] sm:gap-6">
               <div><p className="text-sm font-semibold">{component.name}</p><p className="mt-0.5 text-sm text-muted-foreground">{component.serviceDescription}</p></div>
-              <p className="font-mono text-sm tabular-nums sm:text-right">{formatCAD(component.amount)} / month</p>
+              <p className="font-sans text-sm tabular-nums sm:text-right">{formatCAD(component.amount)} / month</p>
             </div>)}
           </div>
         </div>
@@ -101,7 +101,7 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
     ))}
 
     <div className="border-t border-border pt-5">
-      <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /><h3 className="font-serif text-2xl">Enrollment status</h3></div>
+      <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /><h3 className="font-sans font-semibold text-2xl">Enrollment status</h3></div>
       {accepted.length === 0 ? <p className="mt-3 border border-border p-5 text-sm text-muted-foreground">No accepted or ended fee plans for this account.</p> : <div className="mt-3 divide-y divide-border border-y border-border">
         {accepted.map(enrollment => <div key={enrollment.id} className="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div><div className="flex flex-wrap items-center gap-2"><p className="font-semibold">{enrollment.schedule.name} · v{enrollment.schedule.version}</p><span className="label-caps border border-border px-2 py-1">{enrollment.state}</span></div><p className="mt-1 text-sm text-muted-foreground">{formatCAD(enrollment.schedule.total)} / month · next prospective date {dateLabel(enrollment.nextChargeDate)}</p><p className="mt-1 text-xs text-muted-foreground">Accepted {dateLabel(enrollment.acceptedAt)} · first date {dateLabel(enrollment.firstChargeDate)}</p></div>
@@ -115,18 +115,18 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
     </div>
 
     <div className="border-t border-border pt-5">
-      <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /><h3 className="font-serif text-2xl">Discretionary management</h3></div>
+      <div className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /><h3 className="font-sans font-semibold text-2xl">Discretionary management</h3></div>
       <p className="mt-1 max-w-3xl text-sm leading-relaxed text-muted-foreground">Annual management fees are separate from monthly service fees. Review each offer before accepting.</p>
-      {accountOverdraft > 0 && <div className="mt-3 border border-rose-300 bg-rose-50 p-3 text-sm text-rose-950"><span className="label-caps">Overdraft</span><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{formatCAD(accountOverdraft)}</p></div>}
+      {accountOverdraft > 0 && <div className="mt-3 border border-rose-300 bg-rose-50 p-3 text-sm text-rose-950"><span className="label-caps">Overdraft</span><p className="mt-1 font-sans text-lg font-semibold tabular-nums">{formatCAD(accountOverdraft)}</p></div>}
       {contractOffers.length === 0 && existingContracts.length === 0 && <p className="mt-3 border border-border bg-muted/20 p-5 text-sm text-muted-foreground">No management contracts or offers for this account.</p>}
       {contractOffers.map((contract: ManagementContract) => <article key={contract.id} className="mt-3 border border-primary/25 bg-card">
         <div className="border-b border-border p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="label-caps text-primary">Independent offer · account-specific</p><h4 className="mt-1 font-serif text-xl">Annual discretionary management</h4></div><span className="label-caps border border-border px-2 py-1">Additive · CAD</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="label-caps text-primary">Independent offer · account-specific</p><h4 className="mt-1 font-sans font-semibold text-xl">Annual discretionary management</h4></div><span className="label-caps border border-border px-2 py-1">Additive · CAD</span></div>
           <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
             <div><dt className="text-muted-foreground">Opening date</dt><dd className="font-medium">{dateLabel(contract.openingDate)}</dd></div>
             <div><dt className="text-muted-foreground">First annual charge date</dt><dd className="font-medium">{dateLabel(annualDate(contract.openingDate,0))}</dd></div>
-            <div><dt className="text-muted-foreground">Annual minimum</dt><dd className="font-mono">{formatCAD(contract.annualMinimum)}</dd></div>
-            <div><dt className="text-muted-foreground">Annual rate</dt><dd className="font-mono">{contract.annualRatePercent}% of investment value</dd></div>
+            <div><dt className="text-muted-foreground">Annual minimum</dt><dd className="font-sans tabular-nums font-medium">{formatCAD(contract.annualMinimum)}</dd></div>
+            <div><dt className="text-muted-foreground">Annual rate</dt><dd className="font-sans tabular-nums font-medium">{contract.annualRatePercent}% of investment value</dd></div>
           </dl>
           <p className="mt-3 border-l-2 border-accent bg-muted/20 p-3 text-xs leading-relaxed">Each completed annual period is charged in arrears at the greater of {contract.annualRatePercent}% of documented end-period holdings or the {formatCAD(contract.annualMinimum)} minimum. The confirmed valuation excludes cash and fee debt. Missing valuation blocks charge. Zero holdings still incur the minimum. Annual fee overdraft is authorized only for this account.</p>
         </div>
@@ -160,20 +160,20 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
     </div>
 
     <div className="border-t border-border pt-5">
-      <div className="flex items-center gap-2"><Clock3 className="h-4 w-4 text-accent" /><h3 className="font-serif text-2xl">Fee history</h3></div>
+      <div className="flex items-center gap-2"><Clock3 className="h-4 w-4 text-accent" /><h3 className="font-sans font-semibold text-2xl">Fee history</h3></div>
       <div className="mt-3 border border-border bg-muted/20 p-4">
         <p className="label-caps text-muted-foreground">Unpaid fees</p>
-        <p className="mt-1 font-mono text-xl tabular-nums">{formatCAD(unpaidTotal)}</p>
+        <p className="mt-1 font-sans font-semibold text-xl tabular-nums">{formatCAD(unpaidTotal)}</p>
         <p className="mt-2 text-xs text-muted-foreground">These fees have not been deducted from your account. They are separate from any overdraft.</p>
       </div>
       {accountAssessments.length === 0 ? <div className="mt-3 border border-border bg-muted/20 p-5 text-sm text-muted-foreground">No fee charges for this account.</div> : <div className="mt-3 divide-y divide-border border-y border-border">
         {accountAssessments.map((assessment: FeeAssessment) => <div key={assessment.id} className="grid gap-2 py-4 sm:grid-cols-[1fr_auto] sm:items-center">
              <div><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold">{assessment.kind === "management" ? "Annual management fee" : "Monthly service fee"}</p><span className="label-caps border border-border px-2 py-0.5">{assessment.status}</span></div><p className="mt-1 text-xs text-muted-foreground">Due {dateLabel(assessment.dueDate)} · recorded {dateLabel(assessment.createdAt)}</p>
               {assessment.kind === "management" && assessment.calculation && <p className="mt-1 break-words text-xs text-muted-foreground">Calculation: {String(assessment.calculation.coverageStart || "")} to {String(assessment.calculation.coverageEnd || "")} · AUM {formatCAD(String(assessment.calculation.aum || "0"))} × {String(assessment.calculation.annualRatePercent || "0")}% or {formatCAD(String(assessment.calculation.annualMinimum || "0"))} minimum, whichever is greater · additional to monthly fees · rounded half-up to cents.</p>}
-            <div className="mt-2 space-y-1">{assessment.components.map(component => <p key={component.name} className="flex justify-between gap-4 text-xs text-muted-foreground"><span>{component.name}</span><span className="font-mono tabular-nums">{formatCAD(component.amount)}</span></p>)}</div>
+            <div className="mt-2 space-y-1">{assessment.components.map(component => <p key={component.name} className="flex justify-between gap-4 text-xs text-muted-foreground"><span>{component.name}</span><span className="font-sans tabular-nums">{formatCAD(component.amount)}</span></p>)}</div>
             {assessment.reason && <p className="mt-2 text-xs text-muted-foreground">Record note: {assessment.reason}</p>}
           </div>
-          <p className="font-mono text-base font-semibold tabular-nums sm:text-right">{formatCAD(assessment.total)}</p>
+          <p className="font-sans text-base font-semibold tabular-nums sm:text-right">{formatCAD(assessment.total)}</p>
         </div>)}
       </div>}
     </div>

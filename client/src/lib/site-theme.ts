@@ -1,81 +1,17 @@
 import { SITE_THEMES, type SiteThemeId } from "@shared/client-controls";
+import {
+  buildVeritasCrestSvg,
+  SITE_THEME_PALETTES,
+  type SiteThemePaletteMeta,
+} from "@shared/site-theme-palette";
 
 const SITE_THEME_STORAGE_KEY = "veritas_site_theme";
 export const DEFAULT_SITE_THEME: SiteThemeId = "swiss-navy";
 
-export interface SiteThemeDefinition {
-  id: SiteThemeId;
-  numberLabel: string;
-  label: string;
-  subtitle: string;
-  description: string;
-  swatches: {
-    brand: string;
-    canvas: string;
-    card: string;
-    accent: string;
-    muted: string;
-  };
-}
+export type SiteThemeDefinition = SiteThemePaletteMeta;
 
-export const SITE_THEME_DEFINITIONS: Record<SiteThemeId, SiteThemeDefinition> = {
-  "swiss-navy": {
-    id: "swiss-navy",
-    numberLabel: "Palette 01",
-    label: "Swiss Sovereign Navy & Platinum",
-    subtitle: "Classic Zurich private bank",
-    description: "Deep midnight navy anchor panels on cool alabaster stone with burnished brass details.",
-    swatches: {
-      brand: "#0A1D37",
-      canvas: "#F7F9FC",
-      card: "#FFFFFF",
-      accent: "#B88E4A",
-      muted: "#5B6B82",
-    },
-  },
-  classical: {
-    id: "classical",
-    numberLabel: "Palette 02",
-    label: "Classical Navy, Limestone & Terracotta",
-    subtitle: "Heritage sovereign institutional architecture",
-    description: "Classical navy headers framed against warm limestone, architectural terracotta, and parchment highlights.",
-    swatches: {
-      brand: "#003B73",
-      canvas: "#F6F3EC",
-      card: "#FFFFFF",
-      accent: "#C24D24",
-      muted: "#F6D59E",
-    },
-  },
-  "obsidian-champagne": {
-    id: "obsidian-champagne",
-    numberLabel: "Palette 03",
-    label: "Obsidian Graphite & Champagne",
-    subtitle: "Ultra-high-net-worth family office",
-    description: "Deep obsidian graphite authority paired with warm porcelain stone and crisp champagne gold.",
-    swatches: {
-      brand: "#141619",
-      canvas: "#F8F7F4",
-      card: "#FFFFFF",
-      accent: "#C49B54",
-      muted: "#4B5563",
-    },
-  },
-  emerald: {
-    id: "emerald",
-    numberLabel: "Classic",
-    label: "Heritage Forest Emerald & Cream",
-    subtitle: "Original Veritas house palette",
-    description: "Deep forest emerald anchor panels set on warm heritage cream and brushed champagne gold.",
-    swatches: {
-      brand: "#0B2218",
-      canvas: "#F6F1E8",
-      card: "#FFFFFF",
-      accent: "#C6A15B",
-      muted: "#2D4A38",
-    },
-  },
-};
+export const SITE_THEME_DEFINITIONS: Record<SiteThemeId, SiteThemeDefinition> =
+  SITE_THEME_PALETTES;
 
 export function normalizeSiteThemeId(value?: string | null): SiteThemeId {
   if (value && (SITE_THEMES as readonly string[]).includes(value)) {
@@ -110,9 +46,35 @@ export function applySiteTheme(theme: SiteThemeId, persist = true): SiteThemeId 
   if (persist) {
     saveStoredSiteTheme(normalized);
   }
+
+  const palette = SITE_THEME_DEFINITIONS[normalized];
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
-    metaThemeColor.setAttribute("content", SITE_THEME_DEFINITIONS[normalized].swatches.brand);
+    metaThemeColor.setAttribute("content", palette.swatches.brand);
   }
+
+  // Keep browser favicon dynamically matched to the active platform theme
+  const svgFaviconHref = `data:image/svg+xml,${encodeURIComponent(
+    buildVeritasCrestSvg(normalized, { tone: "on-dark", withBadge: true }),
+  )}`;
+  const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (iconLink) {
+    iconLink.type = "image/svg+xml";
+    iconLink.removeAttribute("sizes");
+    iconLink.href = svgFaviconHref;
+  }
+
+  // Keep client-side social share meta tags synced with the active theme as well
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  if (origin) {
+    const shareCardUrl = `${origin}/og/veritas-share-${normalized}.png`;
+    const ogImage = document.querySelector('meta[property="og:image"]');
+    if (ogImage) ogImage.setAttribute("content", shareCardUrl);
+    const ogSecure = document.querySelector('meta[property="og:image:secure_url"]');
+    if (ogSecure) ogSecure.setAttribute("content", shareCardUrl);
+    const twitterImage = document.querySelector('meta[name="twitter:image"]');
+    if (twitterImage) twitterImage.setAttribute("content", shareCardUrl);
+  }
+
   return normalized;
 }

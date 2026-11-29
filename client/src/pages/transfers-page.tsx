@@ -401,7 +401,7 @@ export default function TransfersPage() {
       <div className="space-y-5">
         <header className="px-0.5">
           <div className="flex items-center gap-2.5">
-            <h1 className="font-serif text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+            <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
               {needsInitialDeposit ? "Account Activation" : "Transfers & Wires"}
             </h1>
             <InfoTip
@@ -727,9 +727,9 @@ export default function TransfersPage() {
                             <span className="text-sm font-medium text-slate-900 dark:text-foreground">{t.description || "Wire Transfer"}</span>
                             <StatusLabel status={t.status} />
                           </div>
-                          <p className="text-xs text-slate-500 dark:text-muted-foreground font-mono">
+                          <p className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">
                             {transactionDate(t.createdAt, true)}
-                            {t.evidenceRef ? ` · Ref: ${t.evidenceRef}` : ""}
+                            {t.evidenceRef ? <> · <span className="font-mono">Ref: {t.evidenceRef}</span></> : ""}
                           </p>
                         </div>
                         <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
@@ -902,7 +902,7 @@ export default function TransfersPage() {
                             </div>
                             <p className="text-xs text-slate-500 dark:text-muted-foreground">
                               {dest ? accountLabel(dest) : "Account"} ·{" "}
-                              <span className="font-mono">{transactionDate(t.createdAt, true)}</span>
+                              <span className="font-sans tabular-nums">{transactionDate(t.createdAt, true)}</span>
                             </p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
@@ -1037,7 +1037,7 @@ export default function TransfersPage() {
                               </span>
                               <StatusLabel status={t.status} />
                             </div>
-                            <p className="text-xs text-slate-500 dark:text-muted-foreground font-mono">{transactionDate(t.createdAt, true)}</p>
+                            <p className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">{transactionDate(t.createdAt, true)}</p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
                             {formatBalance(t.amount, displayCurrency)}
@@ -1134,7 +1134,7 @@ export default function TransfersPage() {
                       <div key={t.id} className={`rounded-lg border ${cardBorder} overflow-hidden`} data-testid={`inst-transfer-${t.id}`}>
                         <div className={`${statusBg} px-4 py-2.5 flex items-center justify-between border-b ${cardBorder}`}>
                           <span className={`text-xs font-semibold ${statusTextColor}`}>{LABELS[t.status] ?? t.status}</span>
-                          <span className="text-xs font-mono text-slate-500 dark:text-muted-foreground">Submitted {new Date(t.createdAt).toLocaleDateString("en-CA")}</span>
+                          <span className="text-xs font-sans tabular-nums text-slate-500 dark:text-muted-foreground">Submitted {new Date(t.createdAt).toLocaleDateString("en-CA")}</span>
                         </div>
 
                         <div className="p-4 sm:p-5 space-y-3">
@@ -1200,7 +1200,7 @@ export default function TransfersPage() {
       <Dialog open={payeeModalOpen} onOpenChange={setPayeeModalOpen}>
         <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-card border-slate-200 dark:border-border text-slate-900 dark:text-foreground">
           <DialogHeader>
-            <DialogTitle className="font-serif text-2xl text-slate-900 dark:text-foreground flex items-center gap-2">
+            <DialogTitle className="font-sans font-semibold text-2xl text-slate-900 dark:text-foreground flex items-center gap-2">
               Add Beneficiary
               <InfoTip
                 label="Beneficiary review policy"

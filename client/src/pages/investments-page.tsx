@@ -143,7 +143,7 @@ export default function InvestmentsPage() {
       <FundsAccessNotice />
       <div className="space-y-5">
         <header className="px-0.5">
-          <h1 className="font-serif text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+          <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
             Wealth &amp; Custody
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
@@ -323,7 +323,7 @@ export default function InvestmentsPage() {
                               return (
                                 <TableRow key={inv.id} className="border-slate-100 dark:border-border/50">
                                   <TableCell className="font-semibold text-slate-900 dark:text-foreground">{inv.symbol}</TableCell>
-                                  <TableCell className="text-right font-mono text-xs tabular-nums">{Number(inv.shares).toFixed(4)}</TableCell>
+                                  <TableCell className="text-right font-sans text-xs tabular-nums">{Number(inv.shares).toFixed(4)}</TableCell>
                                   <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice,clientBalanceCurrency(user))}</TableCell>
                                   <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.currentPrice ?? inv.purchasePrice,clientBalanceCurrency(user))}</TableCell>
                                   <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">

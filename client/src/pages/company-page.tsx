@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
+import { VeritasLogo } from "@/components/veritas-logo";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -130,8 +131,8 @@ export default function CompanyPage() {
             onClick={() => setLocation("/")}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left"
           >
-            <img src="/veritas-logo.png" alt="Veritas Wealth" className="w-9 h-9 object-contain" />
-            <span className="font-serif text-[1.125rem] font-semibold tracking-tight text-ink">
+            <VeritasLogo tone="on-light" className="w-9 h-9" />
+            <span className="font-sans text-[1.0625rem] font-semibold tracking-tight text-ink">
               Veritas Wealth
             </span>
           </button>
@@ -248,11 +249,11 @@ export default function CompanyPage() {
               About Veritas Wealth · International Firm
             </p>
             <h1
-              className="font-serif text-white leading-[1.08] text-balance"
-              style={{ fontSize: "clamp(2.3rem, 4.2vw, 3.8rem)" }}
+              className="font-sans font-semibold tracking-tight text-white leading-[1.08] text-balance"
+              style={{ fontSize: "clamp(2.25rem, 4vw, 3.5rem)" }}
             >
               Global stewardship,<br />
-              built for <em>enduring</em> capital.
+              built for enduring capital.
             </h1>
             <p className="text-white/85 text-base sm:text-lg mt-5 max-w-xl leading-relaxed">
               Veritas Wealth unites segregated multi-currency private banking with institutional portfolio management across four international financial hubs.
@@ -293,7 +294,7 @@ export default function CompanyPage() {
               { value: "24/7", label: "Global Private Banker Desk" },
             ].map((stat, idx) => (
               <div key={stat.label} className={idx > 0 ? "pl-6" : ""}>
-                <p className="font-mono-nums text-3xl sm:text-4xl font-medium text-[var(--site-accent-on-dark)]">{stat.value}</p>
+                <p className="font-sans tabular-nums text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--site-accent-on-dark)]">{stat.value}</p>
                 <p className="text-xs text-white/75 mt-1.5">{stat.label}</p>
               </div>
             ))}
@@ -307,9 +308,9 @@ export default function CompanyPage() {
           <div className="mb-12 flex flex-col md:flex-row md:items-end justify-between gap-6">
             <div>
               <p className="label-caps text-[var(--site-accent-on-light)] mb-3">Banking &amp; Advisory Divisions</p>
-              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink" style={{ fontSize: "clamp(1.8rem, 3vw, 2.45rem)" }}>
                 Four integrated practices,<br />
-                <em>one custodial relationship.</em>
+                one custodial relationship.
               </h2>
             </div>
             <button
@@ -333,10 +334,10 @@ export default function CompanyPage() {
                 >
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="font-mono-nums text-xs text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)]">{div.n}</span>
+                      <span className="font-sans tabular-nums text-xs font-semibold text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)]">{div.n}</span>
                       <Icon className="w-4 h-4 text-ink/60 group-hover:text-[var(--site-accent-on-dark)]" aria-hidden="true" />
                     </div>
-                    <h3 className="font-serif text-xl leading-snug">{div.title}</h3>
+                    <h3 className="font-sans font-semibold text-lg leading-snug">{div.title}</h3>
                     <p className="text-xs text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)] font-medium">{div.scope}</p>
                     <p className="text-[15px] text-ink/75 group-hover:text-white/85 leading-relaxed">
                       {div.description}
@@ -364,7 +365,7 @@ export default function CompanyPage() {
           <div className="grid lg:grid-cols-2 gap-14 lg:gap-20 items-stretch">
             <div className="space-y-6 flex flex-col justify-center">
               <p className="label-caps text-[var(--site-accent-on-light)]">Custody &amp; Controls</p>
-              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink" style={{ fontSize: "clamp(1.8rem, 3vw, 2.45rem)" }}>
                 Precision asset allocation backed by institutional controls.
               </h2>
               <p className="text-ink/75 text-[15px] leading-relaxed">
@@ -421,13 +422,13 @@ export default function CompanyPage() {
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-20 sm:py-24">
           <div className="mb-10">
             <p className="label-caps text-[var(--site-accent-on-light)] mb-2">International Presence</p>
-            <h2 className="font-serif text-3xl text-ink">Global private banking desks</h2>
+            <h2 className="font-sans font-semibold tracking-tight text-2xl sm:text-3xl text-ink">Global private banking desks</h2>
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-0 divide-y sm:divide-y-0 sm:divide-x divide-ink/15 border border-ink/15 bg-white/75">
             {DESKS.map(desk => (
               <div key={desk.city} className="p-7 space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-serif text-xl text-ink">{desk.city}</h3>
+                  <h3 className="font-sans font-semibold text-lg text-ink">{desk.city}</h3>
                   <MapPin className="w-4 h-4 text-[var(--site-accent-on-light)]" aria-hidden="true" />
                 </div>
                 <p className="text-sm font-medium text-ink/85">{desk.district}</p>
@@ -444,7 +445,7 @@ export default function CompanyPage() {
           <div className="grid lg:grid-cols-[0.9fr_1.1fr] gap-14 items-start">
             <div className="space-y-6">
               <p className="label-caps text-[var(--site-accent-on-light)]">Direct Advisory Desk</p>
-              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink" style={{ fontSize: "clamp(1.8rem, 3vw, 2.45rem)" }}>
                 Connect with a private banker.
               </h2>
               <p className="text-ink/75 text-[15px] leading-relaxed">
@@ -457,7 +458,7 @@ export default function CompanyPage() {
                 </div>
                 <div className="flex items-center gap-3 text-ink">
                   <PhoneCall className="w-4 h-4 text-[var(--site-accent-on-light)] shrink-0" aria-hidden="true" />
-                  <span className="font-mono-nums">+44 20 7946 0820 · +1 (702) 718-8852</span>
+                  <span className="font-sans tabular-nums">+44 20 7946 0820 · +1 (702) 718-8852</span>
                 </div>
                 <div className="flex items-center gap-3 text-ink">
                   <Globe className="w-4 h-4 text-[var(--site-accent-on-light)] shrink-0" aria-hidden="true" />
@@ -470,7 +471,7 @@ export default function CompanyPage() {
               {inquirySent ? (
                 <div className="py-10 space-y-4">
                   <CheckCircle2 className="w-7 h-7 text-ink" />
-                  <h3 className="font-serif text-2xl text-ink">Inquiry received</h3>
+                  <h3 className="font-sans font-semibold text-xl text-ink">Inquiry received</h3>
                   <p className="text-sm text-ink/75 leading-relaxed">
                     Thank you{inquiryName ? `, ${inquiryName}` : ""}. Our private advisory desk has logged your note{inquiryRef ? ` (${inquiryRef})` : ""} and will reply to{" "}
                     <span className="font-medium text-ink">{inquiryEmail}</span> within one business day.
@@ -489,7 +490,7 @@ export default function CompanyPage() {
                 </div>
               ) : (
                 <form onSubmit={handleInquirySubmit} className="space-y-5">
-                  <h3 className="font-serif text-2xl text-ink">Private client inquiry</h3>
+                  <h3 className="font-sans font-semibold text-xl text-ink">Private client inquiry</h3>
                   {inquiryError && (
                     <div role="alert" className="border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
                       {inquiryError}
@@ -566,8 +567,8 @@ export default function CompanyPage() {
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-14">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-8 border-b border-white/10">
             <div className="flex items-center gap-2.5">
-              <img src="/veritas-logo.png" alt="Veritas Wealth" className="w-8 h-8 object-contain" />
-              <span className="font-serif text-lg font-medium">Veritas Wealth</span>
+              <VeritasLogo tone="on-dark" className="w-8 h-8" />
+              <span className="font-sans text-base font-semibold tracking-tight">Veritas Wealth</span>
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs text-white/75">
               <button type="button" onClick={() => setLocation("/")} className="hover:text-[var(--site-accent-on-dark)] transition-colors">

@@ -1,6 +1,7 @@
 import express, { type Express } from "express";
 import fs from "fs";
 import path from "path";
+import { injectDynamicBrandAndSeo } from "./meta-tags";
 
 export function serveStatic(app: Express) {
   const distPath = path.resolve(__dirname, "public");
@@ -10,10 +11,18 @@ export function serveStatic(app: Express) {
     );
   }
 
-  app.use(express.static(distPath));
+  const indexPath = path.resolve(distPath, "index.html");
+  const indexTemplate = fs.readFileSync(indexPath, "utf-8");
 
-  // fall through to index.html if the file doesn't exist
-  app.use("*", (_req, res) => {
-    res.sendFile(path.resolve(distPath, "index.html"));
+  app.use(express.static(distPath, { index: false }));
+
+  // fall through to dynamically enriched index.html so shared links always get live theme & OG metadata
+  app.use("*", async (req, res, next) => {
+    try {
+      const page = await injectDynamicBrandAndSeo(indexTemplate, req);
+      res.status(200).set({ "Content-Type": "text/html" }).end(page);
+    } catch (err) {
+      next(err);
+    }
   });
 }

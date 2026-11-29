@@ -9,6 +9,7 @@ import {
   type SiteThemeId,
 } from "@shared/client-controls";
 import { applySiteTheme, SITE_THEME_DEFINITIONS } from "@/lib/site-theme";
+import { VeritasLogo } from "@/components/veritas-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -295,7 +296,7 @@ export function PlatformControlsPanel({
                     : "border-slate-800 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-900/50"
                 }`}
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                       {def.numberLabel}
@@ -306,8 +307,26 @@ export function PlatformControlsPanel({
                       </span>
                     )}
                   </div>
-                  <div className="text-xs font-semibold text-white leading-snug">{def.label}</div>
-                  <div className="text-[11px] font-medium text-slate-300">{def.subtitle}</div>
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="h-9 w-9 rounded-md flex items-center justify-center border border-white/10 shrink-0"
+                      style={{ backgroundColor: def.swatches.brand }}
+                      title={`${def.label} — Dark surface logo`}
+                    >
+                      <VeritasLogo themeOverride={themeId} tone="on-dark" decorative className="w-6 h-6" />
+                    </div>
+                    <div
+                      className="h-9 w-9 rounded-md flex items-center justify-center border border-slate-300/60 shrink-0"
+                      style={{ backgroundColor: def.swatches.canvas }}
+                      title={`${def.label} — Light canvas logo`}
+                    >
+                      <VeritasLogo themeOverride={themeId} tone="on-light" decorative className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white leading-snug">{def.label}</div>
+                      <div className="text-[11px] font-medium text-slate-300 truncate">{def.subtitle}</div>
+                    </div>
+                  </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">{def.description}</p>
                 </div>
                 <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">

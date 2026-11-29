@@ -116,7 +116,7 @@ export default function AccountActivationPage() {
   return (
     <main className="activation-page min-h-screen bg-cream px-6 py-12 text-foreground sm:px-10">
       <div className="mx-auto w-full max-w-lg">
-        <Link href="/auth" className="mb-12 inline-flex items-center gap-2 font-serif text-lg text-primary">
+        <Link href="/auth" className="mb-12 inline-flex items-center gap-2 font-sans text-lg font-semibold tracking-tight text-primary">
           <ShieldCheck className="h-5 w-5" />
           Veritas Wealth
         </Link>
@@ -129,7 +129,7 @@ export default function AccountActivationPage() {
                 <p className="label-caps text-muted-foreground">
                   {completedPurpose === "reset" ? "Password updated" : "Account setup complete"}
                 </p>
-                <h1 className="mt-2 font-serif text-3xl">
+                <h1 className="mt-2 font-sans text-2xl sm:text-3xl font-semibold tracking-tight">
                   {completedPurpose === "reset" ? "Your new password is active." : "Your account is ready."}
                 </h1>
               </div>
@@ -153,7 +153,7 @@ export default function AccountActivationPage() {
               <p className="label-caps text-muted-foreground">
                 {isReset ? "Administrator-issued password reset" : "Secure account setup"}
               </p>
-              <h1 className="mt-2 font-serif text-3xl">
+              <h1 className="mt-2 font-sans text-2xl sm:text-3xl font-semibold tracking-tight">
                 {isReset ? "Reset your password." : "Complete your account setup."}
               </h1>
               <p className="mt-3 text-sm leading-relaxed text-muted-foreground">

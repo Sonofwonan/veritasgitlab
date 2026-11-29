@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { ArrowRight, ArrowUpRight, Landmark } from "lucide-react";
 import { BrandedLoader } from "@/components/branded-loader";
 import { SessionLoadError } from "@/components/session-load-error";
+import { VeritasLogo } from "@/components/veritas-logo";
 
 const SEGMENTS = [
   {
@@ -130,8 +131,8 @@ export default function HomePage() {
             onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left"
           >
-            <img src="/veritas-logo.png" alt="Veritas Wealth" className="w-9 h-9 object-contain" />
-            <span className="font-serif text-[1.125rem] font-semibold tracking-tight text-ink">
+            <VeritasLogo tone="on-light" className="w-9 h-9" />
+            <span className="font-sans text-[1.0625rem] font-semibold tracking-tight text-ink">
               Veritas Wealth
             </span>
           </button>
@@ -215,10 +216,10 @@ export default function HomePage() {
               Global Private Banking · Multi-Currency Custody
             </p>
             <h1
-              className="font-serif text-white leading-[1.08] text-balance"
-              style={{ fontSize: "clamp(2.4rem, 4.4vw, 4rem)" }}
+              className="font-sans font-semibold tracking-tight text-white leading-[1.08] text-balance"
+              style={{ fontSize: "clamp(2.35rem, 4.2vw, 3.75rem)" }}
             >
-              Capital, <em>protected</em>.<br />Wealth, compounded.
+              Capital, protected.<br />Wealth, compounded.
             </h1>
             <p className="text-white/85 text-base sm:text-lg mt-5 max-w-xl leading-relaxed">
               Discretionary private banking, global custodial accounts, and institutional wealth management for individuals, families, and enterprises across 38+ jurisdictions.
@@ -252,7 +253,7 @@ export default function HomePage() {
       {/* Credibility Strip */}
       <div className="bg-cream border-b border-ink/12">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-5 flex flex-wrap items-center justify-between gap-4">
-          <p className="font-serif text-base italic text-ink/80">
+          <p className="font-sans text-sm font-medium text-ink/85">
             Global private banking across USD, EUR, GBP, CHF, SGD, and 13 additional settlement currencies.
           </p>
           <div className="flex flex-wrap items-center gap-4 text-xs text-ink/65 font-medium">
@@ -271,9 +272,9 @@ export default function HomePage() {
           <div className="mb-12">
             <p className="label-caps text-[var(--site-accent-on-light)] mb-3">Who we serve</p>
             <div className="flex items-end justify-between gap-8">
-              <h2 className="font-serif leading-tight text-ink text-balance" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink text-balance" style={{ fontSize: "clamp(1.8rem, 3vw, 2.5rem)" }}>
                 One private bank, every chapter<br />
-                <em>of your global wealth.</em>
+                of your global wealth.
               </h2>
               <p className="hidden lg:block text-[15px] text-ink/70 max-w-xs leading-relaxed text-right">
                 Tailored liquidity, custody, and discretionary mandates structured around your cross-border life and enterprise.
@@ -290,10 +291,10 @@ export default function HomePage() {
                 } ${i < 2 ? "sm:border-r border-ink/15" : ""}`}
               >
                 <div className="space-y-3">
-                  <span className="font-mono-nums text-xs text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)] transition-colors">
+                  <span className="font-sans tabular-nums text-xs font-semibold text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)] transition-colors">
                     0{i + 1}
                   </span>
-                  <h3 className="font-serif text-xl leading-snug">{seg.label}</h3>
+                  <h3 className="font-sans font-semibold text-lg leading-snug">{seg.label}</h3>
                   <p className="text-[15px] text-ink/75 group-hover:text-white/85 leading-relaxed transition-colors">
                     {seg.summary}
                   </p>
@@ -322,8 +323,8 @@ export default function HomePage() {
               <div className="space-y-5">
                 <p className="label-caps text-[var(--site-accent-on-light)]">Our philosophy</p>
                 <blockquote
-                  className="font-serif leading-snug text-ink"
-                  style={{ fontSize: "clamp(1.6rem, 2.7vw, 2.3rem)" }}
+                  className="font-sans font-semibold tracking-tight leading-snug text-ink"
+                  style={{ fontSize: "clamp(1.5rem, 2.5vw, 2.15rem)" }}
                 >
                   "Most institutions optimize for volume. We optimize for resilience—protecting purchasing power across borders and market cycles."
                 </blockquote>
@@ -360,9 +361,9 @@ export default function HomePage() {
             <div className="space-y-0 divide-y divide-ink/15 self-center">
               {PRINCIPLES.map(p => (
                 <div key={p.n} className="py-7 first:pt-0 last:pb-0 flex gap-6">
-                  <span className="font-mono-nums text-xs text-[var(--site-accent-on-light)] font-semibold shrink-0 mt-1">{p.n}</span>
+                  <span className="font-sans tabular-nums text-xs text-[var(--site-accent-on-light)] font-semibold shrink-0 mt-1">{p.n}</span>
                   <div className="space-y-2">
-                    <h3 className="font-serif text-xl font-semibold text-ink">{p.title}</h3>
+                    <h3 className="font-sans text-lg font-semibold text-ink">{p.title}</h3>
                     <p className="text-ink/75 text-[15px] leading-relaxed">{p.body}</p>
                   </div>
                 </div>
@@ -378,7 +379,7 @@ export default function HomePage() {
           <div className="grid lg:grid-cols-[auto_1fr] gap-16 lg:gap-28 items-start">
             <div className="lg:max-w-xs space-y-4">
               <p className="label-caps text-[var(--site-accent-on-dark)]">Institutional scale</p>
-              <h2 className="font-serif text-white leading-tight" style={{ fontSize: "clamp(1.8rem, 3vw, 2.8rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight text-white leading-tight" style={{ fontSize: "clamp(1.75rem, 3vw, 2.6rem)" }}>
                 Measured discipline across market cycles.
               </h2>
               <p className="text-white/80 text-[15px] leading-relaxed">
@@ -393,7 +394,7 @@ export default function HomePage() {
                 { v: "38+", l: "Global jurisdictions", sub: "18 settlement currencies" },
               ].map(s => (
                 <div key={s.l} className="min-w-0 px-6 sm:px-8 first:pl-0 space-y-2 py-2">
-                  <p className="font-mono-nums text-[var(--site-accent-on-dark)] text-3xl sm:text-4xl font-medium tracking-tight">{s.v}</p>
+                  <p className="font-sans tabular-nums text-[var(--site-accent-on-dark)] text-3xl sm:text-4xl font-semibold tracking-tight">{s.v}</p>
                   <p className="text-white/90 text-sm leading-snug">{s.l}</p>
                   <p className="label-caps text-white/65">{s.sub}</p>
                 </div>
@@ -409,9 +410,9 @@ export default function HomePage() {
           <div className="flex items-end justify-between mb-14">
             <div className="space-y-2">
               <p className="label-caps text-[var(--site-accent-on-light)]">Client outcomes</p>
-              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.8rem, 3vw, 2.5rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink" style={{ fontSize: "clamp(1.75rem, 3vw, 2.4rem)" }}>
                 Trusted by global families<br />
-                <em>and enterprise founders.</em>
+                and enterprise founders.
               </h2>
             </div>
             <p className="hidden lg:block text-xs text-ink/65 max-w-xs leading-relaxed text-right">
@@ -423,12 +424,12 @@ export default function HomePage() {
             {STORIES.map(s => (
               <div key={s.name} className="py-10 lg:py-0 lg:px-10 first:pl-0 last:pr-0 space-y-6">
                 <div>
-                  <span className="font-serif text-5xl text-[var(--site-accent)]/60 leading-none">"</span>
-                  <p className="font-serif text-xl italic leading-snug -mt-2 text-ink">{s.quote}</p>
+                  <span className="font-sans font-bold text-4xl text-[var(--site-accent)]/60 leading-none">"</span>
+                  <p className="font-sans text-lg font-medium leading-snug -mt-1 text-ink">{s.quote}</p>
                 </div>
                 <div className="flex items-center gap-3 pt-4 border-t border-ink/15">
                   <div className="w-9 h-9 bg-[var(--site-brand)] text-[var(--site-accent-on-dark)] flex items-center justify-center shrink-0">
-                    <span className="font-serif font-semibold">{s.name[0]}</span>
+                    <span className="font-sans font-semibold text-sm">{s.name[0]}</span>
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-ink">{s.name}</p>
@@ -438,12 +439,12 @@ export default function HomePage() {
                 <div className="flex gap-6">
                   <div>
                     <p className="label-caps text-ink/55 mb-1">Initial mandate</p>
-                    <p className="font-mono-nums text-base text-ink">{s.before}</p>
+                    <p className="font-sans tabular-nums text-base font-medium text-ink">{s.before}</p>
                   </div>
                   <div className="text-[var(--site-accent-on-light)] self-center text-xs">to</div>
                   <div>
                     <p className="label-caps text-ink/55 mb-1">After {s.years} years</p>
-                    <p className="font-mono-nums text-base font-semibold text-ink">{s.after}</p>
+                    <p className="font-sans tabular-nums text-base font-semibold text-ink">{s.after}</p>
                   </div>
                 </div>
               </div>
@@ -458,9 +459,9 @@ export default function HomePage() {
           <div className="flex items-end justify-between mb-12">
             <div className="space-y-2">
               <p className="label-caps text-[var(--site-accent-on-light)]">Research &amp; perspectives</p>
-              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.8rem, 3vw, 2.5rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink" style={{ fontSize: "clamp(1.75rem, 3vw, 2.4rem)" }}>
                 Thinking clearly<br />
-                <em>about global markets.</em>
+                about global markets.
               </h2>
             </div>
             <button
@@ -486,7 +487,7 @@ export default function HomePage() {
                   <span aria-hidden="true" className="text-ink/30">·</span>
                   <span className="label-caps text-ink/60">{INSIGHTS[0].readTime}</span>
                 </div>
-                <h3 className="font-serif leading-snug text-ink" style={{ fontSize: "clamp(1.4rem, 2.2vw, 2rem)" }}>
+                <h3 className="font-sans font-semibold tracking-tight leading-snug text-ink" style={{ fontSize: "clamp(1.35rem, 2.1vw, 1.85rem)" }}>
                   {INSIGHTS[0].headline}
                 </h3>
                 <p className="text-ink/75 text-[15px] leading-relaxed max-w-xl">{INSIGHTS[0].excerpt}</p>
@@ -518,7 +519,7 @@ export default function HomePage() {
                   <span aria-hidden="true" className="text-ink/30">·</span>
                   <span className="label-caps text-ink/60">{article.date}</span>
                 </div>
-                <h3 className="font-serif text-xl leading-snug text-ink group-hover:text-[var(--site-accent-on-light)] transition-colors">
+                <h3 className="font-sans font-semibold text-lg leading-snug text-ink group-hover:text-[var(--site-accent-on-light)] transition-colors">
                   {article.headline}
                 </h3>
                 <p className="text-ink/75 text-[15px] leading-relaxed">{article.excerpt}</p>
@@ -540,7 +541,7 @@ export default function HomePage() {
           <div className="grid lg:grid-cols-[1.15fr_0.85fr] gap-10 items-end">
             <div className="space-y-2">
               <p className="label-caps text-[var(--site-accent-on-light)]">Private onboarding</p>
-              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.8rem, 3vw, 2.5rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-ink" style={{ fontSize: "clamp(1.75rem, 3vw, 2.4rem)" }}>
                 From application to funded<br />
                 global custody in 5 business days.
               </h2>
@@ -586,8 +587,8 @@ export default function HomePage() {
               },
             ].map(step => (
               <div key={step.n} className="py-6 sm:py-0 sm:px-8 first:pl-0 last:pr-0 space-y-3">
-                <span className="font-mono-nums text-xs text-[var(--site-accent-on-light)] font-semibold">{step.n}</span>
-                <h3 className="font-serif text-xl text-ink">{step.title}</h3>
+                <span className="font-sans tabular-nums text-xs text-[var(--site-accent-on-light)] font-semibold">{step.n}</span>
+                <h3 className="font-sans font-semibold text-lg text-ink">{step.title}</h3>
                 <p className="text-ink/75 text-[15px] leading-relaxed">{step.body}</p>
               </div>
             ))}
@@ -601,9 +602,9 @@ export default function HomePage() {
           <div className="grid lg:grid-cols-2 gap-12 items-center">
             <div className="space-y-5">
               <p className="label-caps text-[var(--site-accent-on-dark)]">Begin a relationship</p>
-              <h2 className="font-serif leading-tight text-white" style={{ fontSize: "clamp(2rem, 3.5vw, 3rem)" }}>
+              <h2 className="font-sans font-semibold tracking-tight leading-tight text-white" style={{ fontSize: "clamp(1.9rem, 3.3vw, 2.8rem)" }}>
                 Serious capital deserves<br />
-                <em>global stewardship.</em>
+                global stewardship.
               </h2>
               <p className="text-white/80 text-[15px] leading-relaxed max-w-md">
                 Submit your onboarding profile in 15 minutes. A dedicated senior advisor will follow up within one business day across your preferred time zone.
@@ -628,13 +629,19 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="mt-20 pt-8 border-t border-white/10 grid min-w-0 sm:grid-cols-2 gap-4 text-[11px] text-white/70 leading-relaxed">
-            <p className="min-w-0 break-words">
-              Veritas Wealth Private Banking &amp; Global Custody provides international multi-currency banking and discretionary portfolio management across regulated jurisdictions.
-            </p>
-            <p className="min-w-0 break-words">
-              All investment strategies carry market risk and past performance is not indicative of future results. Advisory schedules and custody terms are provided prior to account funding.
-            </p>
+          <div className="mt-20 pt-8 border-t border-white/10 space-y-6">
+            <div className="flex items-center gap-2.5">
+              <VeritasLogo tone="on-dark" className="w-8 h-8" />
+              <span className="font-sans text-base font-semibold tracking-tight text-white">Veritas Wealth</span>
+            </div>
+            <div className="grid min-w-0 sm:grid-cols-2 gap-4 text-[11px] text-white/70 leading-relaxed">
+              <p className="min-w-0 break-words">
+                Veritas Wealth Private Banking &amp; Global Custody provides international multi-currency banking and discretionary portfolio management across regulated jurisdictions.
+              </p>
+              <p className="min-w-0 break-words">
+                All investment strategies carry market risk and past performance is not indicative of future results. Advisory schedules and custody terms are provided prior to account funding.
+              </p>
+            </div>
           </div>
         </div>
       </section>

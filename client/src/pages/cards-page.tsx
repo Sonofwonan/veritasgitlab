@@ -73,7 +73,7 @@ export default function CardsPage() {
       <LayoutShell>
         <div className="bg-white dark:bg-card border border-slate-200 dark:border-border rounded-xl p-8 max-w-xl" data-testid="cards-disabled-notice">
           <CreditCard className="w-6 h-6 text-slate-400 mb-3" />
-          <h1 className="font-serif text-2xl font-semibold">Cards Unavailable</h1>
+          <h1 className="font-sans text-2xl font-semibold">Cards Unavailable</h1>
           <p className="text-sm text-muted-foreground mt-2">
             Wealth card services are currently disabled on your profile. Contact your private advisor at{" "}
             <span className="underline">{platform.advisorEmail}</span> to enable card access.
@@ -87,7 +87,7 @@ export default function CardsPage() {
     <LayoutShell>
       <div className="space-y-6" data-testid="cards-page">
         <div>
-          <h1 className="font-serif text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+          <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
             Wealth Cards
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
@@ -131,7 +131,7 @@ export default function CardsPage() {
                               <div>
                                 <div className="flex items-center gap-2">
                                   <span className="text-base font-semibold text-foreground">{card.label}</span>
-                                  <span className="text-xs font-mono-nums text-muted-foreground">
+                                  <span className="text-xs font-mono text-muted-foreground">
                                     {card.network} ·••{card.last4}
                                   </span>
                                 </div>
@@ -155,7 +155,7 @@ export default function CardsPage() {
 
                             <div className="text-xs text-muted-foreground flex items-center justify-between border-y border-border/60 py-2">
                               <span>Daily spend limit</span>
-                              <span className="font-mono-nums font-medium text-foreground">
+                              <span className="font-sans tabular-nums font-medium text-foreground">
                                 {formatBalance(Number(card.dailyLimit || 0), currency)}
                               </span>
                             </div>

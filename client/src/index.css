@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -62,6 +62,25 @@
     --site-accent-light-rgb: 217 182 117;
     --site-canvas-rgb: 247 249 252;
     --site-canvas-alt-rgb: 238 242 248;
+
+    --site-logo-light-primary: #0A1D37;
+    --site-logo-light-primary-mid: #16325C;
+    --site-logo-light-secondary: #CFD7E3;
+    --site-logo-light-secondary-edge: #94A3B8;
+    --site-logo-light-accent: #B88E4A;
+    --site-logo-light-flame-inner: #D9B675;
+    --site-logo-dark-primary: #F7F9FC;
+    --site-logo-dark-primary-mid: #CBD5E1;
+    --site-logo-dark-secondary: #94A3B8;
+    --site-logo-dark-secondary-edge: #64748B;
+    --site-logo-dark-accent: #D9B675;
+    --site-logo-dark-flame-inner: #F7F9FC;
+    --site-logo-primary: var(--site-logo-light-primary);
+    --site-logo-primary-mid: var(--site-logo-light-primary-mid);
+    --site-logo-secondary: var(--site-logo-light-secondary);
+    --site-logo-secondary-edge: var(--site-logo-light-secondary-edge);
+    --site-logo-accent: var(--site-logo-light-accent);
+    --site-logo-flame-inner: var(--site-logo-light-flame-inner);
   }
 
   /* Palette 02 — Classical Navy, Limestone & Terracotta */
@@ -118,6 +137,25 @@
     --site-accent-light-rgb: 246 213 158;
     --site-canvas-rgb: 246 243 236;
     --site-canvas-alt-rgb: 236 230 217;
+
+    --site-logo-light-primary: #003B73;
+    --site-logo-light-primary-mid: #0B4D8A;
+    --site-logo-light-secondary: #DFD9CA;
+    --site-logo-light-secondary-edge: #B8AF9B;
+    --site-logo-light-accent: #C24D24;
+    --site-logo-light-flame-inner: #F6D59E;
+    --site-logo-dark-primary: #F6F3EC;
+    --site-logo-dark-primary-mid: #C8D8EA;
+    --site-logo-dark-secondary: #9BB7D4;
+    --site-logo-dark-secondary-edge: #6B8EB3;
+    --site-logo-dark-accent: #F6D59E;
+    --site-logo-dark-flame-inner: #E36C41;
+    --site-logo-primary: var(--site-logo-light-primary);
+    --site-logo-primary-mid: var(--site-logo-light-primary-mid);
+    --site-logo-secondary: var(--site-logo-light-secondary);
+    --site-logo-secondary-edge: var(--site-logo-light-secondary-edge);
+    --site-logo-accent: var(--site-logo-light-accent);
+    --site-logo-flame-inner: var(--site-logo-light-flame-inner);
   }
 
   /* Palette 03 — Obsidian Graphite & Champagne */
@@ -174,6 +212,25 @@
     --site-accent-light-rgb: 224 190 125;
     --site-canvas-rgb: 248 247 244;
     --site-canvas-alt-rgb: 238 237 232;
+
+    --site-logo-light-primary: #141619;
+    --site-logo-light-primary-mid: #2B3038;
+    --site-logo-light-secondary: #D7D4CC;
+    --site-logo-light-secondary-edge: #A39F95;
+    --site-logo-light-accent: #C49B54;
+    --site-logo-light-flame-inner: #E0BE7D;
+    --site-logo-dark-primary: #F8F7F4;
+    --site-logo-dark-primary-mid: #D1D5DB;
+    --site-logo-dark-secondary: #9CA3AF;
+    --site-logo-dark-secondary-edge: #6B7280;
+    --site-logo-dark-accent: #E0BE7D;
+    --site-logo-dark-flame-inner: #F8F7F4;
+    --site-logo-primary: var(--site-logo-light-primary);
+    --site-logo-primary-mid: var(--site-logo-light-primary-mid);
+    --site-logo-secondary: var(--site-logo-light-secondary);
+    --site-logo-secondary-edge: var(--site-logo-light-secondary-edge);
+    --site-logo-accent: var(--site-logo-light-accent);
+    --site-logo-flame-inner: var(--site-logo-light-flame-inner);
   }
 
   /* Classic — Heritage Forest Emerald & Cream */
@@ -230,6 +287,25 @@
     --site-accent-light-rgb: 223 189 118;
     --site-canvas-rgb: 246 241 232;
     --site-canvas-alt-rgb: 236 230 216;
+
+    --site-logo-light-primary: #0B2218;
+    --site-logo-light-primary-mid: #1D4935;
+    --site-logo-light-secondary: #D0D8D3;
+    --site-logo-light-secondary-edge: #96A89E;
+    --site-logo-light-accent: #C6A15B;
+    --site-logo-light-flame-inner: #DFBD76;
+    --site-logo-dark-primary: #F6F1E8;
+    --site-logo-dark-primary-mid: #C5D4CC;
+    --site-logo-dark-secondary: #95ADA1;
+    --site-logo-dark-secondary-edge: #678476;
+    --site-logo-dark-accent: #DFBD76;
+    --site-logo-dark-flame-inner: #F6F1E8;
+    --site-logo-primary: var(--site-logo-light-primary);
+    --site-logo-primary-mid: var(--site-logo-light-primary-mid);
+    --site-logo-secondary: var(--site-logo-light-secondary);
+    --site-logo-secondary-edge: var(--site-logo-light-secondary-edge);
+    --site-logo-accent: var(--site-logo-light-accent);
+    --site-logo-flame-inner: var(--site-logo-light-flame-inner);
   }
 
   .dark,
@@ -263,6 +339,13 @@
     --border: 216 24% 20%;
     --input: 216 24% 20%;
     --ring: 214 54% 58%;
+
+    --site-logo-primary: var(--site-logo-dark-primary);
+    --site-logo-primary-mid: var(--site-logo-dark-primary-mid);
+    --site-logo-secondary: var(--site-logo-dark-secondary);
+    --site-logo-secondary-edge: var(--site-logo-dark-secondary-edge);
+    --site-logo-accent: var(--site-logo-dark-accent);
+    --site-logo-flame-inner: var(--site-logo-dark-flame-inner);
   }
 
   html.dark[data-site-theme="classical"] {
@@ -295,6 +378,13 @@
     --border: 212 28% 20%;
     --input: 212 28% 20%;
     --ring: 209 70% 58%;
+
+    --site-logo-primary: var(--site-logo-dark-primary);
+    --site-logo-primary-mid: var(--site-logo-dark-primary-mid);
+    --site-logo-secondary: var(--site-logo-dark-secondary);
+    --site-logo-secondary-edge: var(--site-logo-dark-secondary-edge);
+    --site-logo-accent: var(--site-logo-dark-accent);
+    --site-logo-flame-inner: var(--site-logo-dark-flame-inner);
   }
 
   html.dark[data-site-theme="obsidian-champagne"] {
@@ -327,6 +417,13 @@
     --border: 220 10% 20%;
     --input: 220 10% 20%;
     --ring: 38 50% 58%;
+
+    --site-logo-primary: var(--site-logo-dark-primary);
+    --site-logo-primary-mid: var(--site-logo-dark-primary-mid);
+    --site-logo-secondary: var(--site-logo-dark-secondary);
+    --site-logo-secondary-edge: var(--site-logo-dark-secondary-edge);
+    --site-logo-accent: var(--site-logo-dark-accent);
+    --site-logo-flame-inner: var(--site-logo-dark-flame-inner);
   }
 
   html.dark[data-site-theme="emerald"] {
@@ -359,6 +456,13 @@
     --border: 156 18% 18%;
     --input: 156 18% 18%;
     --ring: 150 38% 36%;
+
+    --site-logo-primary: var(--site-logo-dark-primary);
+    --site-logo-primary-mid: var(--site-logo-dark-primary-mid);
+    --site-logo-secondary: var(--site-logo-dark-secondary);
+    --site-logo-secondary-edge: var(--site-logo-dark-secondary-edge);
+    --site-logo-accent: var(--site-logo-dark-accent);
+    --site-logo-flame-inner: var(--site-logo-dark-flame-inner);
   }
 }
 
@@ -368,18 +472,19 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-size: 14px;
-    letter-spacing: -0.005em;
+    letter-spacing: -0.006em;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
   h1 {
-    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-weight: 600;
-    letter-spacing: -0.02em;
-    line-height: 1.1;
+    letter-spacing: -0.025em;
+    line-height: 1.14;
   }
   h2, h3, h4, h5, h6 {
-    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-weight: 600;
     letter-spacing: -0.015em;
     line-height: 1.25;
@@ -388,17 +493,18 @@
 
 @layer utilities {
   .font-serif {
-    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
   .font-mono-nums {
-    font-family: 'IBM Plex Mono', monospace;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1, "cv05" 1;
   }
   .label-caps {
-    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-size: 0.6875rem;
     font-weight: 600;
-    letter-spacing: 0.09em;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
   }
   .rule-line {

@@ -332,7 +332,7 @@ export function InstitutionalTransferModal({
     <Dialog open={open} onOpenChange={v => !v && handleClose()}>
       <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-serif text-xl font-medium">
+          <DialogTitle className="flex items-center gap-2 font-sans text-xl font-semibold">
             <Building2 className="w-5 h-5 text-[var(--site-brand)] dark:text-primary" />
             {step === "pick" ? "Select Receiving Institution" :
              step === "form" ? "Full Portfolio Transfer" :

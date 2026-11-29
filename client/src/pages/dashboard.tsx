@@ -149,7 +149,7 @@ export default function DashboardPage() {
         <Dialog open={!!selectedTxn} onOpenChange={o => !o && setSelectedTxn(null)}>
           <DialogContent className="w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[88dvh] overflow-y-auto border-slate-200 dark:border-border bg-white dark:bg-card text-slate-900 dark:text-foreground">
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2 font-serif text-xl">
+              <DialogTitle className="flex items-center gap-2 font-sans font-semibold text-xl">
                 <Info className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                 Transaction Detail
               </DialogTitle>
@@ -209,7 +209,7 @@ export default function DashboardPage() {
         {/* ── Greeting Header ─────────────────────────────────────────────── */}
         <div className="flex flex-wrap items-end justify-between gap-2 px-0.5">
           <div>
-            <h1 className="font-serif text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+            <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
               {getGreeting()}{firstName ? `, ${firstName}` : ""}
             </h1>
             <p className="text-xs text-slate-500 dark:text-muted-foreground mt-1">
@@ -627,7 +627,7 @@ export default function DashboardPage() {
                         {transactionDescription(txn.description, currency, txn.transactionType)}
                       </p>
                       <p className="text-xs text-slate-500 dark:text-muted-foreground whitespace-normal [overflow-wrap:anywhere] mt-1">
-                        <span className="font-mono">{transactionDate(txn.createdAt)}</span>
+                        <span className="font-sans tabular-nums">{transactionDate(txn.createdAt)}</span>
                         {accountText && (
                           <>
                             <span aria-hidden="true"> · </span>

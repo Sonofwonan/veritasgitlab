@@ -388,7 +388,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
         {/* ── Page Header ───────────────────────────────────────────────── */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between px-0.5">
           <div>
-            <h1 className="font-serif text-[26px] sm:text-[30px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+            <h1 className="font-sans text-[26px] sm:text-[30px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
               {profile ? "Client Profile & Settings" : "Account Settings"}
             </h1>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
@@ -408,7 +408,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
         >
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
             <div className="flex min-w-0 items-center gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--site-brand)] text-white font-serif text-lg font-semibold">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--site-brand)] text-white font-sans text-lg font-semibold">
                 {name
                   .split(/\s+/)
                   .slice(0, 2)
