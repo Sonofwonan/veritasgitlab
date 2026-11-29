@@ -434,7 +434,7 @@ export default function AuthPage() {
     <div className="min-h-screen flex flex-col lg:flex-row bg-cream">
 
       {/* Left panel */}
-      <div className="hidden lg:flex lg:w-[42%] xl:w-[38%] shrink-0 flex-col justify-between p-12 xl:p-16 bg-[#0D2418] wealth-panel text-[#F6F1E8] relative overflow-hidden border-r border-[#C6A15B]/20">
+      <div className="hidden lg:flex lg:w-[42%] xl:w-[38%] shrink-0 flex-col justify-between p-12 xl:p-16 bg-[var(--site-brand)] wealth-panel text-cream relative overflow-hidden border-r border-[var(--site-accent)]/20">
         <img
           src="/assets/vault_custody_1795696130118.jpg"
           alt="Veritas Wealth private banking custody vault architecture"
@@ -445,7 +445,7 @@ export default function AuthPage() {
           className="absolute inset-0 pointer-events-none"
           style={{
             background:
-              "linear-gradient(170deg, rgba(13,36,24,0.92) 0%, rgba(13,36,24,0.82) 50%, rgba(9,25,17,0.96) 100%)",
+              "linear-gradient(170deg, var(--site-hero-scrim) 0%, var(--site-brand) 55%, var(--site-brand-deep) 100%)",
           }}
         />
 
@@ -460,31 +460,31 @@ export default function AuthPage() {
           >
             <img src="/veritas-logo.png" alt="Veritas Wealth crest" className="w-10 h-10 object-contain" />
             <div>
-              <span className="font-serif text-lg font-medium tracking-tight text-[#F6F1E8] block leading-none">
+              <span className="font-serif text-lg font-medium tracking-tight text-white block leading-none">
                 Veritas Wealth
               </span>
-              <span className="text-[10px] uppercase tracking-[0.22em] text-[#DFBD76] mt-1 block">
+              <span className="text-[10px] uppercase tracking-[0.22em] text-[var(--site-accent-on-dark)] mt-1 block">
                 Global Private Banking
               </span>
             </div>
           </a>
 
           <div className="space-y-6 max-w-sm">
-            <p className="text-[11px] uppercase tracking-[0.22em] text-[#DFBD76] font-medium">
+            <p className="text-[11px] uppercase tracking-[0.22em] text-[var(--site-accent-on-dark)] font-medium">
               Zurich · London · Singapore · New York
             </p>
-            <h1 className="font-serif leading-[1.05] text-[#F6F1E8]" style={{ fontSize: "clamp(2.1rem, 3.5vw, 2.85rem)" }}>
+            <h1 className="font-serif leading-[1.05] text-white" style={{ fontSize: "clamp(2.1rem, 3.5vw, 2.85rem)" }}>
               Global wealth,<br />
               stewarded with<br />
-              <em className="text-[#DFBD76]">precision</em> and care.
+              <em className="text-[var(--site-accent-on-dark)]">precision</em> and care.
             </h1>
-            <p className="text-[#F6F1E8]/75 text-sm leading-relaxed">
+            <p className="text-white/75 text-sm leading-relaxed">
               Cross-border private banking, segregated institutional custody, and multi-currency discretionary mandates built for international families and endowments.
             </p>
           </div>
         </div>
 
-        <div className="relative z-10 pt-8 border-t border-[#C6A15B]/25 grid grid-cols-2 gap-6">
+        <div className="relative z-10 pt-8 border-t border-[var(--site-accent)]/25 grid grid-cols-2 gap-6">
           {[
             { v: "$4.2B USD", l: "Assets under advisory" },
             { v: "38+ Countries", l: "Global custody network" },
@@ -492,23 +492,23 @@ export default function AuthPage() {
             { v: "Zero Lock-Up", l: "Liquid institutional access" },
           ].map(s => (
             <div key={s.l}>
-              <p className="font-mono-nums text-xl font-medium text-[#DFBD76]">{s.v}</p>
-              <p className="label-caps text-[#F6F1E8]/60 mt-1">{s.l}</p>
+              <p className="font-mono-nums text-xl font-medium text-[var(--site-accent-on-dark)]">{s.v}</p>
+              <p className="label-caps text-white/65 mt-1">{s.l}</p>
             </div>
           ))}
         </div>
       </div>
 
       {/* Right panel */}
-      <div className="flex-1 flex flex-col justify-between px-6 sm:px-12 lg:px-16 xl:px-24 py-8 sm:py-12 overflow-y-auto bg-[#F6F1E8]">
-        <div className="w-full max-w-md mx-auto flex items-center justify-between pb-6 border-b border-[#0D2418]/10">
+      <div className="flex-1 flex flex-col justify-between px-6 sm:px-12 lg:px-16 xl:px-24 py-8 sm:py-12 overflow-y-auto bg-cream">
+        <div className="w-full max-w-md mx-auto flex items-center justify-between pb-6 border-b border-ink/10">
           <a
             href="/"
             onClick={(e) => {
               e.preventDefault();
               setLocation("/");
             }}
-            className="inline-flex items-center gap-2 text-xs font-medium text-[#0D2418]/75 hover:text-[#0D2418] transition-colors"
+            className="inline-flex items-center gap-2 text-xs font-medium text-ink/75 hover:text-ink transition-colors"
           >
             <img src="/veritas-logo.png" alt="Veritas Wealth" className="w-6 h-6 object-contain lg:hidden" />
             <ArrowLeft className="w-3.5 h-3.5 hidden lg:inline" />
@@ -520,7 +520,7 @@ export default function AuthPage() {
               e.preventDefault();
               setLocation("/company");
             }}
-            className="text-[11px] uppercase tracking-[0.16em] font-semibold text-[#113221] hover:text-[#8E6D2F] transition-colors"
+            className="text-[11px] uppercase tracking-[0.16em] font-semibold text-ink hover:text-[var(--site-accent-on-light)] transition-colors"
           >
             The Firm
           </a>
@@ -531,8 +531,8 @@ export default function AuthPage() {
           {view === "login" ? (
             <div className="space-y-10">
               <div>
-                <p className="label-caps text-[#8E6D2F] mb-3">Private Client Wealth Portal</p>
-                <h2 className="font-serif text-display-md text-[#0D2418]">{mfaRequired ? "One more step." : "Welcome back."}</h2>
+                <p className="label-caps text-[var(--site-accent-on-light)] mb-3">Private Client Wealth Portal</p>
+                <h2 className="font-serif text-display-md text-ink">{mfaRequired ? "One more step." : "Welcome back."}</h2>
               </div>
 
               {passwordChanged && !mfaRequired && (
@@ -656,7 +656,7 @@ export default function AuthPage() {
           )}
         </div>
 
-        <div className="w-full max-w-md mx-auto pt-6 border-t border-[#0D2418]/10 text-[11px] text-[#0D2418]/55 flex items-center justify-between">
+        <div className="w-full max-w-md mx-auto pt-6 border-t border-ink/10 text-[11px] text-ink/55 flex items-center justify-between">
           <span>Encrypted multi-jurisdictional custody</span>
           <span className="font-mono-nums">256-bit TLS · FIDO/TOTP</span>
         </div>

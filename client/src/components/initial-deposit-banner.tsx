@@ -28,11 +28,11 @@ export function InitialDepositBanner({
       role="region"
       aria-label="Account activation"
       data-testid="banner-initiate-initial-deposit"
-      className="rounded-lg border border-[#C6A15B]/45 bg-[#0B2218] text-white px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 shadow-xs"
+      className="rounded-lg border border-[var(--site-accent)]/45 bg-[var(--site-brand)] text-white px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 shadow-xs"
     >
       <div className="flex items-start gap-3.5 min-w-0 flex-1">
-        <div className="w-9 h-9 rounded-md bg-[#C6A15B]/15 border border-[#C6A15B]/35 flex items-center justify-center shrink-0 mt-0.5">
-          <StatusIcon className="w-4 h-4 text-[#DFBD76]" aria-hidden="true" />
+        <div className="w-9 h-9 rounded-md bg-[var(--site-accent)]/15 border border-[var(--site-accent)]/35 flex items-center justify-center shrink-0 mt-0.5">
+          <StatusIcon className="w-4 h-4 text-[var(--site-accent-on-dark)]" aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -65,7 +65,7 @@ export function InitialDepositBanner({
       <Button
         size="sm"
         onClick={onAction}
-        className="w-full sm:w-auto bg-[#C6A15B] hover:bg-[#d3b06d] text-[#0B2218] rounded-md text-xs font-semibold whitespace-nowrap shrink-0"
+        className="w-full sm:w-auto bg-[var(--site-accent-on-dark)] hover:opacity-90 text-[var(--site-brand)] rounded-md text-xs font-semibold whitespace-nowrap shrink-0"
         data-testid="button-dashboard-initiate-deposit"
       >
         {isPendingReview ? "View Deposit" : "Make Initial Deposit"}

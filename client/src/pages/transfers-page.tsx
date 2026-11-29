@@ -436,7 +436,7 @@ export default function TransfersPage() {
                 data-testid={`tab-transfer-${id}`}
                 className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? "border-[#0B2218] dark:border-primary text-slate-900 dark:text-foreground"
+                    ? "border-[var(--site-brand)] dark:border-primary text-slate-900 dark:text-foreground"
                     : lockedTab
                       ? "border-transparent text-slate-400 dark:text-muted-foreground/45 cursor-not-allowed"
                       : "border-transparent text-slate-500 dark:text-muted-foreground hover:text-slate-900 dark:hover:text-foreground"
@@ -456,7 +456,7 @@ export default function TransfersPage() {
               <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                 <CardHeader className="pb-4 border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                   <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground flex items-center gap-2">
-                    <Send className="w-4 h-4 text-[#0B2218] dark:text-primary" />
+                    <Send className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                     Wire Transfer
                     <InfoTip
                       label="Wire transfer policy"
@@ -514,7 +514,7 @@ export default function TransfersPage() {
                           <button
                             type="button"
                             onClick={openAddBeneficiaryModal}
-                            className="text-xs font-medium text-[#0B2218] dark:text-primary hover:underline whitespace-nowrap shrink-0"
+                            className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline whitespace-nowrap shrink-0"
                             data-testid="button-open-add-beneficiary"
                           >
                             + Add Beneficiary
@@ -629,7 +629,7 @@ export default function TransfersPage() {
                         type="submit"
                         data-funds-action=""
                         disabled={access.blocked || paymentMutation.isPending || !wireSourceId || !wirePayeeId || selectedPayee?.status === "rejected"}
-                        className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md whitespace-nowrap shrink-0"
+                        className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
                         data-testid="button-submit-wire"
                       >
                         {paymentMutation.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
@@ -751,7 +751,7 @@ export default function TransfersPage() {
               <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground flex items-center gap-2">
-                    <Landmark className="w-4 h-4 text-[#0B2218] dark:text-primary" />
+                    <Landmark className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                     {initialDepositPending ? "Initial Deposit Under Review" : "Initial Deposit"}
                     <InfoTip
                       label="Initial deposit rules"
@@ -871,7 +871,7 @@ export default function TransfersPage() {
                       <Button
                         type="submit"
                         disabled={transferMutation.isPending || !depositAmount.trim()}
-                        className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md whitespace-nowrap shrink-0"
+                        className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
                         data-testid="button-submit-deposit"
                       >
                         {transferMutation.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
@@ -924,7 +924,7 @@ export default function TransfersPage() {
             <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
               <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                 <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground flex items-center gap-2">
-                  <ArrowLeftRight className="w-4 h-4 text-[#0B2218] dark:text-primary" />
+                  <ArrowLeftRight className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                   Internal Transfer
                   <InfoTip
                     label="Internal transfer info"
@@ -1003,7 +1003,7 @@ export default function TransfersPage() {
                         type="submit"
                         data-funds-action=""
                         disabled={access.blocked || transferMutation.isPending || !internalAmount.trim()}
-                        className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md whitespace-nowrap shrink-0"
+                        className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
                         data-testid="button-submit-internal-transfer"
                       >
                         {transferMutation.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
@@ -1059,7 +1059,7 @@ export default function TransfersPage() {
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div className="flex items-center gap-2">
                   <CardTitle className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-foreground">
-                    <Building2 className="w-4 h-4 text-[#0B2218] dark:text-primary" />
+                    <Building2 className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                     Institutional Transfer
                   </CardTitle>
                   <InfoTip
@@ -1071,7 +1071,7 @@ export default function TransfersPage() {
                   data-funds-action=""
                   size="sm"
                   onClick={() => setShowInstTransferModal(true)}
-                  className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md gap-1.5 shrink-0 whitespace-nowrap"
+                  className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md gap-1.5 shrink-0 whitespace-nowrap"
                   data-testid="button-new-institutional-transfer"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -1338,7 +1338,7 @@ export default function TransfersPage() {
               <Button
                 type="submit"
                 disabled={createPayee.isPending}
-                className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md font-medium whitespace-nowrap shrink-0"
+                className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md font-medium whitespace-nowrap shrink-0"
                 data-testid="button-save-beneficiary"
               >
                 {createPayee.isPending ? "Saving…" : "Save Beneficiary"}

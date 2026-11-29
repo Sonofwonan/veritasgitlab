@@ -15,8 +15,33 @@
   place-items: center;
   overflow: auto;
   padding: 24px;
-  background: #f8f6ef;
-  color: #233b30;
+  --loader-bg: #F7F9FC;
+  --loader-fg: #0A1D37;
+  --loader-accent: #8A6526;
+  --loader-muted: #5B6B82;
+  background: var(--loader-bg);
+  color: var(--loader-fg);
+}
+
+html[data-site-theme="classical"] .vw-loader {
+  --loader-bg: #F6F3EC;
+  --loader-fg: #003B73;
+  --loader-accent: #C24D24;
+  --loader-muted: #645E53;
+}
+
+html[data-site-theme="obsidian-champagne"] .vw-loader {
+  --loader-bg: #F8F7F4;
+  --loader-fg: #141619;
+  --loader-accent: #9A7432;
+  --loader-muted: #4B5563;
+}
+
+html[data-site-theme="emerald"] .vw-loader {
+  --loader-bg: #F8F6EF;
+  --loader-fg: #233B30;
+  --loader-accent: #9D7730;
+  --loader-muted: #536258;
 }
 
 .vw-loader-content {
@@ -41,21 +66,21 @@
   height: 1px;
   margin-top: 24px;
   overflow: hidden;
-  background: rgba(157, 119, 48, 0.22);
+  background: rgba(157, 119, 48, 0.24);
 }
 
 .vw-loader-line::after {
   position: absolute;
   inset: 0 auto 0 0;
   width: 34%;
-  background: #9d7730;
+  background: var(--loader-accent);
   content: "";
   animation: vw-loader-line-travel 1.65s cubic-bezier(0.65, 0, 0.35, 1) infinite;
 }
 
 .vw-loader-status {
   margin: 13px 0 0;
-  color: #536258;
+  color: var(--loader-muted);
   font-family: "DM Sans", "Segoe UI", sans-serif;
   font-size: 11px;
   font-weight: 500;
@@ -82,15 +107,15 @@
   margin-top: 20px;
   min-height: 44px;
   padding: 10px 20px;
-  border: 1px solid #244e3b;
-  background: #244e3b;
-  color: #f8f6ef;
+  border: 1px solid var(--loader-fg);
+  background: var(--loader-fg);
+  color: var(--loader-bg);
   font: 500 14px/1.4 "DM Sans", "Segoe UI", sans-serif;
   cursor: pointer;
 }
 
-.vw-loader-retry:hover { background: #183d2c; }
-.vw-loader-retry:focus-visible { outline: 2px solid #9d7730; outline-offset: 4px; }
+.vw-loader-retry:hover { opacity: 0.9; }
+.vw-loader-retry:focus-visible { outline: 2px solid var(--loader-accent); outline-offset: 4px; }
 
 @keyframes vw-loader-logo-pulse {
   0%,

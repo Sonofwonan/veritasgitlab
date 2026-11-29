@@ -396,7 +396,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             </p>
           </div>
           <div className="inline-flex w-fit items-center gap-1.5 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-card px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-muted-foreground">
-            <LockKeyhole className="h-3.5 w-3.5 text-[#0B2218] dark:text-primary" aria-hidden="true" />
+            <LockKeyhole className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary" aria-hidden="true" />
             Protected client access
           </div>
         </div>
@@ -404,11 +404,11 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
         {/* ── Client Identity Overview Strip ────────────────────────────── */}
         <section
           aria-label="Client profile summary"
-          className="rounded-lg border border-slate-200/90 dark:border-border border-t-2 border-t-[#C6A15B]/80 bg-white dark:bg-card p-5 sm:px-6 shadow-sm"
+          className="rounded-lg border border-slate-200/90 dark:border-border border-t-2 border-t-[var(--site-accent)]/80 bg-white dark:bg-card p-5 sm:px-6 shadow-sm"
         >
           <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
             <div className="flex min-w-0 items-center gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0B2218] text-white font-serif text-lg font-semibold">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--site-brand)] text-white font-serif text-lg font-semibold">
                 {name
                   .split(/\s+/)
                   .slice(0, 2)
@@ -482,7 +482,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
               <TabsTrigger
                 key={value}
                 value={value}
-                className="justify-start gap-2.5 rounded-md px-3 py-2.5 text-xs font-medium text-slate-600 dark:text-muted-foreground data-[state=active]:bg-[#0B2218] data-[state=active]:text-white dark:data-[state=active]:bg-primary dark:data-[state=active]:text-primary-foreground data-[state=active]:shadow-none sm:text-[13px]"
+                className="justify-start gap-2.5 rounded-md px-3 py-2.5 text-xs font-medium text-slate-600 dark:text-muted-foreground data-[state=active]:bg-[var(--site-brand)] data-[state=active]:text-white dark:data-[state=active]:bg-primary dark:data-[state=active]:text-primary-foreground data-[state=active]:shadow-none sm:text-[13px]"
               >
                 <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="truncate">{label}</span>
@@ -506,7 +506,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                   </p>
                 </div>
                 <a
-                  className="inline-flex w-fit items-center gap-1.5 text-xs font-medium text-[#0B2218] dark:text-primary hover:underline underline-offset-4"
+                  className="inline-flex w-fit items-center gap-1.5 text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline underline-offset-4"
                   href={`mailto:${advisorEmail}?subject=${encodeURIComponent("Legal name or KYC record update request")}`}
                 >
                   Request legal name update <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -622,7 +622,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                         <button
                           type="button"
                           onClick={() => setAddress("residentialAddress", blankAddress())}
-                          className="flex min-h-11 w-full items-center justify-between rounded-md border border-dashed border-slate-300 dark:border-border px-4 py-2.5 text-left text-xs font-semibold text-[#0B2218] dark:text-primary hover:bg-slate-50 dark:hover:bg-muted/30"
+                          className="flex min-h-11 w-full items-center justify-between rounded-md border border-dashed border-slate-300 dark:border-border px-4 py-2.5 text-left text-xs font-semibold text-[var(--site-brand)] dark:text-primary hover:bg-slate-50 dark:hover:bg-muted/30"
                         >
                           <span className="inline-flex items-center gap-2">
                             <MapPin className="h-4 w-4" /> Add residential address
@@ -658,7 +658,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                               draft.residentialAddress ? { ...draft.residentialAddress } : blankAddress(),
                             )
                           }
-                          className="flex min-h-11 w-full items-center justify-between rounded-md border border-dashed border-slate-300 dark:border-border px-4 py-2.5 text-left text-xs font-semibold text-[#0B2218] dark:text-primary hover:bg-slate-50 dark:hover:bg-muted/30"
+                          className="flex min-h-11 w-full items-center justify-between rounded-md border border-dashed border-slate-300 dark:border-border px-4 py-2.5 text-left text-xs font-semibold text-[var(--site-brand)] dark:text-primary hover:bg-slate-50 dark:hover:bg-muted/30"
                         >
                           <span className="inline-flex items-center gap-2">
                             <MapPin className="h-4 w-4" /> Add a separate mailing address
@@ -723,7 +723,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       </Button>
                       <Button
                         type="submit"
-                        className="rounded-md bg-[#0B2218] hover:bg-[#133526] text-white"
+                        className="rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
                         disabled={saveContact.isPending}
                       >
                         {saveContact.isPending ? "Saving…" : "Save contact details"}
@@ -911,13 +911,13 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       className={cn(
                         "flex flex-col items-start rounded-md border p-4 text-left transition-colors",
                         selected
-                          ? "border-[#0B2218] dark:border-primary bg-emerald-50/40 dark:bg-primary/10"
+                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
                           : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
                       )}
                     >
                       <span className="flex w-full items-center justify-between gap-2 text-sm font-semibold text-slate-900 dark:text-foreground">
                         {opt.title}
-                        {selected && <Check className="h-4 w-4 text-[#0B2218] dark:text-primary shrink-0" />}
+                        {selected && <Check className="h-4 w-4 text-[var(--site-brand)] dark:text-primary shrink-0" />}
                       </span>
                       <span className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
                         {opt.desc}
@@ -945,7 +945,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                 <Button
                   type="button"
                   size="sm"
-                  className="w-full rounded-md bg-[#0B2218] hover:bg-[#133526] text-white sm:w-auto"
+                  className="w-full rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
                   disabled={saveNotificationsMutation.isPending || !features.canEditPreferences}
                   title={!features.canEditPreferences ? "Preferences are locked by your administrator" : undefined}
                   onClick={() => {
@@ -998,13 +998,13 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       className={cn(
                         "flex flex-col items-start rounded-md border p-3.5 text-left transition-colors",
                         active
-                          ? "border-[#0B2218] dark:border-primary bg-emerald-50/40 dark:bg-primary/10"
+                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
                           : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
                       )}
                     >
                       <div className="flex w-full items-center justify-between gap-2">
-                        <Icon className="h-4 w-4 text-[#0B2218] dark:text-primary" aria-hidden="true" />
-                        {active && <Check className="h-3.5 w-3.5 text-[#0B2218] dark:text-primary" />}
+                        <Icon className="h-4 w-4 text-[var(--site-brand)] dark:text-primary" aria-hidden="true" />
+                        {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary" />}
                       </div>
                       <span className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-foreground">
                         {opt.label}
@@ -1048,7 +1048,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       className={cn(
                         "flex items-center justify-between gap-3 rounded-md border px-3.5 py-3 text-left transition-colors",
                         active
-                          ? "border-[#0B2218] dark:border-primary bg-emerald-50/40 dark:bg-primary/10"
+                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
                           : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
                       )}
                     >
@@ -1056,7 +1056,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                         <p className="text-sm font-semibold text-slate-900 dark:text-foreground">{opt.label}</p>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">{opt.note}</p>
                       </div>
-                      {active && <Check className="h-4 w-4 shrink-0 text-[#0B2218] dark:text-primary" />}
+                      {active && <Check className="h-4 w-4 shrink-0 text-[var(--site-brand)] dark:text-primary" />}
                     </button>
                   );
                 })}
@@ -1081,7 +1081,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                   type="button"
                   size="sm"
                   data-testid="button-save-portal-preferences"
-                  className="w-full rounded-md bg-[#0B2218] hover:bg-[#133526] text-white sm:w-auto"
+                  className="w-full rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
                   disabled={savePortalMutation.isPending || !features.canEditPreferences}
                   title={!features.canEditPreferences ? "Preferences are locked by your administrator" : undefined}
                   onClick={() => {
@@ -1120,7 +1120,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                 </div>
                 <a
                   href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`Reporting currency inquiry (${user?.clientRef || name})`)}`}
-                  className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[#0B2218] dark:text-primary hover:underline underline-offset-4"
+                  className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline underline-offset-4"
                 >
                   Request review <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </a>
@@ -1132,7 +1132,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           <TabsContent value="support" className="m-0 space-y-5">
             <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
               <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-[#0B2218] dark:text-emerald-300">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
                   <Building2 className="h-4 w-4" aria-hidden="true" />
                 </div>
                 <div>
@@ -1148,7 +1148,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
               <div className="p-5 sm:px-6 space-y-4">
                 <a
                   href={`mailto:${advisorEmail}`}
-                  className="flex items-center justify-between rounded-md border border-slate-200 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-4 py-3.5 text-sm font-semibold text-[#0B2218] dark:text-primary hover:border-slate-300 dark:hover:border-primary/40 transition-colors"
+                  className="flex items-center justify-between rounded-md border border-slate-200 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-4 py-3.5 text-sm font-semibold text-[var(--site-brand)] dark:text-primary hover:border-slate-300 dark:hover:border-primary/40 transition-colors"
                 >
                   <span className="flex min-w-0 items-center gap-3">
                     <Mail className="h-4 w-4 shrink-0" />
@@ -1183,7 +1183,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       <div>
                         <p className="text-sm font-semibold text-slate-900 dark:text-foreground flex items-center justify-between gap-2">
                           {item.title}
-                          <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-[#0B2218] dark:group-hover:text-primary shrink-0" />
+                          <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-[var(--site-brand)] dark:group-hover:text-primary shrink-0" />
                         </p>
                         <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
                           {item.desc}

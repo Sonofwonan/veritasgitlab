@@ -215,7 +215,7 @@ function TransferForm({
               type="button"
               onClick={() => setHolderType(type)}
               className={`p-3 rounded-lg border text-left transition-colors ${holderType === type
-                ? "border-[#0B2218] bg-[#0B2218]/5 text-foreground dark:border-emerald-500 dark:bg-emerald-950/30"
+                ? "border-[var(--site-brand)] bg-[var(--site-soft-tint)] text-foreground dark:border-primary dark:bg-primary/15"
                 : "border-border hover:border-foreground/30"}`}
               data-testid={`holder-type-${type}`}
             >
@@ -249,7 +249,7 @@ function TransferForm({
               key={type}
               onClick={() => setTransferType(type)}
               className={`p-3 rounded-lg border text-left transition-colors ${transferType === type
-                ? "border-[#0B2218] bg-[#0B2218]/5 text-foreground dark:border-emerald-500 dark:bg-emerald-950/30"
+                ? "border-[var(--site-brand)] bg-[var(--site-soft-tint)] text-foreground dark:border-primary dark:bg-primary/15"
                 : "border-border hover:border-foreground/30"}`}
               data-testid={`transfer-type-${type}`}
             >
@@ -265,7 +265,7 @@ function TransferForm({
       <p className="text-xs text-muted-foreground">This is a request only. Your advisor must verify the destination and transfer method before approval. Transfer support and settlement are not guaranteed.</p>
       {validationError && <p role="alert" className="text-sm text-destructive">{validationError}</p>}
       <Button
-        className="w-full h-10 bg-[#0B2218] hover:bg-[#123324] text-white"
+        className="w-full h-10 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
         data-funds-action=""
         disabled={isPending}
         onClick={() => {
@@ -333,7 +333,7 @@ export function InstitutionalTransferModal({
       <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-serif text-xl font-medium">
-            <Building2 className="w-5 h-5 text-[#0B2218] dark:text-emerald-400" />
+            <Building2 className="w-5 h-5 text-[var(--site-brand)] dark:text-primary" />
             {step === "pick" ? "Select Receiving Institution" :
              step === "form" ? "Full Portfolio Transfer" :
              "Request Submitted"}

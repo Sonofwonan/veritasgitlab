@@ -91,7 +91,7 @@ export function DesktopSidebar({
   return (
     <aside
       aria-label="Primary navigation"
-      className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col bg-[#0B2218] text-white border-r border-[#163628] px-4 py-0 select-none"
+      className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col bg-[var(--site-brand)] text-white border-r border-[var(--site-brand-border)] px-4 py-0 select-none"
     >
       <div className="min-h-[64px] flex items-center gap-3 px-2 border-b border-white/10 shrink-0">
         <span className="qd-brand-mark shrink-0">
@@ -202,7 +202,7 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
             aria-label="Open profile"
             onClick={() => navigate("/profile")}
           >
-            <span className="w-6 h-6 rounded-full bg-[#0B2218] text-[#DFBD76] dark:bg-primary/25 dark:text-foreground text-[10px] font-semibold tracking-tight grid place-items-center shrink-0">
+            <span className="w-6 h-6 rounded-full bg-[var(--site-brand)] text-[var(--site-accent-on-dark)] dark:bg-primary/25 dark:text-foreground text-[10px] font-semibold tracking-tight grid place-items-center shrink-0">
               {initialsFor(userName)}
             </span>
             {userName && <span className="hidden sm:inline whitespace-nowrap">{userName}</span>}

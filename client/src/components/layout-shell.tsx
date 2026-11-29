@@ -30,7 +30,7 @@ function noticeBannerStyles(severity: "info" | "warning" | "critical") {
   if (severity === "warning") {
     return "bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-100 border-b border-amber-200 dark:border-amber-800/40";
   }
-  return "bg-emerald-950/90 text-emerald-50 border-b border-emerald-800/70";
+  return "bg-[var(--site-brand)] text-white border-b border-[var(--site-brand-border)]";
 }
 
 export function LayoutShell({ children }: { children: React.ReactNode }) {
@@ -72,23 +72,23 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
 
   if (platform.maintenanceMode) {
     return (
-      <div className="min-h-[100dvh] bg-[#0B2218] text-white flex items-center justify-center p-6" data-testid="maintenance-mode-gate">
-        <div className="max-w-lg w-full border border-emerald-800/60 bg-[#0F2C20] rounded-xl p-8 space-y-4 shadow-xl">
-          <div className="flex items-center gap-3 text-amber-300">
+      <div className="min-h-[100dvh] bg-[var(--site-brand)] text-white flex items-center justify-center p-6" data-testid="maintenance-mode-gate">
+        <div className="max-w-lg w-full border border-[var(--site-brand-border)] bg-[var(--site-brand-hover)] rounded-xl p-8 space-y-4 shadow-xl">
+          <div className="flex items-center gap-3 text-[var(--site-accent-on-dark)]">
             <Wrench className="w-6 h-6 shrink-0" />
             <span className="text-xs uppercase tracking-[0.16em] font-semibold">
               {platform.portalName} · Scheduled Maintenance
             </span>
           </div>
           <h1 className="font-serif text-3xl font-semibold text-white">Portal Temporarily Paused</h1>
-          <p className="text-sm text-emerald-100/80 leading-relaxed">
+          <p className="text-sm text-white/80 leading-relaxed">
             {platform.maintenanceMessage}
           </p>
-          <p className="text-xs text-emerald-200/70 pt-2 border-t border-emerald-800/50">
+          <p className="text-xs text-white/70 pt-2 border-t border-white/15">
             For urgent assistance, contact <span className="underline">{platform.advisorEmail}</span>.
           </p>
           <div className="pt-2">
-            <Button variant="outline" size="sm" className="border-emerald-700 text-white hover:bg-emerald-900" onClick={() => logout.mutate()}>
+            <Button variant="outline" size="sm" className="border-white/25 text-white hover:bg-white/10" onClick={() => logout.mutate()}>
               Sign out
             </Button>
           </div>
@@ -196,7 +196,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             <Button variant="outline" className="border-slate-200 dark:border-border" onClick={() => logout.mutate()}>
               Sign out now
             </Button>
-            <Button className="bg-[#0B2218] hover:bg-[#133526] text-white" onClick={dismiss}>
+            <Button className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white" onClick={dismiss}>
               Stay signed in
             </Button>
           </DialogFooter>

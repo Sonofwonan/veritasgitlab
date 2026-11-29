@@ -50,6 +50,7 @@ import { formatOnboardingLabel } from "@shared/onboarding-options";
 import {
   DEFAULT_CLIENT_FEATURE_FLAGS,
   DEFAULT_CLIENT_NOTICE,
+  TOTP_TOLERANCE_SECONDS_OPTIONS,
   type CardKind,
   type CardNetwork,
   type CardStatus,
@@ -111,6 +112,14 @@ type ClientDetailsResponse = {
     challengeTtlMinutes?: number;
     setupTtlMinutes?: number;
     sessionTtlHours?: number;
+    totpToleranceSeconds?: number;
+    usingPlatformDefaults?: boolean;
+    overrides?: {
+      challengeTtlMinutes: number | null;
+      setupTtlMinutes: number | null;
+      sessionTtlHours: number | null;
+      totpToleranceSeconds: number | null;
+    };
     events: ClientSecurityEventItem[];
     sessions?: ClientSessionItem[];
     recoveryRequests: Array<{ id: number; status: string; createdAt: string; reviewedAt: string | null }>;
@@ -283,6 +292,7 @@ export function ClientDetailView({
   const [mfaChallengeTtl, setMfaChallengeTtl] = useState<number>(5);
   const [mfaSetupTtl, setMfaSetupTtl] = useState<number>(10);
   const [mfaSessionTtlHours, setMfaSessionTtlHours] = useState<number>(8);
+  const [mfaTotpTolerance, setMfaTotpTolerance] = useState<number>(60);
   const [mfaExpiryReason, setMfaExpiryReason] = useState("");
 
   useEffect(() => {
@@ -316,6 +326,7 @@ export function ClientDetailView({
       setMfaChallengeTtl(data.security.challengeTtlMinutes ?? 5);
       setMfaSetupTtl(data.security.setupTtlMinutes ?? 10);
       setMfaSessionTtlHours(data.security.sessionTtlHours ?? 8);
+      setMfaTotpTolerance(data.security.totpToleranceSeconds ?? 60);
     }
   }, [data, controlsDirty]);
 
@@ -486,6 +497,8 @@ export function ClientDetailView({
       challengeTtlMinutes?: number;
       setupTtlMinutes?: number;
       sessionTtlHours?: number;
+      totpToleranceSeconds?: number | null;
+      usePlatformDefaults?: boolean;
       extendPendingSetupMinutes?: number;
       extendPendingChallengeMinutes?: number;
       reason?: string;
@@ -495,13 +508,15 @@ export function ClientDetailView({
         body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body?.message || "Failed to extend 2FA expiration");
+      if (!res.ok) throw new Error(body?.message || "Failed to update 2FA expiration");
       return body;
     },
     onSuccess: (body) => {
       setMfaExpiryReason("");
       invalidateAll();
       const details: string[] = [];
+      if (body.usingPlatformDefaults) details.push("Using global platform defaults");
+      if (typeof body.totpToleranceSeconds === "number") details.push(`Authenticator window ±${body.totpToleranceSeconds}s`);
       if (body.extendedPendingChallenges > 0) details.push(`${body.extendedPendingChallenges} active login challenge extended`);
       if (body.extendedActiveSessions > 0) details.push(`${body.extendedActiveSessions} active 2FA session extended`);
       if (body.pendingSetupExpiresAt) details.push(`setup window valid until ${new Date(body.pendingSetupExpiresAt).toLocaleString()}`);
@@ -1629,16 +1644,19 @@ export function ClientDetailView({
             </section>
 
             <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4" data-testid="section-2fa-expiration-controls">
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                     <Clock className="w-4 h-4 text-emerald-400" />
                     2FA Expiration &amp; Verification Windows
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Extend how long this client has to enter 2FA codes, finish authenticator setup, or stay verified on trusted sessions.
+                    Adjust how long this client's 6-digit authenticator codes remain valid, extend setup/login expiry, or adjust verified session duration.
                   </p>
                 </div>
+                <StatusLabel tone={security.usingPlatformDefaults !== false ? "neutral" : "amber"}>
+                  {security.usingPlatformDefaults !== false ? "Using Global Platform Defaults" : "Custom Client Override"}
+                </StatusLabel>
               </div>
 
               {security.hasPendingSetup && (
@@ -1683,6 +1701,29 @@ export function ClientDetailView({
               <div className="grid gap-3 text-xs">
                 <div className="flex items-center justify-between gap-3">
                   <div>
+                    <span className="text-slate-200 font-medium block">Authenticator Code Validity Window</span>
+                    <span className="text-[11px] text-slate-400">Time tolerance accepted for rotated 6-digit TOTP codes</span>
+                  </div>
+                  <select
+                    value={mfaTotpTolerance}
+                    onChange={(e) => setMfaTotpTolerance(Number(e.target.value))}
+                    data-testid="select-mfa-totp-tolerance"
+                    className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
+                  >
+                    {!(TOTP_TOLERANCE_SECONDS_OPTIONS as readonly number[]).includes(mfaTotpTolerance) && (
+                      <option value={mfaTotpTolerance}>±{mfaTotpTolerance}s (Custom)</option>
+                    )}
+                    <option value={30}>±30s (Strict ±1 step)</option>
+                    <option value={60}>±60s (Standard)</option>
+                    <option value={90}>±90s</option>
+                    <option value={120}>±120s (2 min)</option>
+                    <option value={180}>±180s (3 min)</option>
+                    <option value={300}>±300s (Max ±5 min)</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
                     <span className="text-slate-200 font-medium block">Login 2FA Code Window</span>
                     <span className="text-[11px] text-slate-400">Time allowed to submit 6-digit code after password sign-in</span>
                   </div>
@@ -1692,7 +1733,13 @@ export function ClientDetailView({
                     data-testid="select-mfa-challenge-ttl"
                     className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
                   >
+                    {![1, 2, 5, 10, 15, 30, 60, 240, 720, 1440].includes(mfaChallengeTtl) && (
+                      <option value={mfaChallengeTtl}>{mfaChallengeTtl} min (Custom)</option>
+                    )}
+                    <option value={1}>1 min (Strict)</option>
+                    <option value={2}>2 min</option>
                     <option value={5}>5 min (Default)</option>
+                    <option value={10}>10 min</option>
                     <option value={15}>15 min</option>
                     <option value={30}>30 min</option>
                     <option value={60}>1 hour</option>
@@ -1713,6 +1760,11 @@ export function ClientDetailView({
                     data-testid="select-mfa-setup-ttl"
                     className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
                   >
+                    {![2, 5, 10, 30, 60, 360, 1440, 4320, 10080].includes(mfaSetupTtl) && (
+                      <option value={mfaSetupTtl}>{mfaSetupTtl} min (Custom)</option>
+                    )}
+                    <option value={2}>2 min (Strict)</option>
+                    <option value={5}>5 min</option>
                     <option value={10}>10 min (Default)</option>
                     <option value={30}>30 min</option>
                     <option value={60}>1 hour</option>
@@ -1734,6 +1786,11 @@ export function ClientDetailView({
                     data-testid="select-mfa-session-ttl"
                     className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono shrink-0"
                   >
+                    {![1, 4, 8, 12, 24, 72, 168, 336, 720].includes(mfaSessionTtlHours) && (
+                      <option value={mfaSessionTtlHours}>{mfaSessionTtlHours} hours (Custom)</option>
+                    )}
+                    <option value={1}>1 hour (Strict)</option>
+                    <option value={4}>4 hours</option>
                     <option value={8}>8 hours (Default)</option>
                     <option value={12}>12 hours</option>
                     <option value={24}>24 hours</option>
@@ -1761,6 +1818,7 @@ export function ClientDetailView({
                         challengeTtlMinutes: mfaChallengeTtl,
                         setupTtlMinutes: mfaSetupTtl,
                         sessionTtlHours: mfaSessionTtlHours,
+                        totpToleranceSeconds: mfaTotpTolerance,
                         reason: mfaExpiryReason.trim() || undefined,
                       })
                     }
@@ -1783,6 +1841,22 @@ export function ClientDetailView({
                     className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
                   >
                     Extend Active Login 2FA (+30 min)
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={extend2faMutation.isPending || security.usingPlatformDefaults !== false}
+                    onClick={() =>
+                      extend2faMutation.mutate({
+                        usePlatformDefaults: true,
+                        reason: mfaExpiryReason.trim() || "Reverted client 2FA policy to global platform defaults",
+                      })
+                    }
+                    data-testid="button-use-platform-2fa-defaults"
+                    className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
+                  >
+                    Use Platform Defaults
                   </Button>
                 </div>
               </div>

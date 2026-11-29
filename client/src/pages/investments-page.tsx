@@ -167,7 +167,7 @@ export default function InvestmentsPage() {
             data-testid="investments-activation-notice"
           >
             <div className="flex items-center gap-3 text-sm text-slate-700 dark:text-foreground">
-              <Lock className="w-4 h-4 text-[#0B2218] dark:text-primary shrink-0" />
+              <Lock className="w-4 h-4 text-[var(--site-brand)] dark:text-primary shrink-0" />
               <span>
                 {initialDepositPending
                   ? "Initial deposit pending review — investing unlocks after verification."
@@ -181,7 +181,7 @@ export default function InvestmentsPage() {
             <Button
               size="sm"
               onClick={() => setLocation("/transfers?tab=deposit")}
-              className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md text-xs whitespace-nowrap shrink-0"
+              className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs whitespace-nowrap shrink-0"
             >
               {initialDepositPending ? "View Deposit" : "Make Initial Deposit"}
             </Button>
@@ -263,7 +263,7 @@ export default function InvestmentsPage() {
                           </div>
                           <Button
                             data-funds-action=""
-                            className="w-full bg-[#0B2218] hover:bg-[#133526] text-white rounded-md"
+                            className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
                             onClick={handleBuy}
                             disabled={(pricingBlocked && !access.blocked) || buyMutation.isPending}
                           >
@@ -396,7 +396,7 @@ export default function InvestmentsPage() {
 
                       <Button
                         data-funds-action=""
-                        className="w-full bg-[#0B2218] hover:bg-[#133526] text-white rounded-md"
+                        className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
                         onClick={handleFractionalBuy}
                         disabled={(pricingBlocked && !access.blocked) || buyMutation.isPending}
                       >
@@ -431,7 +431,7 @@ export default function InvestmentsPage() {
                             <p className="text-xs text-slate-500 dark:text-muted-foreground">{etf.name}</p>
                           </div>
                           {selectedETF === etf.symbol && (
-                            <span className="text-xs font-medium text-[#0B2218] dark:text-primary">Selected</span>
+                            <span className="text-xs font-medium text-[var(--site-brand)] dark:text-primary">Selected</span>
                           )}
                         </button>
                       ))}

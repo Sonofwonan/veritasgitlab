@@ -26,6 +26,7 @@ import {
   listClientActiveSessions,
   rateLimit,
   recordComplianceAudit,
+  resolveEffective2faPolicy,
   revokeSessions,
   safeUser,
   withSecurity,
@@ -332,7 +333,8 @@ export async function registerRoutes(
     });
     if (state.mfa_enabled) {
       await regenerateSession(req);
-      const challengeTtlMinutes = Math.max(5, Number(state.mfa_challenge_ttl_minutes || 5));
+      const policy = await resolveEffective2faPolicy(user.id);
+      const challengeTtlMinutes = Math.max(1, Number(policy.challengeTtlMinutes || 5));
       req.session.pendingMfa = {
         userId: user.id, version: state.version, passwordStamp: digest(user.password),
         expiresAt: Date.now() + challengeTtlMinutes * 60 * 1000, attempts: 0,
@@ -1830,10 +1832,7 @@ export async function registerRoutes(
           `SELECT mfa_enabled AS "mfaEnabled",
                   version,
                   pending_expires AS "pendingSetupExpiresAt",
-                  (pending_secret IS NOT NULL) AS "hasPendingSetup",
-                  COALESCE(mfa_challenge_ttl_minutes, 5) AS "challengeTtlMinutes",
-                  COALESCE(mfa_setup_ttl_minutes, 10) AS "setupTtlMinutes",
-                  COALESCE(mfa_session_ttl_hours, 8) AS "sessionTtlHours"
+                  (pending_secret IS NOT NULL) AS "hasPendingSetup"
            FROM client_security WHERE user_id = $1`,
           [userId],
         ),
@@ -1959,12 +1958,13 @@ export async function registerRoutes(
       ]);
 
       const totalBalance = userAccounts.reduce((sum, acc) => sum + Number(acc.balance || 0), 0);
-      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle] = await Promise.all([
+      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy] = await Promise.all([
         getClientBankingPreferences(pool, userId),
         getClientControlRecord(pool, userId),
         getCardsForUser(pool, userId),
         listClientActiveSessions(userId),
         getClientKycBundle(pool, userId),
+        resolveEffective2faPolicy(userId),
       ]);
 
       res.json({
@@ -1985,9 +1985,12 @@ export async function registerRoutes(
           pendingSetupExpiresAt: securityRows[0]?.pendingSetupExpiresAt
             ? new Date(securityRows[0].pendingSetupExpiresAt).toISOString()
             : null,
-          challengeTtlMinutes: Number(securityRows[0]?.challengeTtlMinutes ?? 5),
-          setupTtlMinutes: Number(securityRows[0]?.setupTtlMinutes ?? 10),
-          sessionTtlHours: Number(securityRows[0]?.sessionTtlHours ?? 8),
+          challengeTtlMinutes: effective2faPolicy.challengeTtlMinutes,
+          setupTtlMinutes: effective2faPolicy.setupTtlMinutes,
+          sessionTtlHours: effective2faPolicy.sessionTtlHours,
+          totpToleranceSeconds: effective2faPolicy.totpToleranceSeconds,
+          usingPlatformDefaults: effective2faPolicy.usingPlatformDefaults,
+          overrides: effective2faPolicy.overrides,
           events: securityEvents,
           sessions: activeSessions,
           recoveryRequests,

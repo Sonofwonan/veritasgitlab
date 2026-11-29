@@ -123,7 +123,7 @@ export default function CompanyPage() {
   return (
     <div className="min-h-screen bg-cream text-foreground">
       {/* Unified 3-Zone Top Bar Matching Landing Page */}
-      <header className="fixed top-0 left-0 right-0 z-50 border-b border-[#143524]/10 bg-cream/95 backdrop-blur-md">
+      <header className="fixed top-0 left-0 right-0 z-50 border-b border-ink/10 bg-cream/95 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-8">
           <button
             type="button"
@@ -131,44 +131,44 @@ export default function CompanyPage() {
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left"
           >
             <img src="/veritas-logo.png" alt="Veritas Wealth" className="w-9 h-9 object-contain" />
-            <span className="font-serif text-[1.125rem] font-semibold tracking-tight text-[#113221]">
+            <span className="font-serif text-[1.125rem] font-semibold tracking-tight text-ink">
               Veritas Wealth
             </span>
           </button>
 
-          <nav className="hidden md:flex items-center gap-7 text-[13px] font-medium text-[#113221]/70" aria-label="Company navigation">
+          <nav className="hidden md:flex items-center gap-7 text-[13px] font-medium text-ink/75" aria-label="Company navigation">
             <button
               type="button"
               onClick={() => setLocation("/")}
-              className="hover:text-[#113221] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0"
             >
               Home
             </button>
             <button
               type="button"
               onClick={() => scrollTo("divisions")}
-              className="hover:text-[#113221] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0"
             >
               Divisions
             </button>
             <button
               type="button"
               onClick={() => scrollTo("custody")}
-              className="hover:text-[#113221] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0"
             >
               Custody
             </button>
             <button
               type="button"
               onClick={() => scrollTo("offices")}
-              className="hover:text-[#113221] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0"
             >
               Global desks
             </button>
             <button
               type="button"
               onClick={() => scrollTo("contact")}
-              className="hover:text-[#113221] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0"
             >
               Contact
             </button>
@@ -179,13 +179,13 @@ export default function CompanyPage() {
               type="button"
               onClick={openWealthPortal}
               data-testid="button-company-wealth-portal"
-              className="hidden sm:flex items-center gap-1.5 bg-[#113221] text-white border border-[#C6A15B]/40 text-[13px] font-medium px-4 py-2 hover:bg-[#194730] transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:flex items-center gap-1.5 bg-[var(--site-brand)] text-white border border-[var(--site-accent)]/40 text-[13px] font-medium px-4 py-2 hover:bg-[var(--site-brand-hover)] transition-colors whitespace-nowrap shrink-0"
             >
-              Wealth Portal <ArrowRight className="w-3.5 h-3.5 text-[#DFBD76]" />
+              Wealth Portal <ArrowRight className="w-3.5 h-3.5 text-[var(--site-accent-on-dark)]" />
             </button>
             <button
               type="button"
-              className="md:hidden p-2 text-[#113221]"
+              className="md:hidden p-2 text-ink"
               aria-label="Toggle menu"
               onClick={() => setMobileMenuOpen(v => !v)}
             >
@@ -195,8 +195,8 @@ export default function CompanyPage() {
         </div>
 
         {mobileMenuOpen && (
-          <div className="md:hidden border-t border-[#143524]/10 bg-cream px-6 py-5 space-y-3">
-            <div className="flex flex-col gap-3 text-sm font-medium text-[#113221]">
+          <div className="md:hidden border-t border-ink/10 bg-cream px-6 py-5 space-y-3">
+            <div className="flex flex-col gap-3 text-sm font-medium text-ink">
               <button type="button" onClick={() => setLocation("/")} className="text-left py-1">Home</button>
               <button type="button" onClick={() => scrollTo("divisions")} className="text-left py-1">Divisions</button>
               <button type="button" onClick={() => scrollTo("custody")} className="text-left py-1">Custody</button>
@@ -206,17 +206,22 @@ export default function CompanyPage() {
             <button
               type="button"
               onClick={openWealthPortal}
-              className="w-full flex items-center justify-center gap-2 bg-[#113221] text-white text-sm font-medium py-3"
+              className="w-full flex items-center justify-center gap-2 bg-[var(--site-brand)] text-white text-sm font-medium py-3 hover:bg-[var(--site-brand-hover)]"
             >
-              Wealth Portal <ArrowRight className="w-4 h-4 text-[#DFBD76]" />
+              Wealth Portal <ArrowRight className="w-4 h-4 text-[var(--site-accent-on-dark)]" />
             </button>
           </div>
         )}
       </header>
 
       {/* Hero Section */}
-      <section className="relative min-h-[70vh] flex flex-col justify-end pt-16 overflow-hidden bg-[#0D2418]">
-        <div className="absolute inset-0 bg-gradient-to-br from-[#0B1F15] via-[#123524] to-[#08170F]">
+      <section className="relative min-h-[70vh] flex flex-col justify-end pt-16 overflow-hidden bg-[var(--site-brand-deep)]">
+        <div
+          className="absolute inset-0"
+          style={{
+            background: "linear-gradient(135deg, var(--site-brand-deep) 0%, var(--site-brand) 55%, var(--site-brand-deep) 100%)",
+          }}
+        >
           <img
             src="/assets/global_offices_1795696131203.jpg"
             alt="Global financial district skyline at twilight"
@@ -224,12 +229,22 @@ export default function CompanyPage() {
             className="w-full h-full object-cover opacity-55"
           />
         </div>
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0B1F15] via-[#0B1F15]/55 to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0B1F15]/95 via-[#0B1F15]/75 to-transparent" />
+        <div
+          className="absolute inset-0"
+          style={{
+            background: "linear-gradient(to top, var(--site-brand-deep) 0%, var(--site-hero-scrim) 50%, transparent 100%)",
+          }}
+        />
+        <div
+          className="absolute inset-0"
+          style={{
+            background: "linear-gradient(to right, var(--site-brand-deep) 0%, var(--site-hero-scrim) 55%, transparent 100%)",
+          }}
+        />
 
         <div className="relative z-10 max-w-7xl mx-auto w-full px-6 sm:px-8 pb-14 sm:pb-20 pt-24">
           <div className="max-w-2xl">
-            <p className="label-caps text-[#DFBD76] mb-4 tracking-[0.2em]">
+            <p className="label-caps text-[var(--site-accent-on-dark)] mb-4 tracking-[0.2em]">
               About Veritas Wealth · International Firm
             </p>
             <h1
@@ -247,7 +262,7 @@ export default function CompanyPage() {
                 type="button"
                 onClick={openWealthPortal}
                 data-testid="button-hero-wealth-portal"
-                className="flex items-center gap-2 bg-[#C6A15B] text-[#0B1F15] text-sm font-semibold px-7 py-3.5 hover:bg-[#DFBD76] transition-colors whitespace-nowrap shrink-0"
+                className="flex items-center gap-2 bg-[var(--site-accent-on-dark)] text-[var(--site-brand-deep)] text-sm font-semibold px-7 py-3.5 hover:brightness-105 transition-all whitespace-nowrap shrink-0"
               >
                 Open Wealth Portal <ArrowRight className="w-4 h-4" />
               </button>
@@ -261,11 +276,14 @@ export default function CompanyPage() {
             </div>
           </div>
         </div>
-        <div className="relative z-10 h-px w-full bg-gradient-to-r from-[#C6A15B]/60 via-[#C6A15B]/20 to-transparent" />
+        <div
+          className="relative z-10 h-px w-full"
+          style={{ background: "linear-gradient(to right, var(--site-accent-on-dark), transparent)" }}
+        />
       </section>
 
       {/* Firm Figures Strip */}
-      <section className="bg-[#0D2418] text-white border-b border-[#C6A15B]/20">
+      <section className="bg-[var(--site-brand)] wealth-panel text-white border-b border-[var(--site-accent)]/20">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-12">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-8 divide-x divide-white/10">
             {[
@@ -275,7 +293,7 @@ export default function CompanyPage() {
               { value: "24/7", label: "Global Private Banker Desk" },
             ].map((stat, idx) => (
               <div key={stat.label} className={idx > 0 ? "pl-6" : ""}>
-                <p className="font-mono-nums text-3xl sm:text-4xl font-medium text-[#DFBD76]">{stat.value}</p>
+                <p className="font-mono-nums text-3xl sm:text-4xl font-medium text-[var(--site-accent-on-dark)]">{stat.value}</p>
                 <p className="text-xs text-white/75 mt-1.5">{stat.label}</p>
               </div>
             ))}
@@ -284,12 +302,12 @@ export default function CompanyPage() {
       </section>
 
       {/* Core Banking & Wealth Divisions */}
-      <section id="divisions" className="bg-cream border-b border-[#143524]/12">
+      <section id="divisions" className="bg-cream border-b border-ink/12">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-20 sm:py-28">
           <div className="mb-12 flex flex-col md:flex-row md:items-end justify-between gap-6">
             <div>
-              <p className="label-caps text-[#967432] mb-3">Banking &amp; Advisory Divisions</p>
-              <h2 className="font-serif leading-tight text-[#113221]" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <p className="label-caps text-[var(--site-accent-on-light)] mb-3">Banking &amp; Advisory Divisions</p>
+              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
                 Four integrated practices,<br />
                 <em>one custodial relationship.</em>
               </h2>
@@ -297,38 +315,38 @@ export default function CompanyPage() {
             <button
               type="button"
               onClick={openWealthPortal}
-              className="inline-flex items-center gap-2 text-sm font-semibold text-[#113221] hover:text-[#967432] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 text-sm font-semibold text-ink hover:text-[var(--site-accent-on-light)] transition-colors whitespace-nowrap shrink-0"
             >
               Sign in or apply <ArrowRight className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-0 divide-y sm:divide-y-0 border border-[#143524]/15 bg-white/60">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-0 divide-y sm:divide-y-0 border border-ink/15 bg-white/75">
             {DIVISIONS.map((div, i) => {
               const Icon = div.icon;
               return (
                 <div
                   key={div.title}
-                  className={`p-8 space-y-6 flex flex-col justify-between group hover:bg-[#113221] hover:text-white transition-colors duration-200 ${
-                    i < 3 ? "lg:border-r border-[#143524]/15" : ""
-                  } ${i < 2 ? "sm:border-r border-[#143524]/15" : ""}`}
+                  className={`p-8 space-y-6 flex flex-col justify-between group hover:bg-[var(--site-brand)] hover:text-white transition-colors duration-200 ${
+                    i < 3 ? "lg:border-r border-ink/15" : ""
+                  } ${i < 2 ? "sm:border-r border-ink/15" : ""}`}
                 >
                   <div className="space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="font-mono-nums text-xs text-[#967432] group-hover:text-[#DFBD76]">{div.n}</span>
-                      <Icon className="w-4 h-4 text-[#113221]/60 group-hover:text-[#DFBD76]" aria-hidden="true" />
+                      <span className="font-mono-nums text-xs text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)]">{div.n}</span>
+                      <Icon className="w-4 h-4 text-ink/60 group-hover:text-[var(--site-accent-on-dark)]" aria-hidden="true" />
                     </div>
                     <h3 className="font-serif text-xl leading-snug">{div.title}</h3>
-                    <p className="text-xs text-[#967432] group-hover:text-[#DFBD76]/90 font-medium">{div.scope}</p>
-                    <p className="text-[15px] text-[#113221]/75 group-hover:text-white/85 leading-relaxed">
+                    <p className="text-xs text-[var(--site-accent-on-light)] group-hover:text-[var(--site-accent-on-dark)] font-medium">{div.scope}</p>
+                    <p className="text-[15px] text-ink/75 group-hover:text-white/85 leading-relaxed">
                       {div.description}
                     </p>
                   </div>
-                  <div className="pt-4 border-t border-[#143524]/15 group-hover:border-white/15">
+                  <div className="pt-4 border-t border-ink/15 group-hover:border-white/15">
                     <button
                       type="button"
                       onClick={() => (div.action === "portal" ? openWealthPortal() : scrollTo("contact"))}
-                      className="flex items-center gap-1.5 text-sm font-semibold text-[#113221] group-hover:text-[#DFBD76] transition-colors whitespace-nowrap"
+                      className="flex items-center gap-1.5 text-sm font-semibold text-ink group-hover:text-[var(--site-accent-on-dark)] transition-colors whitespace-nowrap"
                     >
                       {div.cta} <ArrowRight className="w-3.5 h-3.5" />
                     </button>
@@ -341,18 +359,18 @@ export default function CompanyPage() {
       </section>
 
       {/* Custody & Portfolio Discipline */}
-      <section id="custody" className="bg-[#EFE9DC] border-b border-[#143524]/12">
+      <section id="custody" className="bg-cream-dark border-b border-ink/12">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-24 sm:py-32">
           <div className="grid lg:grid-cols-2 gap-14 lg:gap-20 items-stretch">
             <div className="space-y-6 flex flex-col justify-center">
-              <p className="label-caps text-[#967432]">Custody &amp; Controls</p>
-              <h2 className="font-serif leading-tight text-[#113221]" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <p className="label-caps text-[var(--site-accent-on-light)]">Custody &amp; Controls</p>
+              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
                 Precision asset allocation backed by institutional controls.
               </h2>
-              <p className="text-[#113221]/75 text-[15px] leading-relaxed">
+              <p className="text-ink/75 text-[15px] leading-relaxed">
                 Every balance, movement, and beneficiary mandate inside Veritas Wealth is protected by dual-control administrative verification, encrypted TOTP authentication, and full ledger auditability.
               </p>
-              <ul className="space-y-3 pt-2 text-sm text-[#113221]/85">
+              <ul className="space-y-3 pt-2 text-sm text-ink/85">
                 {[
                   "Segregated custodial accounts across 18 presentation currencies",
                   "Dual-control verification for institutional transfers and disbursements",
@@ -360,7 +378,7 @@ export default function CompanyPage() {
                   "Customizable card spend permissions and instant freeze protection",
                 ].map(item => (
                   <li key={item} className="flex items-start gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-[#113221] shrink-0 mt-0.5" aria-hidden="true" />
+                    <CheckCircle2 className="w-4 h-4 text-ink shrink-0 mt-0.5" aria-hidden="true" />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -369,15 +387,15 @@ export default function CompanyPage() {
                 <button
                   type="button"
                   onClick={openWealthPortal}
-                  className="inline-flex items-center gap-2 bg-[#113221] text-white text-sm font-medium px-6 py-3 hover:bg-[#194730] transition-colors"
+                  className="inline-flex items-center gap-2 bg-[var(--site-brand)] text-white text-sm font-medium px-6 py-3 hover:bg-[var(--site-brand-hover)] transition-colors"
                 >
-                  Enter Wealth Portal <ArrowRight className="w-4 h-4 text-[#DFBD76]" />
+                  Enter Wealth Portal <ArrowRight className="w-4 h-4 text-[var(--site-accent-on-dark)]" />
                 </button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="relative overflow-hidden border border-[#143524]/15 bg-[#113221] aspect-[4/3] sm:aspect-auto">
+              <div className="relative overflow-hidden border border-ink/15 bg-[var(--site-brand)] aspect-[4/3] sm:aspect-auto">
                 <img
                   src="/assets/vault_custody_1795696130118.jpg"
                   alt="Veritas Wealth architectural vault and custody corridor"
@@ -385,7 +403,7 @@ export default function CompanyPage() {
                   className="w-full h-full object-cover"
                 />
               </div>
-              <div className="relative overflow-hidden border border-[#143524]/15 bg-[#113221] aspect-[4/3] sm:aspect-auto">
+              <div className="relative overflow-hidden border border-ink/15 bg-[var(--site-brand)] aspect-[4/3] sm:aspect-auto">
                 <img
                   src="/assets/advisory_suite_1795696128693.jpg"
                   alt="Veritas Wealth private banking client suite"
@@ -399,21 +417,21 @@ export default function CompanyPage() {
       </section>
 
       {/* Global Desks */}
-      <section id="offices" className="bg-cream border-b border-[#143524]/12">
+      <section id="offices" className="bg-cream border-b border-ink/12">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-20 sm:py-24">
           <div className="mb-10">
-            <p className="label-caps text-[#967432] mb-2">International Presence</p>
-            <h2 className="font-serif text-3xl text-[#113221]">Global private banking desks</h2>
+            <p className="label-caps text-[var(--site-accent-on-light)] mb-2">International Presence</p>
+            <h2 className="font-serif text-3xl text-ink">Global private banking desks</h2>
           </div>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-0 divide-y sm:divide-y-0 sm:divide-x divide-[#143524]/15 border border-[#143524]/15 bg-white/60">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-0 divide-y sm:divide-y-0 sm:divide-x divide-ink/15 border border-ink/15 bg-white/75">
             {DESKS.map(desk => (
               <div key={desk.city} className="p-7 space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-serif text-xl text-[#113221]">{desk.city}</h3>
-                  <MapPin className="w-4 h-4 text-[#967432]" aria-hidden="true" />
+                  <h3 className="font-serif text-xl text-ink">{desk.city}</h3>
+                  <MapPin className="w-4 h-4 text-[var(--site-accent-on-light)]" aria-hidden="true" />
                 </div>
-                <p className="text-sm font-medium text-[#113221]/85">{desk.district}</p>
-                <p className="text-xs text-[#113221]/60">{desk.hours}</p>
+                <p className="text-sm font-medium text-ink/85">{desk.district}</p>
+                <p className="text-xs text-ink/60">{desk.hours}</p>
               </div>
             ))}
           </div>
@@ -421,41 +439,41 @@ export default function CompanyPage() {
       </section>
 
       {/* Advisory Inquiry Contact */}
-      <section id="contact" className="bg-[#EFE9DC] border-b border-[#143524]/12">
+      <section id="contact" className="bg-cream-dark border-b border-ink/12">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-20 sm:py-28">
           <div className="grid lg:grid-cols-[0.9fr_1.1fr] gap-14 items-start">
             <div className="space-y-6">
-              <p className="label-caps text-[#967432]">Direct Advisory Desk</p>
-              <h2 className="font-serif leading-tight text-[#113221]" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
+              <p className="label-caps text-[var(--site-accent-on-light)]">Direct Advisory Desk</p>
+              <h2 className="font-serif leading-tight text-ink" style={{ fontSize: "clamp(1.9rem, 3vw, 2.6rem)" }}>
                 Connect with a private banker.
               </h2>
-              <p className="text-[#113221]/75 text-[15px] leading-relaxed">
+              <p className="text-ink/75 text-[15px] leading-relaxed">
                 Whether opening a multi-currency custody account or transferring an existing institutional portfolio, our senior advisors respond within one business day.
               </p>
-              <div className="space-y-4 pt-2 border-t border-[#143524]/15 text-sm">
-                <div className="flex items-center gap-3 text-[#113221]">
-                  <Mail className="w-4 h-4 text-[#967432] shrink-0" aria-hidden="true" />
+              <div className="space-y-4 pt-2 border-t border-ink/15 text-sm">
+                <div className="flex items-center gap-3 text-ink">
+                  <Mail className="w-4 h-4 text-[var(--site-accent-on-light)] shrink-0" aria-hidden="true" />
                   <span>veritaswealth@accountant.com</span>
                 </div>
-                <div className="flex items-center gap-3 text-[#113221]">
-                  <PhoneCall className="w-4 h-4 text-[#967432] shrink-0" aria-hidden="true" />
+                <div className="flex items-center gap-3 text-ink">
+                  <PhoneCall className="w-4 h-4 text-[var(--site-accent-on-light)] shrink-0" aria-hidden="true" />
                   <span className="font-mono-nums">+44 20 7946 0820 · +1 (702) 718-8852</span>
                 </div>
-                <div className="flex items-center gap-3 text-[#113221]">
-                  <Globe className="w-4 h-4 text-[#967432] shrink-0" aria-hidden="true" />
+                <div className="flex items-center gap-3 text-ink">
+                  <Globe className="w-4 h-4 text-[var(--site-accent-on-light)] shrink-0" aria-hidden="true" />
                   <span>Zurich · London · Singapore · New York</span>
                 </div>
               </div>
             </div>
 
-            <div className="border border-[#143524]/15 bg-white p-8 sm:p-10">
+            <div className="border border-ink/15 bg-white p-8 sm:p-10">
               {inquirySent ? (
                 <div className="py-10 space-y-4">
-                  <CheckCircle2 className="w-7 h-7 text-[#113221]" />
-                  <h3 className="font-serif text-2xl text-[#113221]">Inquiry received</h3>
-                  <p className="text-sm text-[#113221]/75 leading-relaxed">
+                  <CheckCircle2 className="w-7 h-7 text-ink" />
+                  <h3 className="font-serif text-2xl text-ink">Inquiry received</h3>
+                  <p className="text-sm text-ink/75 leading-relaxed">
                     Thank you{inquiryName ? `, ${inquiryName}` : ""}. Our private advisory desk has logged your note{inquiryRef ? ` (${inquiryRef})` : ""} and will reply to{" "}
-                    <span className="font-medium text-[#113221]">{inquiryEmail}</span> within one business day.
+                    <span className="font-medium text-ink">{inquiryEmail}</span> within one business day.
                   </p>
                   <button
                     type="button"
@@ -464,14 +482,14 @@ export default function CompanyPage() {
                       setInquiryRef(null);
                       setInquiryMessage("");
                     }}
-                    className="label-caps text-[#967432] hover:text-[#113221] transition-colors"
+                    className="label-caps text-[var(--site-accent-on-light)] hover:text-ink transition-colors"
                   >
                     Send another inquiry
                   </button>
                 </div>
               ) : (
                 <form onSubmit={handleInquirySubmit} className="space-y-5">
-                  <h3 className="font-serif text-2xl text-[#113221]">Private client inquiry</h3>
+                  <h3 className="font-serif text-2xl text-ink">Private client inquiry</h3>
                   {inquiryError && (
                     <div role="alert" className="border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
                       {inquiryError}
@@ -479,37 +497,37 @@ export default function CompanyPage() {
                   )}
                   <div className="grid sm:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
-                      <label htmlFor="company-inquiry-name" className="label-caps text-[#113221]/65">Full name</label>
+                      <label htmlFor="company-inquiry-name" className="label-caps text-ink/65">Full name</label>
                       <input
                         id="company-inquiry-name"
                         type="text"
                         value={inquiryName}
                         onChange={e => setInquiryName(e.target.value)}
                         placeholder="Your name"
-                        className="vw-input text-[#113221]"
+                        className="vw-input text-ink"
                         required
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <label htmlFor="company-inquiry-email" className="label-caps text-[#113221]/65">Email address</label>
+                      <label htmlFor="company-inquiry-email" className="label-caps text-ink/65">Email address</label>
                       <input
                         id="company-inquiry-email"
                         type="email"
                         value={inquiryEmail}
                         onChange={e => setInquiryEmail(e.target.value)}
                         placeholder="name@company.com"
-                        className="vw-input text-[#113221]"
+                        className="vw-input text-ink"
                         required
                       />
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <label htmlFor="company-inquiry-region" className="label-caps text-[#113221]/65">Preferred desk</label>
+                    <label htmlFor="company-inquiry-region" className="label-caps text-ink/65">Preferred desk</label>
                     <select
                       id="company-inquiry-region"
                       value={inquiryJurisdiction}
                       onChange={e => setInquiryJurisdiction(e.target.value)}
-                      className="vw-input text-[#113221] cursor-pointer"
+                      className="vw-input text-ink cursor-pointer"
                     >
                       <option value="Switzerland / Europe">Zurich / Europe</option>
                       <option value="United Kingdom">London / United Kingdom</option>
@@ -518,23 +536,23 @@ export default function CompanyPage() {
                     </select>
                   </div>
                   <div className="space-y-1.5">
-                    <label htmlFor="company-inquiry-message" className="label-caps text-[#113221]/65">Mandate overview</label>
+                    <label htmlFor="company-inquiry-message" className="label-caps text-ink/65">Mandate overview</label>
                     <textarea
                       id="company-inquiry-message"
                       rows={4}
                       value={inquiryMessage}
                       onChange={e => setInquiryMessage(e.target.value)}
                       placeholder="Briefly describe your custodial, banking, or advisory requirements…"
-                      className="vw-input text-[#113221] resize-none"
+                      className="vw-input text-ink resize-none"
                       required
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={inquirySubmitting}
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[#113221] text-white text-sm font-medium px-7 py-3 hover:bg-[#194730] transition-colors disabled:opacity-60"
+                    className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[var(--site-brand)] text-white text-sm font-medium px-7 py-3 hover:bg-[var(--site-brand-hover)] transition-colors disabled:opacity-60"
                   >
-                    {inquirySubmitting ? "Submitting…" : "Submit inquiry"} <ArrowRight className="w-4 h-4 text-[#DFBD76]" />
+                    {inquirySubmitting ? "Submitting…" : "Submit inquiry"} <ArrowRight className="w-4 h-4 text-[var(--site-accent-on-dark)]" />
                   </button>
                 </form>
               )}
@@ -544,7 +562,7 @@ export default function CompanyPage() {
       </section>
 
       {/* Quiet Footer Matching Landing Page */}
-      <footer className="bg-[#0D2418] text-white">
+      <footer className="bg-[var(--site-brand)] text-white">
         <div className="max-w-7xl mx-auto px-6 sm:px-8 py-14">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-8 border-b border-white/10">
             <div className="flex items-center gap-2.5">
@@ -552,16 +570,16 @@ export default function CompanyPage() {
               <span className="font-serif text-lg font-medium">Veritas Wealth</span>
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs text-white/75">
-              <button type="button" onClick={() => setLocation("/")} className="hover:text-[#DFBD76] transition-colors">
+              <button type="button" onClick={() => setLocation("/")} className="hover:text-[var(--site-accent-on-dark)] transition-colors">
                 Homepage
               </button>
-              <button type="button" onClick={openWealthPortal} className="hover:text-[#DFBD76] transition-colors">
+              <button type="button" onClick={openWealthPortal} className="hover:text-[var(--site-accent-on-dark)] transition-colors">
                 Wealth Portal
               </button>
-              <button type="button" onClick={() => scrollTo("divisions")} className="hover:text-[#DFBD76] transition-colors">
+              <button type="button" onClick={() => scrollTo("divisions")} className="hover:text-[var(--site-accent-on-dark)] transition-colors">
                 Divisions
               </button>
-              <button type="button" onClick={() => scrollTo("contact")} className="hover:text-[#DFBD76] transition-colors">
+              <button type="button" onClick={() => scrollTo("contact")} className="hover:text-[var(--site-accent-on-dark)] transition-colors">
                 Contact
               </button>
             </div>

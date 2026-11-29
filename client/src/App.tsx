@@ -8,6 +8,8 @@ import { useEffect } from "react";
 import { BrandedLoader } from "@/components/branded-loader";
 import { SessionLoadError } from "@/components/session-load-error";
 import { applyThemeMode, normalizeThemeMode, readStoredThemeMode } from "@/lib/theme";
+import { useClientControls } from "@/hooks/use-client-controls";
+import { applySiteTheme, normalizeSiteThemeId } from "@/lib/site-theme";
 
 import NotFound from "@/pages/not-found";
 import HomePage from "@/pages/home";
@@ -90,6 +92,7 @@ function Router() {
 
 function ThemeSync() {
   const { user } = useAuth();
+  const { platform, isLoading } = useClientControls();
   const mode = user ? normalizeThemeMode(user.theme) : readStoredThemeMode();
 
   useEffect(() => {
@@ -100,6 +103,11 @@ function ThemeSync() {
     media.addEventListener("change", handleChange);
     return () => media.removeEventListener("change", handleChange);
   }, [mode]);
+
+  useEffect(() => {
+    if (isLoading) return;
+    applySiteTheme(normalizeSiteThemeId(platform.siteTheme), true);
+  }, [isLoading, platform.siteTheme]);
 
   return null;
 }
