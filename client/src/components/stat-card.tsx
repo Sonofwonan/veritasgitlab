@@ -39,7 +39,7 @@ export function StatCard({
         </div>
       </CardHeader>
       <CardContent>
-        <div className="text-2xl font-bold font-display tracking-tight">{value}</div>
+        <div className="text-2xl font-bold font-sans tabular-nums tracking-tight">{value}</div>
         {(description || trendValue) && (
           <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
             {trendValue && (

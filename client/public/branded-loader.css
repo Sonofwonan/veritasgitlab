@@ -17,7 +17,12 @@
   padding: 24px;
   --loader-bg: #F7F9FC;
   --loader-fg: #0A1D37;
-  --loader-accent: #8A6526;
+  --loader-fg-mid: #16325C;
+  --loader-secondary: #CFD7E3;
+  --loader-secondary-edge: #94A3B8;
+  --loader-accent: #B88E4A;
+  --loader-flame-inner: #D9B675;
+  --loader-line-track: rgba(184, 142, 74, 0.22);
   --loader-muted: #5B6B82;
   background: var(--loader-bg);
   color: var(--loader-fg);
@@ -26,22 +31,37 @@
 html[data-site-theme="classical"] .vw-loader {
   --loader-bg: #F6F3EC;
   --loader-fg: #003B73;
+  --loader-fg-mid: #0B4D8A;
+  --loader-secondary: #DFD9CA;
+  --loader-secondary-edge: #B8AF9B;
   --loader-accent: #C24D24;
+  --loader-flame-inner: #F6D59E;
+  --loader-line-track: rgba(194, 77, 36, 0.22);
   --loader-muted: #645E53;
 }
 
 html[data-site-theme="obsidian-champagne"] .vw-loader {
   --loader-bg: #F8F7F4;
   --loader-fg: #141619;
-  --loader-accent: #9A7432;
+  --loader-fg-mid: #2B3038;
+  --loader-secondary: #D7D4CC;
+  --loader-secondary-edge: #A39F95;
+  --loader-accent: #C49B54;
+  --loader-flame-inner: #E0BE7D;
+  --loader-line-track: rgba(196, 155, 84, 0.22);
   --loader-muted: #4B5563;
 }
 
 html[data-site-theme="emerald"] .vw-loader {
-  --loader-bg: #F8F6EF;
-  --loader-fg: #233B30;
-  --loader-accent: #9D7730;
-  --loader-muted: #536258;
+  --loader-bg: #F6F1E8;
+  --loader-fg: #0B2218;
+  --loader-fg-mid: #1D4935;
+  --loader-secondary: #D0D8D3;
+  --loader-secondary-edge: #96A89E;
+  --loader-accent: #C6A15B;
+  --loader-flame-inner: #DFBD76;
+  --loader-line-track: rgba(198, 161, 91, 0.24);
+  --loader-muted: #2D4A38;
 }
 
 .vw-loader-content {
@@ -66,7 +86,7 @@ html[data-site-theme="emerald"] .vw-loader {
   height: 1px;
   margin-top: 24px;
   overflow: hidden;
-  background: rgba(157, 119, 48, 0.24);
+  background: var(--loader-line-track);
 }
 
 .vw-loader-line::after {
@@ -81,7 +101,7 @@ html[data-site-theme="emerald"] .vw-loader {
 .vw-loader-status {
   margin: 13px 0 0;
   color: var(--loader-muted);
-  font-family: "DM Sans", "Segoe UI", sans-serif;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.16em;
@@ -110,7 +130,7 @@ html[data-site-theme="emerald"] .vw-loader {
   border: 1px solid var(--loader-fg);
   background: var(--loader-fg);
   color: var(--loader-bg);
-  font: 500 14px/1.4 "DM Sans", "Segoe UI", sans-serif;
+  font: 500 14px/1.4 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   cursor: pointer;
 }
 

@@ -2,6 +2,7 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { Wallet } from "lucide-react";
 import { motion } from "framer-motion";
+import { VeritasLogo } from "@/components/veritas-logo";
 
 interface MetallicCardProps {
   userName: string;
@@ -25,7 +26,7 @@ export function MetallicCard({
     >
       <Card className="wealth-card relative w-full aspect-[1.586/1] overflow-hidden rounded-2xl border-none shadow-2xl transition-transform duration-500 preserve-3d group hover:rotate-y-12">
         {/* Metallic Gradient Background */}
-        <div className="absolute inset-0 bg-gradient-to-br from-[#1a1a1a] via-[#333] to-[#0a0a0a] shadow-[inset_0_0_100px_rgba(255,255,255,0.05)]" />
+        <div className="absolute inset-0 bg-gradient-to-br from-[var(--site-brand)] via-[var(--site-brand-deep)] to-[#06090F] shadow-[inset_0_0_100px_rgba(255,255,255,0.05)]" />
         
         {/* Metallic Texture/Sheen */}
         <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')] opacity-10 mix-blend-overlay" />
@@ -36,7 +37,7 @@ export function MetallicCard({
           <div className="flex justify-between items-start">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-xl bg-white/10 backdrop-blur-md flex items-center justify-center border border-white/20 shadow-inner">
-                <img src="/veritas-logo.png" alt="Veritas Wealth logo" className="w-8 h-8 object-contain" />
+                <VeritasLogo tone="on-dark" label="Veritas Wealth logo" className="w-8 h-8" />
               </div>
               <div>
                 <h3 className="font-bold tracking-tighter text-lg leading-tight">VERITAS</h3>

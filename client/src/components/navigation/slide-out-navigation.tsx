@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { useClientControls } from "@/hooks/use-client-controls";
+import { VeritasLogo } from "@/components/veritas-logo";
 import "./slide-out-navigation.css";
 
 export const accountRoutes = [
@@ -95,7 +96,7 @@ export function DesktopSidebar({
     >
       <div className="min-h-[64px] flex items-center gap-3 px-2 border-b border-white/10 shrink-0">
         <span className="qd-brand-mark shrink-0">
-          <img src="/veritas-logo.png" alt="" />
+          <VeritasLogo tone="on-dark" decorative className="w-[34px] h-[34px]" />
         </span>
         <span className="qd-brand-copy">
           <strong>{portalName}</strong>
@@ -215,7 +216,9 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
           data-testid="sidebar-panel" aria-describedby={undefined}>
           <div className="qd-drawer-head">
             <div className="qd-brand">
-              <span className="qd-brand-mark"><img src="/veritas-logo.png" alt="" /></span>
+              <span className="qd-brand-mark">
+                <VeritasLogo tone="on-dark" decorative className="w-[34px] h-[34px]" />
+              </span>
               <span className="qd-brand-copy">
                 <DialogPrimitive.Title asChild><strong>{portalName}</strong></DialogPrimitive.Title>
                 <small>{portalTagline}</small>

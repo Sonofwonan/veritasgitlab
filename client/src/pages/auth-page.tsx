@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { BrandedLoader } from "@/components/branded-loader";
 import { SessionLoadError } from "@/components/session-load-error";
+import { VeritasLogo } from "@/components/veritas-logo";
 import { InfoTip } from "@/components/ui/info-tip";
 
 import {
@@ -166,7 +167,7 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
           <CheckCircle2 className="w-7 h-7 text-primary" />
         </div>
         <div className="space-y-2 max-w-sm mx-auto">
-          <h3 className="font-serif text-2xl">We have your application</h3>
+          <h3 className="font-sans font-semibold text-2xl">We have your application</h3>
           <p className="text-muted-foreground text-sm leading-relaxed">
             Someone from our team will review it and reach out within one to two business days. If approved, you will receive your Client ID and a one-time account setup link through a verified contact channel.
           </p>
@@ -185,7 +186,7 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
         {STEPS.map((s, i) => (
           <div key={s} className="flex items-center flex-1 last:flex-none">
             <div className={`flex items-center gap-2 ${i <= step ? "text-foreground" : "text-muted-foreground/40"}`}>
-              <span className={`font-mono-nums text-xs ${i < step ? "text-primary" : i === step ? "text-foreground" : "text-muted-foreground/30"}`}>
+              <span className={`font-sans tabular-nums text-xs font-semibold ${i < step ? "text-primary" : i === step ? "text-foreground" : "text-muted-foreground/30"}`}>
                 {i < step ? "✓" : `0${i + 1}`}
               </span>
               <span className="label-caps hidden sm:inline">{s}</span>
@@ -202,7 +203,7 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
         {/* Step 0 */}
         {step === 0 && (
           <div className="space-y-6">
-            <p className="font-serif text-xl">Tell us a bit about yourself</p>
+            <p className="font-sans font-semibold text-lg">Tell us a bit about yourself</p>
             <Field id="app-fullName" label="Full legal name" error={errors.fullName?.message}>
               <TextInput id="app-fullName" reg={register("fullName")} placeholder="As it appears on your ID" autoComplete="name" />
             </Field>
@@ -230,7 +231,7 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
         {/* Step 1 */}
         {step === 1 && (
           <div className="space-y-6">
-            <p className="font-serif text-xl">Where are you based?</p>
+            <p className="font-sans font-semibold text-lg">Where are you based?</p>
             <Field id="app-address" label="Street address" error={errors.address?.message}>
               <TextInput id="app-address" reg={register("address")} placeholder="Street address & suite" autoComplete="street-address" />
             </Field>
@@ -258,7 +259,7 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
         {/* Step 2 */}
         {step === 2 && (
           <div className="space-y-6">
-            <p className="font-serif text-xl">How do you like to invest?</p>
+            <p className="font-sans font-semibold text-lg">How do you like to invest?</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-6">
               <Field id="app-experience" label="Investment experience" error={errors.investmentExperience?.message}>
                 <SelectInput id="app-experience" reg={register("investmentExperience")} options={INVESTMENT_EXPERIENCE_OPTIONS} />
@@ -458,9 +459,9 @@ export default function AuthPage() {
             }}
             className="inline-flex items-center gap-3 mb-14 group"
           >
-            <img src="/veritas-logo.png" alt="Veritas Wealth crest" className="w-10 h-10 object-contain" />
+            <VeritasLogo tone="on-dark" label="Veritas Wealth crest" className="w-10 h-10" />
             <div>
-              <span className="font-serif text-lg font-medium tracking-tight text-white block leading-none">
+              <span className="font-sans text-base font-semibold tracking-tight text-white block leading-none">
                 Veritas Wealth
               </span>
               <span className="text-[10px] uppercase tracking-[0.22em] text-[var(--site-accent-on-dark)] mt-1 block">
@@ -473,10 +474,10 @@ export default function AuthPage() {
             <p className="text-[11px] uppercase tracking-[0.22em] text-[var(--site-accent-on-dark)] font-medium">
               Zurich · London · Singapore · New York
             </p>
-            <h1 className="font-serif leading-[1.05] text-white" style={{ fontSize: "clamp(2.1rem, 3.5vw, 2.85rem)" }}>
+            <h1 className="font-sans font-semibold tracking-tight leading-[1.08] text-white" style={{ fontSize: "clamp(2rem, 3.3vw, 2.75rem)" }}>
               Global wealth,<br />
               stewarded with<br />
-              <em className="text-[var(--site-accent-on-dark)]">precision</em> and care.
+              <span className="text-[var(--site-accent-on-dark)]">precision</span> and care.
             </h1>
             <p className="text-white/75 text-sm leading-relaxed">
               Cross-border private banking, segregated institutional custody, and multi-currency discretionary mandates built for international families and endowments.
@@ -492,7 +493,7 @@ export default function AuthPage() {
             { v: "Zero Lock-Up", l: "Liquid institutional access" },
           ].map(s => (
             <div key={s.l}>
-              <p className="font-mono-nums text-xl font-medium text-[var(--site-accent-on-dark)]">{s.v}</p>
+              <p className="font-sans tabular-nums text-xl font-semibold text-[var(--site-accent-on-dark)]">{s.v}</p>
               <p className="label-caps text-white/65 mt-1">{s.l}</p>
             </div>
           ))}
@@ -510,7 +511,7 @@ export default function AuthPage() {
             }}
             className="inline-flex items-center gap-2 text-xs font-medium text-ink/75 hover:text-ink transition-colors"
           >
-            <img src="/veritas-logo.png" alt="Veritas Wealth" className="w-6 h-6 object-contain lg:hidden" />
+            <VeritasLogo tone="on-light" className="w-6 h-6 lg:hidden" />
             <ArrowLeft className="w-3.5 h-3.5 hidden lg:inline" />
             <span>Veritas Home</span>
           </a>
@@ -532,7 +533,7 @@ export default function AuthPage() {
             <div className="space-y-10">
               <div>
                 <p className="label-caps text-[var(--site-accent-on-light)] mb-3">Private Client Wealth Portal</p>
-                <h2 className="font-serif text-display-md text-ink">{mfaRequired ? "One more step." : "Welcome back."}</h2>
+                <h2 className="font-sans font-semibold tracking-tight text-2xl sm:text-3xl text-ink">{mfaRequired ? "One more step." : "Welcome back."}</h2>
               </div>
 
               {passwordChanged && !mfaRequired && (
@@ -646,7 +647,7 @@ export default function AuthPage() {
                   <ArrowLeft className="w-3 h-3" /> Back to login
                 </button>
                 <p className="label-caps text-muted-foreground mb-3">Account application</p>
-                <h2 className="font-serif text-display-md">Apply for<br />membership.</h2>
+                <h2 className="font-sans font-semibold tracking-tight text-2xl sm:text-3xl">Apply for membership.</h2>
                 <p className="text-muted-foreground text-sm mt-3 leading-relaxed">
                   Fill in all three sections and your dedicated advisor will be in touch within one business day.
                 </p>
@@ -658,7 +659,7 @@ export default function AuthPage() {
 
         <div className="w-full max-w-md mx-auto pt-6 border-t border-ink/10 text-[11px] text-ink/55 flex items-center justify-between">
           <span>Encrypted multi-jurisdictional custody</span>
-          <span className="font-mono-nums">256-bit TLS · FIDO/TOTP</span>
+          <span className="font-sans tabular-nums font-medium">256-bit TLS · FIDO/TOTP</span>
         </div>
       </div>
     </div>

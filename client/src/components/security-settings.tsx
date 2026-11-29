@@ -678,7 +678,7 @@ export function SecuritySettings() {
                       </div>
                     )}
                   </div>
-                  <span className="shrink-0 font-mono text-xs tabular-nums text-slate-500 dark:text-muted-foreground">
+                  <span className="shrink-0 font-sans text-xs tabular-nums text-slate-500 dark:text-muted-foreground">
                     {formatActivityDate(item.createdAt)}
                   </span>
                 </div>

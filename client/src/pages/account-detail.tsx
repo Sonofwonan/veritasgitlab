@@ -105,7 +105,7 @@ export default function AccountDetailPage() {
           <div className="grid min-w-0 grid-cols-1 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] items-start gap-5 sm:gap-8">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-muted-foreground mb-1">{account.accountType}</p>
-              <h1 className="break-words font-serif text-2xl sm:text-3xl font-semibold leading-tight text-slate-900 dark:text-foreground">
+              <h1 className="break-words font-sans text-2xl sm:text-3xl font-semibold leading-tight text-slate-900 dark:text-foreground">
                 {accountLabel(account)}
               </h1>
               <p className="mt-1.5 font-mono text-xs tracking-wide text-slate-500 dark:text-muted-foreground">{maskAccountNumber(account.accountNumber)}</p>
@@ -156,7 +156,7 @@ export default function AccountDetailPage() {
               detailsTriggerRef.current?.focus();
             }}>
             <DialogHeader>
-              <DialogTitle className="font-serif text-xl">Account details</DialogTitle>
+              <DialogTitle className="font-sans font-semibold text-xl">Account details</DialogTitle>
               <DialogDescription className="text-xs">
                 Recorded account information. The application account number identifies this account within Veritas Wealth; it is not an external payment instruction.
               </DialogDescription>
@@ -229,7 +229,7 @@ export default function AccountDetailPage() {
                       <div className="min-w-0">
                         <p className="break-words text-sm font-medium leading-snug text-slate-900 dark:text-foreground transition-colors group-hover:text-[var(--site-brand)] dark:group-hover:text-primary">{transactionDescription(transaction.description,currency,transaction.transactionType)}</p>
                         <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-                          <span className="font-mono">{transactionDate(transaction.createdAt)}</span>
+                          <span className="font-sans tabular-nums">{transactionDate(transaction.createdAt)}</span>
                           <span className="px-1.5" aria-hidden="true">·</span>
                           <span className={cn("font-semibold capitalize", transaction.status === "pending" ? "text-amber-700 dark:text-amber-300" : "text-slate-500 dark:text-muted-foreground")}>
                             {transaction.status}
@@ -256,7 +256,7 @@ export default function AccountDetailPage() {
             <Dialog open={!!selectedTxn} onOpenChange={(open) => !open && setSelectedTxn(null)}>
               <DialogContent className="max-h-[90dvh] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-md border-slate-200 dark:border-border bg-white dark:bg-card">
                 <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2 font-serif text-xl">
+                  <DialogTitle className="flex items-center gap-2 font-sans font-semibold text-xl">
                     <Info className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                     Transaction Details
                   </DialogTitle>
@@ -289,7 +289,7 @@ export default function AccountDetailPage() {
                   </div>
                   <div className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Date</span>
-                    <span className="font-mono text-xs sm:text-right">{selectedTxn?.createdAt && transactionDate(selectedTxn.createdAt,true)}</span>
+                    <span className="font-sans tabular-nums text-xs sm:text-right">{selectedTxn?.createdAt && transactionDate(selectedTxn.createdAt,true)}</span>
                   </div>
                   {selectedTxn?.status === 'pending' && (
                     <div className="mt-2 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3">

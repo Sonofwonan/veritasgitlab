@@ -5,6 +5,7 @@ import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
 import { isTrustedOrigin } from "./security/origins";
+import { buildDynamicWebManifest } from "./meta-tags";
 
 const app = express();
 const httpServer = createServer(app);
@@ -125,6 +126,17 @@ app.use((req, res, next) => {
     }
     if (!res.headersSent) {
       res.status(status).json({ message });
+    }
+  });
+
+  app.get("/site.webmanifest", async (req, res, next) => {
+    try {
+      const manifest = await buildDynamicWebManifest(req);
+      res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache");
+      res.json(manifest);
+    } catch (err) {
+      next(err);
     }
   });
 

@@ -76,7 +76,7 @@ export default function TransactionsPage() {
     <LayoutShell>
       <section className="space-y-5" data-testid="transactions-page" aria-labelledby="transactions-title">
         <header className="px-0.5">
-          <h1 id="transactions-title" className="font-serif text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+          <h1 id="transactions-title" className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
             Transaction History
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
@@ -199,7 +199,7 @@ export default function TransactionsPage() {
                       data-testid={`transaction-row-${transaction.id}`}
                       className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[130px_minmax(0,1fr)_100px_minmax(150px,auto)] items-start md:items-center gap-x-4 gap-y-1 px-5 py-4 transition-colors hover:bg-slate-50/70 dark:hover:bg-muted/20"
                     >
-                      <div className="hidden md:block font-mono text-xs text-slate-500 dark:text-muted-foreground whitespace-nowrap">
+                      <div className="hidden md:block font-sans tabular-nums text-xs text-slate-500 dark:text-muted-foreground whitespace-nowrap">
                         {formattedDate}
                       </div>
 
@@ -211,7 +211,7 @@ export default function TransactionsPage() {
                           <span>{accountText}</span>
                           <span className="md:hidden">
                             <span aria-hidden="true"> · </span>
-                            <span className="font-mono">{formattedDate}</span>
+                            <span className="font-sans tabular-nums">{formattedDate}</span>
                             <span aria-hidden="true"> · </span>
                             <span className={cn("font-semibold capitalize", isPending ? "text-amber-700 dark:text-amber-300" : "text-slate-600 dark:text-muted-foreground")}>
                               {transaction.status}

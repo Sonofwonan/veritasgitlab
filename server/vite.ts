@@ -5,6 +5,7 @@ import viteConfig from "../vite.config";
 import fs from "fs";
 import path from "path";
 import { randomBytes } from "node:crypto";
+import { injectDynamicBrandAndSeo } from "./meta-tags";
 
 const viteLogger = createLogger();
 
@@ -52,7 +53,8 @@ export async function setupVite(server: Server, app: Express) {
         `src="/src/main.tsx"`,
         `src="/src/main.tsx?v=${randomBytes(6).toString("hex")}"`,
       );
-      const page = await vite.transformIndexHtml(url, template);
+      const transformed = await vite.transformIndexHtml(url, template);
+      const page = await injectDynamicBrandAndSeo(transformed, req);
       res.status(200).set({ "Content-Type": "text/html" }).end(page);
     } catch (e) {
       vite.ssrFixStacktrace(e as Error);

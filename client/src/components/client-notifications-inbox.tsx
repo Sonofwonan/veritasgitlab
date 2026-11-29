@@ -47,7 +47,7 @@ export function ClientNotificationsInbox() {
                 Private Client Message Center
               </h2>
               {unreadCount > 0 && (
-                <span className="rounded-full bg-[var(--site-brand)] dark:bg-primary px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
+                <span className="rounded-full bg-[var(--site-brand)] dark:bg-primary px-2 py-0.5 font-sans tabular-nums text-[11px] font-semibold text-white">
                   {unreadCount} new
                 </span>
               )}
@@ -112,7 +112,7 @@ export function ClientNotificationsInbox() {
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-mono text-[11px] text-slate-400">
+                    <span className="font-sans tabular-nums text-[11px] text-slate-400">
                       {new Date(item.createdAt).toLocaleString()}
                     </span>
                     {unread && (

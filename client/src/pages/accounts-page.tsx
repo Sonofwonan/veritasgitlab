@@ -228,7 +228,7 @@ export default function AccountsPage() {
               ? <div className="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950/40 flex items-center justify-center border border-emerald-200 dark:border-emerald-800/40"><CheckCircle2 className="w-6 h-6 text-emerald-700 dark:text-emerald-400" /></div>
               : <div className="w-12 h-12 rounded-full bg-rose-50 dark:bg-rose-950/40 flex items-center justify-center border border-rose-200 dark:border-rose-800/40"><AlertCircle className="w-6 h-6 text-rose-700 dark:text-rose-400" /></div>
             }
-            <DialogTitle className="text-xl font-serif text-center">{feedback?.title}</DialogTitle>
+            <DialogTitle className="text-xl font-sans font-semibold text-center">{feedback?.title}</DialogTitle>
             <DialogDescription className="text-slate-600 dark:text-muted-foreground text-center text-sm leading-relaxed">{feedback?.message}</DialogDescription>
           </DialogHeader>
           <DialogFooter className="sm:justify-center pt-1">
@@ -241,7 +241,7 @@ export default function AccountsPage() {
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
         <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto bg-white dark:bg-card border-slate-200 dark:border-border text-slate-900 dark:text-foreground">
           <DialogHeader>
-            <DialogTitle className="font-serif text-2xl text-slate-900 dark:text-foreground flex items-center gap-2">
+            <DialogTitle className="font-sans font-semibold text-2xl text-slate-900 dark:text-foreground flex items-center gap-2">
               Open Account
               <InfoTip
                 label="Account opening review details"
@@ -464,7 +464,7 @@ export default function AccountsPage() {
 
       {/* ── Page Header ───────────────────────────────────────────── */}
       <div className="px-0.5">
-        <h1 className="font-serif text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+        <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
           Accounts &amp; Custody
         </h1>
         <p className="text-xs text-slate-500 dark:text-muted-foreground mt-1">
@@ -672,7 +672,7 @@ export default function AccountsPage() {
                   <div className="flex items-center gap-2">
                     <Icon className={cn('w-4 h-4', color)} />
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">{label}</h2>
-                    <span className="text-xs text-slate-500 dark:text-muted-foreground font-mono">· {items.length}</span>
+                    <span className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">· {items.length}</span>
                   </div>
                 </div>
 
@@ -770,7 +770,7 @@ export default function AccountsPage() {
             <FileText className="w-4 h-4 text-slate-500 dark:text-muted-foreground" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Account Requests</h2>
             {accountRequests && (
-              <span className="text-xs text-slate-500 dark:text-muted-foreground font-mono">· {accountRequests.length}</span>
+              <span className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">· {accountRequests.length}</span>
             )}
             <InfoTip
               label="Account requests status"
@@ -843,7 +843,7 @@ export default function AccountsPage() {
                       </p>
                     )}
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-muted-foreground font-mono whitespace-nowrap shrink-0">
+                  <div className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums whitespace-nowrap shrink-0">
                     {new Date(reqItem.createdAt).toLocaleDateString("en-CA")}
                   </div>
                 </div>

@@ -80,7 +80,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               {platform.portalName} · Scheduled Maintenance
             </span>
           </div>
-          <h1 className="font-serif text-3xl font-semibold text-white">Portal Temporarily Paused</h1>
+          <h1 className="font-sans text-3xl font-semibold text-white">Portal Temporarily Paused</h1>
           <p className="text-sm text-white/80 leading-relaxed">
             {platform.maintenanceMessage}
           </p>
@@ -178,7 +178,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
       <Dialog open={showWarning} onOpenChange={(open) => { if (!open) dismiss(); }}>
         <DialogContent className="w-[calc(100vw-2rem)] sm:max-w-sm border-slate-200 dark:border-border bg-white dark:bg-card text-slate-900 dark:text-foreground">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-serif text-xl text-slate-900 dark:text-foreground">
+            <DialogTitle className="flex items-center gap-2 font-sans font-semibold text-xl text-slate-900 dark:text-foreground">
               <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400" />
               Session Expiring
             </DialogTitle>
