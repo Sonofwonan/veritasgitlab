@@ -46,16 +46,16 @@ export default {
           foreground: "hsl(var(--card-foreground) / <alpha-value>)",
         },
         ink: {
-          DEFAULT: "#0E1A12",
-          light: "#2D4A38",
+          DEFAULT: "rgb(var(--site-ink-rgb) / <alpha-value>)",
+          light: "rgb(var(--site-ink-light-rgb) / <alpha-value>)",
         },
         gold: {
-          DEFAULT: "#C6A15B",
-          light: "#DFBD76",
+          DEFAULT: "rgb(var(--site-accent-rgb) / <alpha-value>)",
+          light: "rgb(var(--site-accent-light-rgb) / <alpha-value>)",
         },
         cream: {
-          DEFAULT: "#F6F1E8",
-          dark: "#ECE6D8",
+          DEFAULT: "rgb(var(--site-canvas-rgb) / <alpha-value>)",
+          dark: "rgb(var(--site-canvas-alt-rgb) / <alpha-value>)",
         },
       },
       borderRadius: {

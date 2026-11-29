@@ -14,6 +14,7 @@ import {
   listClientActiveSessions,
   rateLimit,
   recordComplianceAudit,
+  resolveEffective2faPolicy,
   revokeSessions,
   revokeSingleClientSession,
   safeUser,
@@ -102,11 +103,19 @@ export function registerSecurityRoutes(app: Express) {
   };
   app.get(securityPaths.status, authenticated, securityHandler(async (req, res) => {
     const user = req.user as User;
-    const state = await getSecurity(user.id);
+    const [state, policy] = await Promise.all([getSecurity(user.id), resolveEffective2faPolicy(user.id)]);
     const { rows: [codes] } = hasDatabaseConfig
       ? await pool.query("SELECT COUNT(*)::INTEGER AS count FROM client_security_recovery WHERE user_id=$1 AND consumed_at IS NULL", [user.id])
       : { rows: [{ count: 0 }] };
-    res.json({ twoFactorEnabled: state.mfa_enabled, setupRequired: user.twoFactorEnabled && !state.mfa_enabled, recoveryCodesRemaining: codes.count });
+    res.json({
+      twoFactorEnabled: state.mfa_enabled,
+      setupRequired: user.twoFactorEnabled && !state.mfa_enabled,
+      recoveryCodesRemaining: codes.count,
+      totpToleranceSeconds: policy.totpToleranceSeconds,
+      challengeTtlMinutes: policy.challengeTtlMinutes,
+      setupTtlMinutes: policy.setupTtlMinutes,
+      sessionTtlHours: policy.sessionTtlHours,
+    });
   }));
 
   const sensitive = [authenticated, securityOrigin];
@@ -147,10 +156,11 @@ export function registerSecurityRoutes(app: Express) {
     const encrypted = encryptSecret(secret, user.id);
     const uri = generateURI({ secret, issuer: "Veritas Wealth", label: user.clientRef || String(user.id) });
     const qrCodeDataUrl = await QRCode.toDataURL(uri);
+    const policy = await resolveEffective2faPolicy(user.id);
     const expiresAt = await withSecurity(user.id, async (db, state, current) => {
       if (!await comparePasswords(currentPassword, current.password)) throw new SecurityError(400, "Your current password is incorrect.");
       if (state.mfa_enabled) throw new SecurityError(409, "Two-factor authentication is already enabled.");
-      const setupTtlMinutes = Math.max(10, Number(state.mfa_setup_ttl_minutes || 10));
+      const setupTtlMinutes = Math.max(2, Number(policy.setupTtlMinutes || 10));
       const nextExpiresAt = new Date(Date.now() + setupTtlMinutes * 60 * 1000);
       await db.query("UPDATE client_security SET pending_secret=$2,pending_expires=$3,pending_session=$4 WHERE user_id=$1", [user.id, encrypted, nextExpiresAt, digest(req.sessionID)]);
       await audit(db, user.id, "mfa_setup_started", {
@@ -170,6 +180,7 @@ export function registerSecurityRoutes(app: Express) {
     const { code } = z.object({ code: z.string().trim().regex(/^\d{6}$/, "Enter the six-digit code from your app.") }).strict().parse(req.body);
     const user = req.user as User;
     await rateLimit(`security:${user.id}`);
+    const policy = await resolveEffective2faPolicy(user.id);
     // Recovery sets are issued only by an administrator after a client request.
     const codes: string[] = [];
     const version = await withSecurity(user.id, async (db, state) => {
@@ -177,7 +188,13 @@ export function registerSecurityRoutes(app: Express) {
           state.pending_expires.getTime() <= Date.now() || state.pending_session !== digest(req.sessionID)) {
         throw new SecurityError(400, "Setup has expired. Please start again.");
       }
-      const step = await verifyTotp(decryptSecret(state.pending_secret, user.id), code);
+      const step = await verifyTotp(
+        decryptSecret(state.pending_secret, user.id),
+        code,
+        -1,
+        Math.floor(Date.now() / 1000),
+        policy.totpToleranceSeconds,
+      );
       if (step === null) throw new SecurityError(400, "Enter a valid code from your authenticator app.");
       await db.query("UPDATE client_security SET mfa_enabled=TRUE,secret=pending_secret,last_totp_step=$2,version=version+1,pending_secret=NULL,pending_expires=NULL,pending_session=NULL WHERE user_id=$1", [user.id, step]);
       await db.query("UPDATE users SET two_factor_enabled=TRUE WHERE id=$1", [user.id]);

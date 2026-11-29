@@ -101,7 +101,7 @@ export default function AccountDetailPage() {
         </Button>
 
         {/* Account Overview Card */}
-        <section className="bg-white dark:bg-card border border-slate-200/90 dark:border-border border-t-2 border-t-[#C6A15B]/80 rounded-lg p-5 sm:p-7 shadow-xs">
+        <section className="bg-white dark:bg-card border border-slate-200/90 dark:border-border border-t-2 border-t-[var(--site-accent)]/80 rounded-lg p-5 sm:p-7 shadow-xs">
           <div className="grid min-w-0 grid-cols-1 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] items-start gap-5 sm:gap-8">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-muted-foreground mb-1">{account.accountType}</p>
@@ -176,7 +176,7 @@ export default function AccountDetailPage() {
                 </div>
               ))}
             </div>
-            <Button onClick={() => setDetailsOpen(false)} className="w-full bg-[#0B2218] hover:bg-[#133526] text-white rounded-md">Close</Button>
+            <Button onClick={() => setDetailsOpen(false)} className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md">Close</Button>
           </DialogContent>
         </Dialog>
 
@@ -227,7 +227,7 @@ export default function AccountDetailPage() {
                       }}
                     >
                       <div className="min-w-0">
-                        <p className="break-words text-sm font-medium leading-snug text-slate-900 dark:text-foreground transition-colors group-hover:text-[#0B2218] dark:group-hover:text-primary">{transactionDescription(transaction.description,currency,transaction.transactionType)}</p>
+                        <p className="break-words text-sm font-medium leading-snug text-slate-900 dark:text-foreground transition-colors group-hover:text-[var(--site-brand)] dark:group-hover:text-primary">{transactionDescription(transaction.description,currency,transaction.transactionType)}</p>
                         <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
                           <span className="font-mono">{transactionDate(transaction.createdAt)}</span>
                           <span className="px-1.5" aria-hidden="true">·</span>
@@ -257,7 +257,7 @@ export default function AccountDetailPage() {
               <DialogContent className="max-h-[90dvh] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-md border-slate-200 dark:border-border bg-white dark:bg-card">
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2 font-serif text-xl">
-                    <Info className="w-4 h-4 text-[#0B2218] dark:text-primary" />
+                    <Info className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                     Transaction Details
                   </DialogTitle>
                   <DialogDescription className="text-xs">
@@ -300,7 +300,7 @@ export default function AccountDetailPage() {
                     </div>
                   )}
                 </div>
-                <Button onClick={() => setSelectedTxn(null)} className="w-full bg-[#0B2218] hover:bg-[#133526] text-white rounded-md">
+                <Button onClick={() => setSelectedTxn(null)} className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md">
                   Close
                 </Button>
               </DialogContent>

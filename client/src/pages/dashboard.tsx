@@ -150,7 +150,7 @@ export default function DashboardPage() {
           <DialogContent className="w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[88dvh] overflow-y-auto border-slate-200 dark:border-border bg-white dark:bg-card text-slate-900 dark:text-foreground">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 font-serif text-xl">
-                <Info className="w-4 h-4 text-[#0B2218] dark:text-primary" />
+                <Info className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
                 Transaction Detail
               </DialogTitle>
               <DialogDescription className="text-slate-500 font-mono text-xs">
@@ -200,7 +200,7 @@ export default function DashboardPage() {
                 </p>
               </div>
             )}
-            <Button onClick={() => setSelectedTxn(null)} className="w-full bg-[#0B2218] hover:bg-[#133526] text-white rounded-md font-medium">
+            <Button onClick={() => setSelectedTxn(null)} className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md font-medium">
               Close
             </Button>
           </DialogContent>
@@ -221,7 +221,7 @@ export default function DashboardPage() {
         {/* ── Portfolio Summary Card (Crisp White Private Bank) ───────────── */}
         <section
           aria-label="Portfolio summary"
-          className="bg-white dark:bg-card border border-slate-200/90 dark:border-border border-t-2 border-t-[#C6A15B]/80 rounded-lg shadow-xs overflow-hidden"
+          className="bg-white dark:bg-card border border-slate-200/90 dark:border-border border-t-2 border-t-[var(--site-accent)]/80 rounded-lg shadow-xs overflow-hidden"
         >
           <div className="px-5 sm:px-7 py-5 sm:py-6 border-b border-slate-100 dark:border-border space-y-5">
             <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-5">
@@ -292,7 +292,7 @@ export default function DashboardPage() {
                         isDepositLocked
                           ? "bg-slate-100 dark:bg-muted/40 border-slate-200 dark:border-border text-slate-400 dark:text-muted-foreground cursor-not-allowed"
                           : isPrimary
-                            ? "bg-[#0B2218] hover:bg-[#133526] border-[#0B2218] text-white"
+                            ? "bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] border-[var(--site-brand)] text-white"
                             : "bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted border-slate-200 dark:border-border text-slate-800 dark:text-foreground"
                       )}
                       data-testid={`button-quick-${label.toLowerCase()}`}
@@ -313,24 +313,24 @@ export default function DashboardPage() {
                   <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-muted overflow-hidden flex">
                     {cashPct > 0 && (
                       <div
-                        className="h-full bg-[#0B2218] dark:bg-emerald-500 transition-all"
+                        className="h-full bg-[var(--site-brand)] dark:bg-primary transition-all"
                         style={{ width: `${cashPct}%` }}
                       />
                     )}
                     {investPct > 0 && (
                       <div
-                        className="h-full bg-[#C6A15B] transition-all"
+                        className="h-full bg-[var(--site-accent)] transition-all"
                         style={{ width: `${investPct}%` }}
                       />
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-500 dark:text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5 tabular-nums">
-                      <span className="w-2 h-2 rounded-xs bg-[#0B2218] dark:bg-emerald-500 shrink-0" aria-hidden="true" />
+                      <span className="w-2 h-2 rounded-xs bg-[var(--site-brand)] dark:bg-primary shrink-0" aria-hidden="true" />
                       Liquid cash {cashPct}%
                     </span>
                     <span className="inline-flex items-center gap-1.5 tabular-nums">
-                      <span className="w-2 h-2 rounded-xs bg-[#C6A15B] shrink-0" aria-hidden="true" />
+                      <span className="w-2 h-2 rounded-xs bg-[var(--site-accent)] shrink-0" aria-hidden="true" />
                       Investments {investPct}%
                     </span>
                   </div>
@@ -417,24 +417,24 @@ export default function DashboardPage() {
             ? "bg-violet-50 border-violet-300"
             : stage === 2
               ? "bg-amber-50 border-amber-300"
-              : "bg-[#0B2218] border-[#163830]";
+              : "bg-[var(--site-brand)] border-[var(--site-brand-border)]";
           const iconBg = stage === 3 ? "bg-violet-200" : stage === 2 ? "bg-amber-200" : "bg-white/10";
           const iconEl = stage >= 2
             ? <Lock className={`w-4 h-4 ${stage === 3 ? "text-violet-700" : "text-amber-700"}`} />
             : <Building2 className="w-4 h-4 text-white/85" />;
           const titleColor = stage === 3 ? "text-violet-900" : stage === 2 ? "text-amber-800" : "text-white";
-          const statusColor = stage === 3 ? "text-violet-700" : stage === 2 ? "text-amber-700" : "text-[#DFBD76]";
+          const statusColor = stage === 3 ? "text-violet-700" : stage === 2 ? "text-amber-700" : "text-[var(--site-accent-on-dark)]";
           const badgeLabel = stage === 0 ? "Pending Review" : stage === 1 ? "Under Review" : stage === 2 ? (isCash ? "Liquidating" : "Processing") : "Portfolio Transmission";
           const bodyColor = stage === 3 ? "text-violet-800/85" : stage === 2 ? "text-amber-800/85" : "text-white/75";
           const strongColor = stage === 3 ? "text-violet-950" : stage === 2 ? "text-amber-950" : "text-white";
-          const dotActive = stage === 3 ? "bg-violet-500" : stage === 2 ? "bg-amber-500" : "bg-[#DFBD76]";
+          const dotActive = stage === 3 ? "bg-violet-500" : stage === 2 ? "bg-amber-500" : "bg-[var(--site-accent-on-dark)]";
           const dotInactive = onDark ? "bg-white/25" : stage === 3 ? "bg-violet-200" : "bg-amber-200";
-          const labelActive = stage === 3 ? "text-violet-700" : stage === 2 ? "text-amber-700" : "text-[#DFBD76]";
+          const labelActive = stage === 3 ? "text-violet-700" : stage === 2 ? "text-amber-700" : "text-[var(--site-accent-on-dark)]";
           const labelInactive = onDark ? "text-white/45" : stage === 3 ? "text-violet-400" : "text-amber-500";
-          const lineActive = stage === 3 ? "bg-violet-300" : stage === 2 ? "bg-amber-300" : "bg-[#DFBD76]/55";
+          const lineActive = stage === 3 ? "bg-violet-300" : stage === 2 ? "bg-amber-300" : "bg-[var(--site-accent-on-dark)]/55";
           const lineInactive = onDark ? "bg-white/15" : stage === 3 ? "bg-violet-200/50" : "bg-amber-200/50";
           const completionBg = stage === 3 ? "bg-violet-100 border border-violet-300" : stage === 2 ? "bg-amber-100 border border-amber-300" : "bg-white/10 border border-white/15";
-          const clockColor = stage === 3 ? "text-violet-600" : stage === 2 ? "text-amber-600" : "text-[#DFBD76]";
+          const clockColor = stage === 3 ? "text-violet-600" : stage === 2 ? "text-amber-600" : "text-[var(--site-accent-on-dark)]";
           const completionLabel = stage === 3 ? "text-violet-700" : stage === 2 ? "text-amber-700" : "text-white/65";
           const completionValue = stage === 3 ? "text-violet-900" : stage === 2 ? "text-amber-900" : "text-white";
           const viewColor = stage === 3 ? "text-violet-800 hover:text-violet-950" : stage === 2 ? "text-amber-800 hover:text-amber-950" : "text-white/70 hover:text-white";
@@ -515,7 +515,7 @@ export default function DashboardPage() {
             <h2 className="font-sans text-sm font-semibold text-slate-900 dark:text-foreground">Accounts</h2>
             <button
               type="button"
-              className="text-xs font-medium text-[#0B2218] dark:text-primary hover:underline inline-flex items-center gap-0.5"
+              className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline inline-flex items-center gap-0.5"
               onClick={() => setLocation('/accounts')}
             >
               View all <ChevronRight className="w-3.5 h-3.5" />
@@ -541,7 +541,7 @@ export default function DashboardPage() {
                   <button
                     type="button"
                     key={acc.id}
-                    className="w-full text-left bg-white dark:bg-card border border-slate-200/90 dark:border-border hover:border-[#0B2218]/35 dark:hover:border-primary/40 rounded-lg p-5 transition-colors group shadow-xs flex flex-col justify-between gap-4"
+                    className="w-full text-left bg-white dark:bg-card border border-slate-200/90 dark:border-border hover:border-[var(--site-brand)]/35 dark:hover:border-primary/40 rounded-lg p-5 transition-colors group shadow-xs flex flex-col justify-between gap-4"
                     onClick={() => setLocation(`/accounts/${acc.id}`)}
                     data-testid={`dash-account-${acc.id}`}
                   >
@@ -557,7 +557,7 @@ export default function DashboardPage() {
                           {maskAccountNumber(acc.accountNumber)}
                         </p>
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-300 dark:text-muted-foreground/40 group-hover:text-[#0B2218] dark:group-hover:text-foreground transition-colors mt-0.5" />
+                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-300 dark:text-muted-foreground/40 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground transition-colors mt-0.5" />
                     </div>
                     <div className="pt-3 border-t border-slate-100 dark:border-border/60 flex items-baseline justify-between gap-3">
                       <span className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground">Balance</span>
@@ -595,7 +595,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 data-testid="view-transaction-history"
-                className="text-xs font-medium text-[#0B2218] dark:text-primary hover:underline inline-flex items-center gap-0.5 shrink-0"
+                className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline inline-flex items-center gap-0.5 shrink-0"
                 onClick={() => setLocation('/transactions')}
               >
                 View all <ChevronRight className="w-3.5 h-3.5" />
@@ -692,7 +692,7 @@ export default function DashboardPage() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="text-xs text-[#0B2218] dark:text-primary hover:bg-slate-100 dark:hover:bg-primary/5 gap-1"
+                  className="text-xs text-[var(--site-brand)] dark:text-primary hover:bg-slate-100 dark:hover:bg-primary/5 gap-1"
                   data-funds-action=""
                   onClick={() => setLocation('/investments')}
                 >

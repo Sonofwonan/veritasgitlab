@@ -53,13 +53,13 @@ export function FundsActionDialog({
             <Button
               type="button"
               onClick={retry}
-              className="w-full sm:w-auto sm:min-w-24 bg-[#0B2218] hover:bg-[#123324] text-white"
+              className="w-full sm:w-auto sm:min-w-24 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
             >
               Retry
             </Button>
           )}
           {!retry && message.includes("advisor") && (
-            <Button asChild className="w-full sm:w-auto bg-[#0B2218] hover:bg-[#123324] text-white">
+            <Button asChild className="w-full sm:w-auto bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white">
               <a href="mailto:veritaswealth@accountant.com">Contact advisor</a>
             </Button>
           )}

@@ -44,6 +44,7 @@ import {
   recordComplianceAudit,
   revokeSessions,
   revokeSingleClientSession,
+  syncGlobalMfaDefaults,
 } from "./security/store";
 import { formatComplianceAuditCsv } from "./security/audit-context";
 import { accountLabel } from "@shared/account-display";
@@ -162,12 +163,27 @@ export async function ensureAdminControlTables(pool: Pool): Promise<void> {
 
 export async function getPlatformSettings(pool: Pool): Promise<PlatformSettings> {
   if (!hasDatabaseConfig) {
+    syncGlobalMfaDefaults({
+      totpToleranceSeconds: memoryPlatformSettings.twoFactorCodeToleranceSeconds,
+      challengeTtlMinutes: memoryPlatformSettings.defaultMfaChallengeTtlMinutes,
+      setupTtlMinutes: memoryPlatformSettings.defaultMfaSetupTtlMinutes,
+      sessionTtlHours: memoryPlatformSettings.defaultMfaSessionTtlHours,
+    });
     return { ...memoryPlatformSettings };
   }
   try {
     const { rows } = await pool.query(`SELECT settings_json FROM platform_settings WHERE id = 1`);
-    if (rows.length === 0) return { ...DEFAULT_PLATFORM_SETTINGS };
-    return safeJsonParse(rows[0].settings_json, platformSettingsSchema, DEFAULT_PLATFORM_SETTINGS);
+    const resolved =
+      rows.length === 0
+        ? { ...DEFAULT_PLATFORM_SETTINGS }
+        : safeJsonParse(rows[0].settings_json, platformSettingsSchema, DEFAULT_PLATFORM_SETTINGS);
+    syncGlobalMfaDefaults({
+      totpToleranceSeconds: resolved.twoFactorCodeToleranceSeconds,
+      challengeTtlMinutes: resolved.defaultMfaChallengeTtlMinutes,
+      setupTtlMinutes: resolved.defaultMfaSetupTtlMinutes,
+      sessionTtlHours: resolved.defaultMfaSessionTtlHours,
+    });
+    return resolved;
   } catch {
     return { ...memoryPlatformSettings };
   }
@@ -180,6 +196,12 @@ export async function updatePlatformSettings(
 ): Promise<PlatformSettings> {
   const current = await getPlatformSettings(pool);
   const merged = platformSettingsSchema.parse({ ...current, ...patch });
+  syncGlobalMfaDefaults({
+    totpToleranceSeconds: merged.twoFactorCodeToleranceSeconds,
+    challengeTtlMinutes: merged.defaultMfaChallengeTtlMinutes,
+    setupTtlMinutes: merged.defaultMfaSetupTtlMinutes,
+    sessionTtlHours: merged.defaultMfaSessionTtlHours,
+  });
   if (!hasDatabaseConfig) {
     memoryPlatformSettings = merged;
     return merged;
@@ -393,9 +415,17 @@ export function getMemoryUserDetails(userId: number) {
       version: 1,
       hasPendingSetup: false,
       pendingSetupExpiresAt: null,
-      challengeTtlMinutes: 5,
-      setupTtlMinutes: 10,
-      sessionTtlHours: 8,
+      challengeTtlMinutes: memoryPlatformSettings.defaultMfaChallengeTtlMinutes,
+      setupTtlMinutes: memoryPlatformSettings.defaultMfaSetupTtlMinutes,
+      sessionTtlHours: memoryPlatformSettings.defaultMfaSessionTtlHours,
+      totpToleranceSeconds: memoryPlatformSettings.twoFactorCodeToleranceSeconds,
+      usingPlatformDefaults: true,
+      overrides: {
+        challengeTtlMinutes: null,
+        setupTtlMinutes: null,
+        sessionTtlHours: null,
+        totpToleranceSeconds: null,
+      },
       events: [],
       recoveryRequests: [],
       setupTokens: [],
@@ -1172,22 +1202,26 @@ export function registerAdminControlRoutes(
     try {
       const input = z
         .object({
-          challengeTtlMinutes: z.coerce.number().int().min(5).max(1440).optional(),
-          setupTtlMinutes: z.coerce.number().int().min(10).max(10080).optional(),
+          challengeTtlMinutes: z.coerce.number().int().min(1).max(1440).optional(),
+          setupTtlMinutes: z.coerce.number().int().min(2).max(10080).optional(),
           sessionTtlHours: z.coerce.number().int().min(1).max(720).optional(),
-          extendPendingSetupMinutes: z.coerce.number().int().min(5).max(10080).optional(),
-          extendPendingChallengeMinutes: z.coerce.number().int().min(5).max(1440).optional(),
+          totpToleranceSeconds: z.coerce.number().int().min(30).max(300).nullable().optional(),
+          usePlatformDefaults: z.boolean().optional(),
+          extendPendingSetupMinutes: z.coerce.number().int().min(1).max(10080).optional(),
+          extendPendingChallengeMinutes: z.coerce.number().int().min(1).max(1440).optional(),
           reason: z.string().trim().max(300).optional(),
         })
         .strict()
         .refine(
           (val) =>
+            val.usePlatformDefaults === true ||
             val.challengeTtlMinutes !== undefined ||
             val.setupTtlMinutes !== undefined ||
             val.sessionTtlHours !== undefined ||
+            val.totpToleranceSeconds !== undefined ||
             val.extendPendingSetupMinutes !== undefined ||
             val.extendPendingChallengeMinutes !== undefined,
-          { message: "Specify at least one 2FA expiration setting or extension duration." },
+          { message: "Specify at least one 2FA expiration setting, TOTP window, or extension duration." },
         )
         .parse(req.body);
 
@@ -1210,6 +1244,8 @@ export function registerAdminControlRoutes(
           challengeTtlMinutes: result.challengeTtlMinutes,
           setupTtlMinutes: result.setupTtlMinutes,
           sessionTtlHours: result.sessionTtlHours,
+          totpToleranceSeconds: result.totpToleranceSeconds,
+          usingPlatformDefaults: result.usingPlatformDefaults,
           extendPendingSetupMinutes: input.extendPendingSetupMinutes ?? null,
           extendPendingChallengeMinutes: input.extendPendingChallengeMinutes ?? null,
           extendedPendingChallenges: result.extendedPendingChallenges,
@@ -1221,7 +1257,7 @@ export function registerAdminControlRoutes(
         pool,
         userId,
         "2fa_expiration_extended",
-        `Login 2FA code window ${result.challengeTtlMinutes}m · Enrollment setup window ${result.setupTtlMinutes}m · Verified session ${result.sessionTtlHours}h`,
+        `Authenticator code validity ±${result.totpToleranceSeconds}s · Login 2FA code window ${result.challengeTtlMinutes}m · Enrollment setup window ${result.setupTtlMinutes}m · Verified session ${result.sessionTtlHours}h`,
         staffActorLabel(req),
       );
       return res.json({ ok: true, ...result });

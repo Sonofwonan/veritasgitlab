@@ -13,6 +13,27 @@ export type SecurityState = {
   mfa_challenge_ttl_minutes: number;
   mfa_setup_ttl_minutes: number;
   mfa_session_ttl_hours: number;
+  mfa_challenge_ttl_override?: number | null;
+  mfa_setup_ttl_override?: number | null;
+  mfa_session_ttl_override?: number | null;
+  mfa_totp_tolerance_override?: number | null;
+};
+
+export type GlobalMfaDefaults = {
+  totpToleranceSeconds: number;
+  challengeTtlMinutes: number;
+  setupTtlMinutes: number;
+  sessionTtlHours: number;
+};
+
+export type Effective2faPolicy = GlobalMfaDefaults & {
+  usingPlatformDefaults: boolean;
+  overrides: {
+    challengeTtlMinutes: number | null;
+    setupTtlMinutes: number | null;
+    sessionTtlHours: number | null;
+    totpToleranceSeconds: number | null;
+  };
 };
 
 export type AuditOptions = {
@@ -54,11 +75,47 @@ const memoryActiveSessions = new Map<string, MemoryActiveSession>();
 const memoryRevokedSessionDigests = new Map<string, number>();
 const lastTouchBySession = new Map<string, number>();
 const memorySecurityPolicies = new Map<number, {
-  challengeTtlMinutes: number;
-  setupTtlMinutes: number;
-  sessionTtlHours: number;
+  challengeTtlMinutes: number | null;
+  setupTtlMinutes: number | null;
+  sessionTtlHours: number | null;
+  totpToleranceSeconds: number | null;
   pendingSetupExpiresAt: string | null;
 }>();
+
+let globalMfaDefaultsCache: GlobalMfaDefaults = {
+  totpToleranceSeconds: 60,
+  challengeTtlMinutes: 5,
+  setupTtlMinutes: 10,
+  sessionTtlHours: 8,
+};
+
+export function syncGlobalMfaDefaults(next: Partial<GlobalMfaDefaults>) {
+  globalMfaDefaultsCache = {
+    totpToleranceSeconds: Math.min(300, Math.max(30, Math.floor(Number(next.totpToleranceSeconds ?? globalMfaDefaultsCache.totpToleranceSeconds) || 60))),
+    challengeTtlMinutes: Math.min(1440, Math.max(1, Math.floor(Number(next.challengeTtlMinutes ?? globalMfaDefaultsCache.challengeTtlMinutes) || 5))),
+    setupTtlMinutes: Math.min(10080, Math.max(2, Math.floor(Number(next.setupTtlMinutes ?? globalMfaDefaultsCache.setupTtlMinutes) || 10))),
+    sessionTtlHours: Math.min(720, Math.max(1, Math.floor(Number(next.sessionTtlHours ?? globalMfaDefaultsCache.sessionTtlHours) || 8))),
+  };
+}
+
+export async function getGlobalMfaDefaults(): Promise<GlobalMfaDefaults> {
+  if (!hasDatabaseConfig) return { ...globalMfaDefaultsCache };
+  try {
+    const { rows } = await pool.query(`SELECT settings_json FROM platform_settings WHERE id = 1`);
+    if (rows[0]?.settings_json) {
+      const parsed = JSON.parse(rows[0].settings_json);
+      syncGlobalMfaDefaults({
+        totpToleranceSeconds: parsed?.twoFactorCodeToleranceSeconds,
+        challengeTtlMinutes: parsed?.defaultMfaChallengeTtlMinutes,
+        setupTtlMinutes: parsed?.defaultMfaSetupTtlMinutes,
+        sessionTtlHours: parsed?.defaultMfaSessionTtlHours,
+      });
+    }
+  } catch {
+    // Ignore when platform_settings is not yet initialized; fall back to cached defaults.
+  }
+  return { ...globalMfaDefaultsCache };
+}
 
 const CLIENT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const SESSION_TOUCH_INTERVAL_MS = 60 * 1000;
@@ -102,6 +159,10 @@ export async function initializeSecurity() {
     ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_challenge_ttl_minutes INTEGER NOT NULL DEFAULT 5;
     ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_setup_ttl_minutes INTEGER NOT NULL DEFAULT 10;
     ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_session_ttl_hours INTEGER NOT NULL DEFAULT 8;
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_challenge_ttl_override INTEGER;
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_setup_ttl_override INTEGER;
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_session_ttl_override INTEGER;
+    ALTER TABLE client_security ADD COLUMN IF NOT EXISTS mfa_totp_tolerance_override INTEGER;
     CREATE TABLE IF NOT EXISTS client_security_recovery (
       id BIGSERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -188,6 +249,7 @@ export async function initializeSecurity() {
 
 export async function getSecurity(userId: number): Promise<SecurityState> {
   const mem = memorySecurityPolicies.get(userId);
+  const globalDefaults = await getGlobalMfaDefaults();
   const defaults: SecurityState = {
     user_id: userId,
     version: 0,
@@ -197,9 +259,13 @@ export async function getSecurity(userId: number): Promise<SecurityState> {
     pending_secret: null,
     pending_expires: mem?.pendingSetupExpiresAt ? new Date(mem.pendingSetupExpiresAt) : null,
     pending_session: null,
-    mfa_challenge_ttl_minutes: mem?.challengeTtlMinutes ?? 5,
-    mfa_setup_ttl_minutes: mem?.setupTtlMinutes ?? 10,
-    mfa_session_ttl_hours: mem?.sessionTtlHours ?? 8,
+    mfa_challenge_ttl_minutes: mem?.challengeTtlMinutes ?? globalDefaults.challengeTtlMinutes,
+    mfa_setup_ttl_minutes: mem?.setupTtlMinutes ?? globalDefaults.setupTtlMinutes,
+    mfa_session_ttl_hours: mem?.sessionTtlHours ?? globalDefaults.sessionTtlHours,
+    mfa_challenge_ttl_override: mem?.challengeTtlMinutes ?? null,
+    mfa_setup_ttl_override: mem?.setupTtlMinutes ?? null,
+    mfa_session_ttl_override: mem?.sessionTtlHours ?? null,
+    mfa_totp_tolerance_override: mem?.totpToleranceSeconds ?? null,
   };
   if (!hasDatabaseConfig) {
     return defaults;
@@ -207,11 +273,42 @@ export async function getSecurity(userId: number): Promise<SecurityState> {
   const result = await pool.query("SELECT * FROM client_security WHERE user_id=$1", [userId]);
   const row = result.rows[0];
   if (!row) return defaults;
+  const challengeOverride = row.mfa_challenge_ttl_override != null ? Number(row.mfa_challenge_ttl_override) : null;
+  const setupOverride = row.mfa_setup_ttl_override != null ? Number(row.mfa_setup_ttl_override) : null;
+  const sessionOverride = row.mfa_session_ttl_override != null ? Number(row.mfa_session_ttl_override) : null;
+  const totpOverride = row.mfa_totp_tolerance_override != null ? Number(row.mfa_totp_tolerance_override) : null;
   return {
     ...row,
-    mfa_challenge_ttl_minutes: Number(row.mfa_challenge_ttl_minutes || 5),
-    mfa_setup_ttl_minutes: Number(row.mfa_setup_ttl_minutes || 10),
-    mfa_session_ttl_hours: Number(row.mfa_session_ttl_hours || 8),
+    mfa_challenge_ttl_minutes: challengeOverride ?? globalDefaults.challengeTtlMinutes,
+    mfa_setup_ttl_minutes: setupOverride ?? globalDefaults.setupTtlMinutes,
+    mfa_session_ttl_hours: sessionOverride ?? globalDefaults.sessionTtlHours,
+    mfa_challenge_ttl_override: challengeOverride,
+    mfa_setup_ttl_override: setupOverride,
+    mfa_session_ttl_override: sessionOverride,
+    mfa_totp_tolerance_override: totpOverride,
+  };
+}
+
+export async function resolveEffective2faPolicy(userId: number): Promise<Effective2faPolicy> {
+  const [globalDefaults, state] = await Promise.all([getGlobalMfaDefaults(), getSecurity(userId)]);
+  const overrides = {
+    challengeTtlMinutes: state.mfa_challenge_ttl_override ?? null,
+    setupTtlMinutes: state.mfa_setup_ttl_override ?? null,
+    sessionTtlHours: state.mfa_session_ttl_override ?? null,
+    totpToleranceSeconds: state.mfa_totp_tolerance_override ?? null,
+  };
+  const usingPlatformDefaults =
+    overrides.challengeTtlMinutes === null &&
+    overrides.setupTtlMinutes === null &&
+    overrides.sessionTtlHours === null &&
+    overrides.totpToleranceSeconds === null;
+  return {
+    challengeTtlMinutes: overrides.challengeTtlMinutes ?? globalDefaults.challengeTtlMinutes,
+    setupTtlMinutes: overrides.setupTtlMinutes ?? globalDefaults.setupTtlMinutes,
+    sessionTtlHours: overrides.sessionTtlHours ?? globalDefaults.sessionTtlHours,
+    totpToleranceSeconds: overrides.totpToleranceSeconds ?? globalDefaults.totpToleranceSeconds,
+    usingPlatformDefaults,
+    overrides,
   };
 }
 
@@ -221,6 +318,8 @@ export async function extendClient2faExpiration(
     challengeTtlMinutes?: number;
     setupTtlMinutes?: number;
     sessionTtlHours?: number;
+    totpToleranceSeconds?: number | null;
+    usePlatformDefaults?: boolean;
     extendPendingSetupMinutes?: number;
     extendPendingChallengeMinutes?: number;
   },
@@ -228,32 +327,48 @@ export async function extendClient2faExpiration(
   challengeTtlMinutes: number;
   setupTtlMinutes: number;
   sessionTtlHours: number;
+  totpToleranceSeconds: number;
+  usingPlatformDefaults: boolean;
+  overrides: Effective2faPolicy["overrides"];
   pendingSetupExpiresAt: string | null;
   hasPendingSetup: boolean;
   extendedPendingChallenges: number;
   extendedActiveSessions: number;
 }> {
+  const globalDefaults = await getGlobalMfaDefaults();
+
   if (!hasDatabaseConfig) {
     const existing = memorySecurityPolicies.get(userId) ?? {
-      challengeTtlMinutes: 5,
-      setupTtlMinutes: 10,
-      sessionTtlHours: 8,
+      challengeTtlMinutes: null,
+      setupTtlMinutes: null,
+      sessionTtlHours: null,
+      totpToleranceSeconds: null,
       pendingSetupExpiresAt: null,
     };
-    const next = {
-      challengeTtlMinutes: options.challengeTtlMinutes ?? existing.challengeTtlMinutes,
-      setupTtlMinutes: options.setupTtlMinutes ?? existing.setupTtlMinutes,
-      sessionTtlHours: options.sessionTtlHours ?? existing.sessionTtlHours,
-      pendingSetupExpiresAt: existing.pendingSetupExpiresAt,
-    };
+    const nextOverrides = options.usePlatformDefaults
+      ? {
+          challengeTtlMinutes: null,
+          setupTtlMinutes: null,
+          sessionTtlHours: null,
+          totpToleranceSeconds: null,
+          pendingSetupExpiresAt: existing.pendingSetupExpiresAt,
+        }
+      : {
+          challengeTtlMinutes: options.challengeTtlMinutes !== undefined ? options.challengeTtlMinutes : existing.challengeTtlMinutes,
+          setupTtlMinutes: options.setupTtlMinutes !== undefined ? options.setupTtlMinutes : existing.setupTtlMinutes,
+          sessionTtlHours: options.sessionTtlHours !== undefined ? options.sessionTtlHours : existing.sessionTtlHours,
+          totpToleranceSeconds: options.totpToleranceSeconds !== undefined ? options.totpToleranceSeconds : existing.totpToleranceSeconds,
+          pendingSetupExpiresAt: existing.pendingSetupExpiresAt,
+        };
     if (options.extendPendingSetupMinutes && existing.pendingSetupExpiresAt) {
       const base = Math.max(Date.now(), new Date(existing.pendingSetupExpiresAt).getTime());
-      next.pendingSetupExpiresAt = new Date(base + options.extendPendingSetupMinutes * 60 * 1000).toISOString();
+      nextOverrides.pendingSetupExpiresAt = new Date(base + options.extendPendingSetupMinutes * 60 * 1000).toISOString();
     }
-    memorySecurityPolicies.set(userId, next);
+    memorySecurityPolicies.set(userId, nextOverrides);
+    const resolvedSessionHours = nextOverrides.sessionTtlHours ?? globalDefaults.sessionTtlHours;
     let extendedActiveSessions = 0;
-    if (options.sessionTtlHours) {
-      const targetIso = new Date(Date.now() + options.sessionTtlHours * 60 * 60 * 1000).toISOString();
+    if (options.sessionTtlHours !== undefined || options.usePlatformDefaults) {
+      const targetIso = new Date(Date.now() + resolvedSessionHours * 60 * 60 * 1000).toISOString();
       for (const sess of Array.from(memoryActiveSessions.values())) {
         if (sess.userId === userId && !sess.revokedAt && sess.mfaVerified) {
           sess.expiresAt = targetIso;
@@ -262,8 +377,23 @@ export async function extendClient2faExpiration(
       }
     }
     return {
-      ...next,
-      hasPendingSetup: Boolean(next.pendingSetupExpiresAt),
+      challengeTtlMinutes: nextOverrides.challengeTtlMinutes ?? globalDefaults.challengeTtlMinutes,
+      setupTtlMinutes: nextOverrides.setupTtlMinutes ?? globalDefaults.setupTtlMinutes,
+      sessionTtlHours: resolvedSessionHours,
+      totpToleranceSeconds: nextOverrides.totpToleranceSeconds ?? globalDefaults.totpToleranceSeconds,
+      usingPlatformDefaults:
+        nextOverrides.challengeTtlMinutes === null &&
+        nextOverrides.setupTtlMinutes === null &&
+        nextOverrides.sessionTtlHours === null &&
+        nextOverrides.totpToleranceSeconds === null,
+      overrides: {
+        challengeTtlMinutes: nextOverrides.challengeTtlMinutes,
+        setupTtlMinutes: nextOverrides.setupTtlMinutes,
+        sessionTtlHours: nextOverrides.sessionTtlHours,
+        totpToleranceSeconds: nextOverrides.totpToleranceSeconds,
+      },
+      pendingSetupExpiresAt: nextOverrides.pendingSetupExpiresAt,
+      hasPendingSetup: Boolean(nextOverrides.pendingSetupExpiresAt),
       extendedPendingChallenges: 0,
       extendedActiveSessions,
     };
@@ -278,9 +408,31 @@ export async function extendClient2faExpiration(
       [userId],
     );
 
-    const challengeTtlMinutes = options.challengeTtlMinutes ?? Number(current.mfa_challenge_ttl_minutes || 5);
-    const setupTtlMinutes = options.setupTtlMinutes ?? Number(current.mfa_setup_ttl_minutes || 10);
-    const sessionTtlHours = options.sessionTtlHours ?? Number(current.mfa_session_ttl_hours || 8);
+    const nextChallengeOverride = options.usePlatformDefaults
+      ? null
+      : options.challengeTtlMinutes !== undefined
+        ? options.challengeTtlMinutes
+        : (current.mfa_challenge_ttl_override != null ? Number(current.mfa_challenge_ttl_override) : null);
+    const nextSetupOverride = options.usePlatformDefaults
+      ? null
+      : options.setupTtlMinutes !== undefined
+        ? options.setupTtlMinutes
+        : (current.mfa_setup_ttl_override != null ? Number(current.mfa_setup_ttl_override) : null);
+    const nextSessionOverride = options.usePlatformDefaults
+      ? null
+      : options.sessionTtlHours !== undefined
+        ? options.sessionTtlHours
+        : (current.mfa_session_ttl_override != null ? Number(current.mfa_session_ttl_override) : null);
+    const nextTotpOverride = options.usePlatformDefaults
+      ? null
+      : options.totpToleranceSeconds !== undefined
+        ? options.totpToleranceSeconds
+        : (current.mfa_totp_tolerance_override != null ? Number(current.mfa_totp_tolerance_override) : null);
+
+    const challengeTtlMinutes = nextChallengeOverride ?? globalDefaults.challengeTtlMinutes;
+    const setupTtlMinutes = nextSetupOverride ?? globalDefaults.setupTtlMinutes;
+    const sessionTtlHours = nextSessionOverride ?? globalDefaults.sessionTtlHours;
+    const totpToleranceSeconds = nextTotpOverride ?? globalDefaults.totpToleranceSeconds;
 
     let nextPendingExpires: Date | null = current.pending_expires ? new Date(current.pending_expires) : null;
     if (options.extendPendingSetupMinutes && current.pending_secret) {
@@ -293,9 +445,23 @@ export async function extendClient2faExpiration(
        SET mfa_challenge_ttl_minutes = $2,
            mfa_setup_ttl_minutes = $3,
            mfa_session_ttl_hours = $4,
-           pending_expires = $5
+           mfa_challenge_ttl_override = $5,
+           mfa_setup_ttl_override = $6,
+           mfa_session_ttl_override = $7,
+           mfa_totp_tolerance_override = $8,
+           pending_expires = $9
        WHERE user_id = $1`,
-      [userId, challengeTtlMinutes, setupTtlMinutes, sessionTtlHours, nextPendingExpires],
+      [
+        userId,
+        challengeTtlMinutes,
+        setupTtlMinutes,
+        sessionTtlHours,
+        nextChallengeOverride,
+        nextSetupOverride,
+        nextSessionOverride,
+        nextTotpOverride,
+        nextPendingExpires,
+      ],
     );
 
     let extendedPendingChallenges = 0;
@@ -346,6 +512,18 @@ export async function extendClient2faExpiration(
       challengeTtlMinutes,
       setupTtlMinutes,
       sessionTtlHours,
+      totpToleranceSeconds,
+      usingPlatformDefaults:
+        nextChallengeOverride === null &&
+        nextSetupOverride === null &&
+        nextSessionOverride === null &&
+        nextTotpOverride === null,
+      overrides: {
+        challengeTtlMinutes: nextChallengeOverride,
+        setupTtlMinutes: nextSetupOverride,
+        sessionTtlHours: nextSessionOverride,
+        totpToleranceSeconds: nextTotpOverride,
+      },
       pendingSetupExpiresAt: nextPendingExpires ? nextPendingExpires.toISOString() : null,
       hasPendingSetup: Boolean(current.pending_secret),
       extendedPendingChallenges,
@@ -398,10 +576,22 @@ export async function rateLimit(bucket: string, max = 12) {
   await pool.query("DELETE FROM client_auth_limits WHERE expires_at < NOW()-INTERVAL '1 day'");
 }
 
-export async function consumeFactor(db: PoolClient, state: SecurityState, code: string) {
+export async function consumeFactor(
+  db: PoolClient,
+  state: SecurityState,
+  code: string,
+  toleranceSeconds?: number,
+) {
   if (!state.mfa_enabled || !state.secret) throw new SecurityError(409, "Two-factor authentication is not set up.");
   if (/^\d{6}$/.test(code)) {
-    const step = await verifyTotp(decryptSecret(state.secret, state.user_id), code, Number(state.last_totp_step));
+    const effectiveTolerance = toleranceSeconds ?? (await resolveEffective2faPolicy(state.user_id)).totpToleranceSeconds;
+    const step = await verifyTotp(
+      decryptSecret(state.secret, state.user_id),
+      code,
+      Number(state.last_totp_step),
+      Math.floor(Date.now() / 1000),
+      effectiveTolerance,
+    );
     if (step === null) throw new SecurityError(400, "Enter a new code from your authenticator app.");
     await db.query("UPDATE client_security SET last_totp_step=$2 WHERE user_id=$1", [state.user_id, step]);
   } else {

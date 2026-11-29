@@ -6,6 +6,10 @@ export type SecurityStatus = {
   twoFactorEnabled: boolean;
   setupRequired: boolean;
   recoveryCodesRemaining: number;
+  totpToleranceSeconds?: number;
+  challengeTtlMinutes?: number;
+  setupTtlMinutes?: number;
+  sessionTtlHours?: number;
 };
 
 export type MfaChallenge = { mfaRequired: true };

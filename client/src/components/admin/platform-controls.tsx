@@ -2,9 +2,13 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_PLATFORM_SETTINGS,
+  SITE_THEMES,
+  TOTP_TOLERANCE_SECONDS_OPTIONS,
   type NoticeSeverity,
   type PlatformSettings,
+  type SiteThemeId,
 } from "@shared/client-controls";
+import { applySiteTheme, SITE_THEME_DEFINITIONS } from "@/lib/site-theme";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,7 +18,9 @@ import { adminFetch, StatusLabel } from "./admin-status";
 import {
   Building2,
   Check,
+  Clock,
   Megaphone,
+  Palette,
   RefreshCw,
   ShieldCheck,
   Sliders,
@@ -69,12 +75,18 @@ export function PlatformControlsPanel({
   useEffect(() => {
     if (settingsQuery.data && !dirty) {
       setDraft(settingsQuery.data);
+      applySiteTheme(settingsQuery.data.siteTheme, true);
     }
   }, [settingsQuery.data, dirty]);
 
   const updateDraft = <K extends keyof PlatformSettings>(key: K, value: PlatformSettings[K]) => {
     setDirty(true);
     setDraft((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSelectSiteTheme = (themeId: SiteThemeId) => {
+    updateDraft("siteTheme", themeId);
+    applySiteTheme(themeId, true);
   };
 
   const saveMutation = useMutation({
@@ -89,12 +101,17 @@ export function PlatformControlsPanel({
     },
     onSuccess: (data) => {
       setDirty(false);
-      if (data?.settings) setDraft(data.settings);
+      if (data?.settings) {
+        setDraft(data.settings);
+        if (data.settings.siteTheme) {
+          applySiteTheme(data.settings.siteTheme, true);
+        }
+      }
       qc.invalidateQueries({ queryKey: ["/api/admin/platform-settings"] });
       qc.invalidateQueries({ queryKey: ["/api/client/controls"] });
       toast({
         title: "Platform controls saved",
-        description: "Global client portal features and notices have been updated immediately.",
+        description: "Global client portal palette, 2FA expiration policy, and feature switches updated.",
       });
     },
     onError: (err: any) => {
@@ -211,7 +228,10 @@ export function PlatformControlsPanel({
             className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
             onClick={() => {
               setDirty(false);
-              if (settingsQuery.data) setDraft(settingsQuery.data);
+              if (settingsQuery.data) {
+                setDraft(settingsQuery.data);
+                applySiteTheme(settingsQuery.data.siteTheme, true);
+              }
             }}
             disabled={!dirty || saveMutation.isPending}
           >
@@ -229,6 +249,230 @@ export function PlatformControlsPanel({
           </Button>
         </div>
       </div>
+
+      {/* Site-Wide Banking Color Palette Switcher */}
+      <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden" data-testid="section-site-theme-switcher">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Palette className="w-4 h-4 text-emerald-400" />
+            <div>
+              <h3 className="text-sm font-semibold text-white">Site-Wide Banking Color Palette</h3>
+              <p className="text-[11px] text-slate-400">
+                Applies live across Homepage, Company, Sign-In, Sidebar Navigation, and the entire Client Wealth Portal.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {settingsQuery.data?.siteTheme && settingsQuery.data.siteTheme !== draft.siteTheme && (
+              <StatusLabel tone="amber">Live preview (unsaved)</StatusLabel>
+            )}
+            <Button
+              size="sm"
+              type="button"
+              onClick={() => saveMutation.mutate(draft)}
+              disabled={saveMutation.isPending}
+              data-testid="button-apply-save-theme"
+              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs h-8 gap-1.5"
+            >
+              {saveMutation.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              Apply &amp; Save Theme
+            </Button>
+          </div>
+        </div>
+        <div className="p-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {SITE_THEMES.map((themeId) => {
+            const def = SITE_THEME_DEFINITIONS[themeId];
+            const selected = draft.siteTheme === themeId;
+            return (
+              <button
+                key={themeId}
+                type="button"
+                onClick={() => handleSelectSiteTheme(themeId)}
+                data-testid={`button-site-theme-${themeId}`}
+                className={`text-left rounded-lg border p-3.5 transition-all flex flex-col justify-between gap-3 ${
+                  selected
+                    ? "border-emerald-500 bg-emerald-950/25 ring-1 ring-emerald-500/40"
+                    : "border-slate-800 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-900/50"
+                }`}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      {def.numberLabel}
+                    </span>
+                    {selected && (
+                      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white">
+                        <Check className="w-2.5 h-2.5" /> Active
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-semibold text-white leading-snug">{def.label}</div>
+                  <div className="text-[11px] font-medium text-slate-300">{def.subtitle}</div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">{def.description}</p>
+                </div>
+                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5" aria-label={`${def.label} color swatches`}>
+                    {(["brand", "canvas", "card", "accent", "muted"] as const).map((swatchKey) => (
+                      <span
+                        key={swatchKey}
+                        title={`${swatchKey}: ${def.swatches[swatchKey]}`}
+                        className="h-4 w-4 rounded-sm border border-slate-600/60 shadow-xs"
+                        style={{ backgroundColor: def.swatches[swatchKey] }}
+                      />
+                    ))}
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-400">{def.swatches.brand}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Global Two-Factor Authentication (2FA) Code Expiration Policy */}
+      <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden" data-testid="section-global-2fa-policy">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <Clock className="w-4 h-4 text-emerald-400" />
+            <div>
+              <h3 className="text-sm font-semibold text-white">Global 2FA Code Expiration &amp; Verification Policy</h3>
+              <p className="text-[11px] text-slate-400">
+                Platform-wide defaults for authenticator code validity windows, login code expiry, setup expiry, and verified session lifetime.
+              </p>
+            </div>
+          </div>
+          <span className="font-mono text-xs text-slate-400">
+            Active TOTP window: ±{draft.twoFactorCodeToleranceSeconds}s
+          </span>
+        </div>
+        <div className="p-5 space-y-5">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label className="text-xs font-medium text-white block">
+                  Authenticator 6-Digit Code Validity Window (TOTP Tolerance)
+                </label>
+                <p className="text-[11px] text-slate-400">
+                  Controls how long a rotated 6-digit authenticator code remains accepted during sign-in &amp; 2FA confirmation (30s strict – 300s max).
+                </p>
+              </div>
+              <span className="font-mono text-xs font-semibold text-emerald-400">
+                ±{draft.twoFactorCodeToleranceSeconds} seconds
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {TOTP_TOLERANCE_SECONDS_OPTIONS.map((seconds) => {
+                const isSelected = draft.twoFactorCodeToleranceSeconds === seconds;
+                const label =
+                  seconds === 30
+                    ? "30s (Strict ±1 step)"
+                    : seconds === 60
+                      ? "60s (Standard)"
+                      : seconds === 300
+                        ? "300s (Max ±5 min)"
+                        : `${seconds}s`;
+                return (
+                  <button
+                    key={seconds}
+                    type="button"
+                    onClick={() => updateDraft("twoFactorCodeToleranceSeconds", seconds)}
+                    data-testid={`button-totp-tolerance-${seconds}`}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-mono transition-colors ${
+                      isSelected
+                        ? "border-emerald-500 bg-emerald-600 text-white font-semibold"
+                        : "border-slate-700 bg-slate-900/70 text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3 pt-4 border-t border-slate-800">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-300 block">Default Login 2FA Challenge Expiry</label>
+              <select
+                value={draft.defaultMfaChallengeTtlMinutes}
+                onChange={(e) => updateDraft("defaultMfaChallengeTtlMinutes", Number(e.target.value))}
+                data-testid="select-global-mfa-challenge-ttl"
+                className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white font-mono"
+              >
+                {![1, 2, 5, 10, 15, 30, 60, 120, 240, 720, 1440].includes(draft.defaultMfaChallengeTtlMinutes) && (
+                  <option value={draft.defaultMfaChallengeTtlMinutes}>
+                    {draft.defaultMfaChallengeTtlMinutes} min (Custom)
+                  </option>
+                )}
+                <option value={1}>1 min (High Security)</option>
+                <option value={2}>2 min</option>
+                <option value={5}>5 min (Standard)</option>
+                <option value={10}>10 min</option>
+                <option value={15}>15 min</option>
+                <option value={30}>30 min</option>
+                <option value={60}>1 hour</option>
+                <option value={120}>2 hours</option>
+                <option value={240}>4 hours</option>
+                <option value={720}>12 hours</option>
+                <option value={1440}>24 hours</option>
+              </select>
+              <p className="text-[11px] text-slate-400">Time to submit 2FA code after password login.</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-300 block">Default 2FA Enrollment Setup Expiry</label>
+              <select
+                value={draft.defaultMfaSetupTtlMinutes}
+                onChange={(e) => updateDraft("defaultMfaSetupTtlMinutes", Number(e.target.value))}
+                data-testid="select-global-mfa-setup-ttl"
+                className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white font-mono"
+              >
+                {![2, 5, 10, 30, 60, 360, 1440, 4320, 10080].includes(draft.defaultMfaSetupTtlMinutes) && (
+                  <option value={draft.defaultMfaSetupTtlMinutes}>
+                    {draft.defaultMfaSetupTtlMinutes} min (Custom)
+                  </option>
+                )}
+                <option value={2}>2 min (Strict)</option>
+                <option value={5}>5 min</option>
+                <option value={10}>10 min (Standard)</option>
+                <option value={30}>30 min</option>
+                <option value={60}>1 hour</option>
+                <option value={360}>6 hours</option>
+                <option value={1440}>24 hours</option>
+                <option value={4320}>72 hours (3 days)</option>
+                <option value={10080}>7 days</option>
+              </select>
+              <p className="text-[11px] text-slate-400">QR scan &amp; confirmation expiry window.</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-300 block">Default Verified 2FA Session Lifetime</label>
+              <select
+                value={draft.defaultMfaSessionTtlHours}
+                onChange={(e) => updateDraft("defaultMfaSessionTtlHours", Number(e.target.value))}
+                data-testid="select-global-mfa-session-ttl"
+                className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white font-mono"
+              >
+                {![1, 4, 8, 12, 24, 72, 168, 336, 720].includes(draft.defaultMfaSessionTtlHours) && (
+                  <option value={draft.defaultMfaSessionTtlHours}>
+                    {draft.defaultMfaSessionTtlHours} hours (Custom)
+                  </option>
+                )}
+                <option value={1}>1 hour (Strict)</option>
+                <option value={4}>4 hours</option>
+                <option value={8}>8 hours (Standard)</option>
+                <option value={12}>12 hours</option>
+                <option value={24}>24 hours</option>
+                <option value={72}>72 hours (3 days)</option>
+                <option value={168}>7 days</option>
+                <option value={336}>14 days</option>
+                <option value={720}>30 days</option>
+              </select>
+              <p className="text-[11px] text-slate-400">Maximum verified session duration before re-auth.</p>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Master Module Switches */}
       <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
@@ -364,7 +608,7 @@ export function PlatformControlsPanel({
         {/* Portal Identity & Advisor Desk */}
         <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
           <div className="flex items-center gap-2.5 px-5 py-3.5 border-b border-slate-800">
-            <Building2 className="w-4 h-4 text-[#C6A15B]" />
+            <Building2 className="w-4 h-4 text-amber-400" />
             <h3 className="text-sm font-semibold text-white">Portal Identity &amp; Private Advisor Desk</h3>
           </div>
           <div className="p-5 space-y-4">

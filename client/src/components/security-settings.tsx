@@ -318,7 +318,7 @@ export function SecuritySettings() {
       >
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-[#0B2218] dark:text-emerald-300">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
@@ -368,7 +368,9 @@ export function SecuritySettings() {
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
                     {status?.twoFactorEnabled
-                      ? `Active. ${status.recoveryCodesRemaining} unused recovery ${status.recoveryCodesRemaining === 1 ? "code" : "codes"} on file.`
+                      ? `Active. ${status.recoveryCodesRemaining} unused recovery ${status.recoveryCodesRemaining === 1 ? "code" : "codes"} on file.${
+                          status.totpToleranceSeconds ? ` Verification code window: ±${status.totpToleranceSeconds}s.` : ""
+                        }`
                       : status?.setupRequired
                         ? "Enrollment is required to restore two-factor protection on sign-in."
                         : "Require a six-digit verification code from an authenticator app on every sign-in."}
@@ -391,7 +393,7 @@ export function SecuritySettings() {
                 ) : (
                   <Button
                     size="sm"
-                    className="w-full shrink-0 gap-2 rounded-md bg-[#0B2218] hover:bg-[#133526] text-white sm:w-auto"
+                    className="w-full shrink-0 gap-2 rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
                     data-testid="security-setup-two-factor"
                     onClick={() => {
                       setError("");
@@ -757,7 +759,7 @@ export function SecuritySettings() {
                 </Button>
                 <Button
                   type="submit"
-                  className="bg-[#0B2218] hover:bg-[#133526] text-white"
+                  className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
                   data-testid="security-change-password-submit"
                   disabled={passwordMutation.isPending}
                 >
@@ -802,7 +804,7 @@ export function SecuritySettings() {
                 </Button>
                 <Button
                   type="submit"
-                  className="bg-[#0B2218] hover:bg-[#133526] text-white"
+                  className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
                   disabled={setupMutation.isPending}
                 >
                   {setupMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -824,6 +826,7 @@ export function SecuritySettings() {
                 <DialogTitle>Connect your authenticator app</DialogTitle>
                 <DialogDescription>
                   Scan this QR code with your authenticator app, then enter the six-digit code it shows.
+                  {status?.totpToleranceSeconds ? ` Codes remain valid within a ±${status.totpToleranceSeconds}s window.` : ""}
                 </DialogDescription>
               </DialogHeader>
               <div className="flex justify-center rounded-md border border-slate-200 bg-white p-3">
@@ -861,7 +864,7 @@ export function SecuritySettings() {
                 </Button>
                 <Button
                   type="submit"
-                  className="bg-[#0B2218] hover:bg-[#133526] text-white"
+                  className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
                   disabled={confirmMutation.isPending || reauthFields.code.length !== 6}
                 >
                   {confirmMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -947,7 +950,7 @@ export function SecuritySettings() {
                 </Button>
                 <Button
                   type="submit"
-                  className="bg-[#0B2218] hover:bg-[#133526] text-white"
+                  className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
                   disabled={recoveryMutation.isPending}
                 >
                   {recoveryMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

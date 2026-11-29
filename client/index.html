@@ -12,7 +12,18 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/veritas-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
-    <meta name="theme-color" content="#244e3b" />
+    <meta name="theme-color" content="#0A1D37" />
+    <script>
+      (function () {
+        try {
+          var t = window.localStorage.getItem("veritas_site_theme") || "swiss-navy";
+          if (["swiss-navy", "classical", "obsidian-champagne", "emerald"].indexOf(t) === -1) t = "swiss-navy";
+          document.documentElement.setAttribute("data-site-theme", t);
+        } catch (e) {
+          document.documentElement.setAttribute("data-site-theme", "swiss-navy");
+        }
+      })();
+    </script>
     <link rel="stylesheet" href="/branded-loader.css" />
     <link rel="preload" as="image" href="/veritas-logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com">

@@ -5,7 +5,179 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
+  /* Default: Palette 01 — Swiss Sovereign Navy & Platinum */
+  :root,
+  html[data-site-theme="swiss-navy"] {
+    --background: 216 33% 97%;
+    --foreground: 215 64% 11%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 215 64% 11%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 215 64% 11%;
+
+    --primary: 215 69% 13%;
+    --primary-text: 215 69% 13%;
+    --primary-foreground: 0 0% 98%;
+    --wealth-panel: 215 69% 13%;
+
+    --secondary: 216 28% 94%;
+    --secondary-foreground: 215 64% 11%;
+
+    --muted: 216 24% 93%;
+    --muted-foreground: 215 18% 43%;
+
+    --accent: 37 44% 51%;
+    --accent-foreground: 215 69% 13%;
+
+    --destructive: 0 72% 42%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 215 22% 88%;
+    --input: 215 22% 88%;
+    --ring: 215 69% 13%;
+
+    --radius: 0.5rem;
+
+    --site-brand: #0A1D37;
+    --site-brand-hover: #132B4D;
+    --site-brand-deep: #071529;
+    --site-brand-mid: #16325C;
+    --site-brand-mid-hover: #0F2547;
+    --site-brand-disabled: #2A4369;
+    --site-brand-border: #1A3358;
+    --site-hero-scrim: rgba(10, 29, 55, 0.85);
+    --site-card-scrim: rgba(10, 29, 55, 0.22);
+    --site-accent: #B88E4A;
+    --site-accent-on-dark: #D9B675;
+    --site-accent-on-light: #8A6526;
+    --site-soft-tint: rgba(10, 29, 55, 0.06);
+    --site-soft-tint-strong: rgba(10, 29, 55, 0.12);
+    --site-soft-tint-border: rgba(10, 29, 55, 0.22);
+
+    --site-ink-rgb: 10 24 46;
+    --site-ink-light-rgb: 52 71 97;
+    --site-accent-rgb: 184 142 74;
+    --site-accent-light-rgb: 217 182 117;
+    --site-canvas-rgb: 247 249 252;
+    --site-canvas-alt-rgb: 238 242 248;
+  }
+
+  /* Palette 02 — Classical Navy, Limestone & Terracotta */
+  html[data-site-theme="classical"] {
+    --background: 42 31% 95%;
+    --foreground: 213 73% 16%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 213 73% 16%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 213 73% 16%;
+
+    --primary: 209 100% 23%;
+    --primary-text: 209 100% 23%;
+    --primary-foreground: 0 0% 98%;
+    --wealth-panel: 209 100% 23%;
+
+    --secondary: 40 26% 91%;
+    --secondary-foreground: 213 73% 16%;
+
+    --muted: 40 22% 91%;
+    --muted-foreground: 38 10% 37%;
+
+    --accent: 15 69% 45%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 72% 42%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 40 24% 85%;
+    --input: 40 24% 85%;
+    --ring: 209 100% 23%;
+
+    --site-brand: #003B73;
+    --site-brand-hover: #0A4D8C;
+    --site-brand-deep: #002852;
+    --site-brand-mid: #0B4D8A;
+    --site-brand-mid-hover: #073A6B;
+    --site-brand-disabled: #2A5C8F;
+    --site-brand-border: #124C84;
+    --site-hero-scrim: rgba(0, 59, 115, 0.85);
+    --site-card-scrim: rgba(0, 59, 115, 0.22);
+    --site-accent: #C24D24;
+    --site-accent-on-dark: #F6D59E;
+    --site-accent-on-light: #A83E1A;
+    --site-soft-tint: rgba(0, 59, 115, 0.06);
+    --site-soft-tint-strong: rgba(0, 59, 115, 0.12);
+    --site-soft-tint-border: rgba(0, 59, 115, 0.24);
+
+    --site-ink-rgb: 11 37 69;
+    --site-ink-light-rgb: 60 75 100;
+    --site-accent-rgb: 194 77 36;
+    --site-accent-light-rgb: 246 213 158;
+    --site-canvas-rgb: 246 243 236;
+    --site-canvas-alt-rgb: 236 230 217;
+  }
+
+  /* Palette 03 — Obsidian Graphite & Champagne */
+  html[data-site-theme="obsidian-champagne"] {
+    --background: 45 20% 96%;
+    --foreground: 216 11% 9%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 216 11% 9%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 216 11% 9%;
+
+    --primary: 216 11% 9%;
+    --primary-text: 216 11% 9%;
+    --primary-foreground: 0 0% 98%;
+    --wealth-panel: 216 11% 9%;
+
+    --secondary: 45 14% 92%;
+    --secondary-foreground: 216 11% 9%;
+
+    --muted: 220 14% 93%;
+    --muted-foreground: 215 14% 38%;
+
+    --accent: 38 48% 55%;
+    --accent-foreground: 216 11% 9%;
+
+    --destructive: 0 72% 42%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 40 12% 87%;
+    --input: 40 12% 87%;
+    --ring: 216 11% 9%;
+
+    --site-brand: #141619;
+    --site-brand-hover: #23272D;
+    --site-brand-deep: #0B0D0F;
+    --site-brand-mid: #23272D;
+    --site-brand-mid-hover: #181B20;
+    --site-brand-disabled: #3D424A;
+    --site-brand-border: #2A2E35;
+    --site-hero-scrim: rgba(20, 22, 25, 0.86);
+    --site-card-scrim: rgba(20, 22, 25, 0.24);
+    --site-accent: #C49B54;
+    --site-accent-on-dark: #E0BE7D;
+    --site-accent-on-light: #876425;
+    --site-soft-tint: rgba(20, 22, 25, 0.06);
+    --site-soft-tint-strong: rgba(20, 22, 25, 0.11);
+    --site-soft-tint-border: rgba(20, 22, 25, 0.22);
+
+    --site-ink-rgb: 20 22 25;
+    --site-ink-light-rgb: 75 85 99;
+    --site-accent-rgb: 196 155 84;
+    --site-accent-light-rgb: 224 190 125;
+    --site-canvas-rgb: 248 247 244;
+    --site-canvas-alt-rgb: 238 237 232;
+  }
+
+  /* Classic — Heritage Forest Emerald & Cream */
+  html[data-site-theme="emerald"] {
     --background: 210 17% 97%;
     --foreground: 155 44% 9%;
 
@@ -36,10 +208,128 @@
     --input: 214 20% 89%;
     --ring: 151 48% 15%;
 
-    --radius: 0.5rem;
+    --site-brand: #0B2218;
+    --site-brand-hover: #133526;
+    --site-brand-deep: #081A12;
+    --site-brand-mid: #24513A;
+    --site-brand-mid-hover: #1C422F;
+    --site-brand-disabled: #315F47;
+    --site-brand-border: #163628;
+    --site-hero-scrim: rgba(29, 73, 53, 0.86);
+    --site-card-scrim: rgba(14, 26, 18, 0.22);
+    --site-accent: #C6A15B;
+    --site-accent-on-dark: #DFBD76;
+    --site-accent-on-light: #78551F;
+    --site-soft-tint: rgba(11, 34, 24, 0.06);
+    --site-soft-tint-strong: rgba(11, 34, 24, 0.12);
+    --site-soft-tint-border: rgba(11, 34, 24, 0.24);
+
+    --site-ink-rgb: 14 26 18;
+    --site-ink-light-rgb: 45 74 56;
+    --site-accent-rgb: 198 161 91;
+    --site-accent-light-rgb: 223 189 118;
+    --site-canvas-rgb: 246 241 232;
+    --site-canvas-alt-rgb: 236 230 216;
   }
 
-  .dark {
+  .dark,
+  html.dark[data-site-theme="swiss-navy"] {
+    --background: 216 40% 7%;
+    --foreground: 214 24% 94%;
+
+    --card: 216 36% 11%;
+    --card-foreground: 214 24% 94%;
+
+    --popover: 216 36% 11%;
+    --popover-foreground: 214 24% 94%;
+
+    --primary: 214 54% 58%;
+    --primary-text: 214 66% 74%;
+    --primary-foreground: 216 40% 7%;
+    --wealth-panel: 215 64% 11%;
+
+    --secondary: 216 28% 15%;
+    --secondary-foreground: 214 24% 94%;
+
+    --muted: 216 24% 15%;
+    --muted-foreground: 215 16% 70%;
+
+    --accent: 38 56% 62%;
+    --accent-foreground: 216 40% 7%;
+
+    --destructive: 0 62% 48%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 216 24% 20%;
+    --input: 216 24% 20%;
+    --ring: 214 54% 58%;
+  }
+
+  html.dark[data-site-theme="classical"] {
+    --background: 212 52% 7%;
+    --foreground: 40 24% 94%;
+
+    --card: 212 46% 11%;
+    --card-foreground: 40 24% 94%;
+
+    --popover: 212 46% 11%;
+    --popover-foreground: 40 24% 94%;
+
+    --primary: 209 70% 58%;
+    --primary-text: 209 78% 76%;
+    --primary-foreground: 212 52% 7%;
+    --wealth-panel: 209 88% 16%;
+
+    --secondary: 212 32% 15%;
+    --secondary-foreground: 40 24% 94%;
+
+    --muted: 212 28% 15%;
+    --muted-foreground: 38 14% 72%;
+
+    --accent: 15 74% 58%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 62% 48%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 212 28% 20%;
+    --input: 212 28% 20%;
+    --ring: 209 70% 58%;
+  }
+
+  html.dark[data-site-theme="obsidian-champagne"] {
+    --background: 220 12% 7%;
+    --foreground: 42 18% 94%;
+
+    --card: 220 10% 11%;
+    --card-foreground: 42 18% 94%;
+
+    --popover: 220 10% 11%;
+    --popover-foreground: 42 18% 94%;
+
+    --primary: 38 50% 58%;
+    --primary-text: 38 56% 74%;
+    --primary-foreground: 220 12% 7%;
+    --wealth-panel: 216 11% 9%;
+
+    --secondary: 220 10% 15%;
+    --secondary-foreground: 42 18% 94%;
+
+    --muted: 220 10% 15%;
+    --muted-foreground: 216 10% 68%;
+
+    --accent: 38 52% 58%;
+    --accent-foreground: 220 12% 7%;
+
+    --destructive: 0 62% 48%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 220 10% 20%;
+    --input: 220 10% 20%;
+    --ring: 38 50% 58%;
+  }
+
+  html.dark[data-site-theme="emerald"] {
     --background: 156 32% 7%;
     --foreground: 210 20% 94%;
 
@@ -119,9 +409,9 @@
   }
 }
 
-/* The underlying forest surfaces stay quiet; their foregrounds do not. */
+/* Brand anchor surfaces adapt smoothly to the active site-wide banking theme. */
 .wealth-panel {
-  background-color: hsl(var(--wealth-panel)) !important;
+  background-color: var(--site-brand) !important;
 }
 
 .wealth-panel :is(
@@ -159,21 +449,21 @@
 }
 
 .wealth-panel .text-gold {
-  color: #dfbd76 !important;
+  color: var(--site-accent-on-dark) !important;
 }
 
 .wealth-panel .text-accent {
-  color: #dfbd76 !important;
+  color: var(--site-accent-on-dark) !important;
 }
 
 .dark [class~="bg-cream"],
 .dark [class~="bg-cream/60"],
 .dark [class~="bg-cream/90"] {
-  --foreground: 150 28% 8%;
+  --foreground: 215 48% 10%;
   --secondary: 42 20% 93%;
   --muted: 42 18% 92%;
-  --muted-foreground: 148 15% 34%;
-  --primary-text: 148 38% 23%;
+  --muted-foreground: 215 16% 36%;
+  --primary-text: 215 58% 20%;
   color: hsl(var(--foreground));
 }
 
@@ -183,7 +473,7 @@
 .dark [class~="bg-white/80"],
 .dark [class~="bg-white/90"],
 .dark [class~="bg-white/95"] {
-  --primary-text: 148 38% 23%;
+  --primary-text: 215 58% 22%;
 }
 
 .dark :is(
@@ -210,7 +500,7 @@
 }
 
 .activation-page .text-accent {
-  color: #78551f !important;
+  color: var(--site-accent-on-light) !important;
 }
 
 .wealth-company :is(
@@ -230,11 +520,11 @@
 }
 
 .wealth-company .text-primary {
-  color: #d7bf85 !important;
+  color: var(--site-accent-on-dark) !important;
 }
 
 .wealth-company [class~="text-primary/40"] {
-  color: #d7bf85;
+  color: var(--site-accent-on-dark);
 }
 
 .wealth-card :is(
@@ -254,7 +544,7 @@
 }
 
 .wealth-card .text-primary {
-  color: #dfbd76 !important;
+  color: var(--site-accent-on-dark) !important;
 }
 
 .vw-input::placeholder {
@@ -282,16 +572,16 @@
 
 .login-submit {
   min-height: 48px;
-  background-color: #24513a;
+  background-color: var(--site-brand-mid);
   color: #fbf8f1;
-  border: 1px solid #24513a;
+  border: 1px solid var(--site-brand-mid);
   font-weight: 600;
   transition: background-color 160ms ease, border-color 160ms ease;
 }
 
 .login-submit:hover:not(:disabled) {
-  background-color: #1c422f;
-  border-color: #1c422f;
+  background-color: var(--site-brand-mid-hover);
+  border-color: var(--site-brand-mid-hover);
 }
 
 .login-entry:focus-visible,
@@ -312,12 +602,12 @@
 .login-entry-dark:hover {
   background-color: #fff;
   border-color: #fff;
-  color: #173b2b;
+  color: var(--site-brand);
 }
 
 .login-submit:disabled {
-  background-color: #315f47;
-  border-color: #315f47;
+  background-color: var(--site-brand-disabled);
+  border-color: var(--site-brand-disabled);
   cursor: wait;
 }
 
@@ -326,11 +616,11 @@
 }
 
 .hero-media-scrim {
-  background-color: rgba(29, 73, 53, 0.86);
+  background-color: var(--site-hero-scrim);
 }
 
 .investment-hero-scrim {
-  background-color: rgba(29, 73, 53, 0.84);
+  background-color: var(--site-hero-scrim);
 }
 
 /* Ticker animation */
@@ -354,7 +644,7 @@
 }
 .lift:hover {
   transform: translateY(-2px);
-  box-shadow: 0 8px 32px -8px rgba(14, 46, 29, 0.15);
+  box-shadow: 0 8px 32px -8px var(--site-card-scrim);
 }
 
 /* ── Admin Console Dedicated Themes (Obsidian / Classical Heritage / Heritage Emerald) ── */

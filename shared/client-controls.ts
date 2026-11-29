@@ -60,11 +60,18 @@ export const clientControlsUpdateSchema = z.object({
   notice: clientNoticeSchema.partial().optional(),
 }).strict();
 
+export const SITE_THEMES = ["swiss-navy", "classical", "obsidian-champagne", "emerald"] as const;
+export type SiteThemeId = (typeof SITE_THEMES)[number];
+export const siteThemeSchema = z.enum(SITE_THEMES);
+
+export const TOTP_TOLERANCE_SECONDS_OPTIONS = [30, 60, 90, 120, 180, 300] as const;
+
 export const platformSettingsSchema = z.object({
   portalName: z.string().trim().min(2).max(120).default("Veritas Wealth"),
   portalTagline: z.string().trim().min(1).max(120).default("Private Banking"),
   advisorName: z.string().trim().min(2).max(120).default("Private Advisor"),
   advisorEmail: z.string().trim().email().max(254).default("veritaswealth@accountant.com"),
+  siteTheme: siteThemeSchema.default("swiss-navy"),
   maintenanceMode: z.boolean().default(false),
   maintenanceMessage: z
     .string()
@@ -88,6 +95,10 @@ export const platformSettingsSchema = z.object({
   institutionalTransfersEnabled: z.boolean().default(true),
   accountOpeningEnabled: z.boolean().default(true),
   defaultSessionTimeoutMinutes: z.union([z.literal(5), z.literal(10), z.literal(15), z.literal(25)]).default(25),
+  twoFactorCodeToleranceSeconds: z.coerce.number().int().min(30).max(300).default(60),
+  defaultMfaChallengeTtlMinutes: z.coerce.number().int().min(1).max(1440).default(5),
+  defaultMfaSetupTtlMinutes: z.coerce.number().int().min(2).max(10080).default(10),
+  defaultMfaSessionTtlHours: z.coerce.number().int().min(1).max(720).default(8),
 });
 
 export type PlatformSettings = z.infer<typeof platformSettingsSchema>;
@@ -97,6 +108,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   portalTagline: "Private Banking",
   advisorName: "Private Advisor",
   advisorEmail: "veritaswealth@accountant.com",
+  siteTheme: "swiss-navy",
   maintenanceMode: false,
   maintenanceMessage: "Scheduled custodial maintenance is underway. Client transactions are temporarily paused.",
   globalNoticeEnabled: false,
@@ -112,6 +124,10 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   institutionalTransfersEnabled: true,
   accountOpeningEnabled: true,
   defaultSessionTimeoutMinutes: 25,
+  twoFactorCodeToleranceSeconds: 60,
+  defaultMfaChallengeTtlMinutes: 5,
+  defaultMfaSetupTtlMinutes: 10,
+  defaultMfaSessionTtlHours: 8,
 };
 
 export const cardKindSchema = z.enum(["physical", "virtual", "one_time", "business_platinum"]);

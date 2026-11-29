@@ -42,7 +42,7 @@ function categoryOf(type: string): keyof typeof CATEGORY_META {
 
 const CATEGORY_META = {
   cash:       { label: 'Cash & Deposits',        Icon: Landmark,   color: 'text-slate-700 dark:text-slate-300' },
-  investment: { label: 'Brokerage & Retirement', Icon: TrendingUp, color: 'text-emerald-800 dark:text-emerald-300' },
+  investment: { label: 'Brokerage & Retirement', Icon: TrendingUp, color: 'text-[var(--site-brand)] dark:text-primary' },
   business:   { label: 'Business & Trust',       Icon: Briefcase,  color: 'text-amber-800 dark:text-amber-300' },
 };
 
@@ -232,7 +232,7 @@ export default function AccountsPage() {
             <DialogDescription className="text-slate-600 dark:text-muted-foreground text-center text-sm leading-relaxed">{feedback?.message}</DialogDescription>
           </DialogHeader>
           <DialogFooter className="sm:justify-center pt-1">
-            <Button onClick={() => setFeedback(null)} className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md px-8">Close</Button>
+            <Button onClick={() => setFeedback(null)} className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md px-8">Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -452,7 +452,7 @@ export default function AccountsPage() {
               <Button
                 type="submit"
                 disabled={createAccountRequest.isPending || !requestForm.clientDeclarationAccepted}
-                className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md font-medium whitespace-nowrap shrink-0"
+                className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md font-medium whitespace-nowrap shrink-0"
                 data-testid="button-submit-account-request"
               >
                 {createAccountRequest.isPending ? 'Submitting…' : 'Open Account'}
@@ -476,7 +476,7 @@ export default function AccountsPage() {
       <section
         data-testid="accounts-summary-panel"
         aria-label="Accounts summary"
-        className="bg-white dark:bg-card border border-slate-200/90 dark:border-border border-t-2 border-t-[#C6A15B]/80 rounded-lg shadow-xs overflow-hidden [container-type:inline-size]"
+        className="bg-white dark:bg-card border border-slate-200/90 dark:border-border border-t-2 border-t-[var(--site-accent)]/80 rounded-lg shadow-xs overflow-hidden [container-type:inline-size]"
       >
         <div className="px-5 sm:px-7 py-5 sm:py-6 border-b border-slate-100 dark:border-border">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between xl:gap-4">
@@ -523,7 +523,7 @@ export default function AccountsPage() {
                 disabled={needsInitialDeposit || !features.canOpenAccounts}
                 title={!features.canOpenAccounts ? "Account opening is currently disabled by your advisor" : undefined}
                 onClick={() => setIsOpen(true)}
-                className="min-h-9 bg-[#0B2218] hover:bg-[#133526] text-white rounded-md text-xs font-medium gap-1.5 whitespace-nowrap shrink-0"
+                className="min-h-9 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs font-medium gap-1.5 whitespace-nowrap shrink-0"
                 data-testid="button-request-account"
               >
                 <Plus className="w-3.5 h-3.5" /> Open Account
@@ -578,7 +578,7 @@ export default function AccountsPage() {
           data-testid="accounts-activation-notice"
         >
           <div className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-foreground">
-            <Lock className="w-3.5 h-3.5 text-[#0B2218] dark:text-primary shrink-0" />
+            <Lock className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />
             <span>
               {initialDepositPending
                 ? "Initial deposit pending review — additional accounts unlock after verification."
@@ -592,7 +592,7 @@ export default function AccountsPage() {
           <Button
             size="sm"
             onClick={() => setLocation("/transfers?tab=deposit")}
-            className="bg-[#0B2218] hover:bg-[#133526] text-white rounded-md text-xs whitespace-nowrap shrink-0"
+            className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs whitespace-nowrap shrink-0"
           >
             {initialDepositPending ? "View Deposit" : "Make Initial Deposit"}
           </Button>
@@ -748,7 +748,7 @@ export default function AccountsPage() {
                             )}
                           </div>
 
-                          <ChevronRight className="w-4 h-4 shrink-0 text-slate-300 dark:text-muted-foreground/40 group-hover:text-[#0B2218] dark:group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
+                          <ChevronRight className="w-4 h-4 shrink-0 text-slate-300 dark:text-muted-foreground/40 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
                         </div>
                       </div>
                     );
@@ -781,7 +781,7 @@ export default function AccountsPage() {
             <button
               type="button"
               onClick={() => setIsOpen(true)}
-              className="text-xs font-medium text-[#0B2218] dark:text-primary hover:underline whitespace-nowrap shrink-0"
+              className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline whitespace-nowrap shrink-0"
             >
               + Open Account
             </button>

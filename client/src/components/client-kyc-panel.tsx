@@ -189,7 +189,7 @@ export function ClientKycPanel() {
       <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-[#0B2218] dark:text-emerald-300">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
               <FileCheck2 className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
@@ -445,7 +445,7 @@ export function ClientKycPanel() {
             data-testid="button-submit-kyc-profile"
             disabled={submitProfileMutation.isPending}
             onClick={() => submitProfileMutation.mutate(true)}
-            className="rounded-md bg-[#0B2218] hover:bg-[#133526] text-white"
+            className="rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
           >
             <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
             {submitProfileMutation.isPending ? "Submitting…" : "Submit KYC for Verification"}
@@ -534,7 +534,7 @@ export function ClientKycPanel() {
                 data-testid="button-upload-kyc-doc"
                 disabled={!selectedFile || uploadDocMutation.isPending}
                 onClick={() => uploadDocMutation.mutate()}
-                className="bg-[#0B2218] hover:bg-[#133526] text-white text-xs"
+                className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white text-xs"
               >
                 <Upload className="h-3.5 w-3.5 mr-1.5" />
                 {uploadDocMutation.isPending ? "Uploading…" : "Upload Document"}

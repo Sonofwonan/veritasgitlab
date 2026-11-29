@@ -57,15 +57,33 @@ export const recoveryDigest = (userId: number, code: string) => digest(`${userId
 export const newRecoveryCodes = () => Array.from({ length: 10 }, () => randomBytes(10).toString("hex").toUpperCase().match(/.{4}/g)!.join("-"));
 
 const AUTHENTICATOR_PERIOD_SECONDS = 30;
-const AUTHENTICATOR_TOLERANCE_SECONDS = 60;
+export const AUTHENTICATOR_TOLERANCE_SECONDS = 60;
 
-export async function verifyTotp(secret: string, code: string, afterTimeStep = -1, epoch = Math.floor(Date.now() / 1000)) {
+export function clampTotpToleranceSeconds(toleranceSeconds?: number | null): number {
+  const numeric = Number(toleranceSeconds);
+  if (!Number.isFinite(numeric)) return AUTHENTICATOR_TOLERANCE_SECONDS;
+  return Math.min(300, Math.max(30, Math.floor(numeric)));
+}
+
+export async function verifyTotp(
+  secret: string,
+  code: string,
+  afterTimeStep = -1,
+  epoch = Math.floor(Date.now() / 1000),
+  toleranceSeconds = AUTHENTICATOR_TOLERANCE_SECONDS,
+) {
   if (!/^\d{6}$/.test(code)) return null;
+  const effectiveTolerance = clampTotpToleranceSeconds(toleranceSeconds);
   // No unused step can exist above this bound. Match the library's seconds-based
   // window, including its future edge, without resetting consumed-code history.
-  if (afterTimeStep >= Math.floor((epoch + AUTHENTICATOR_TOLERANCE_SECONDS) / AUTHENTICATOR_PERIOD_SECONDS)) return null;
-  const result = await verify({ strategy: "totp", secret, token: code, epoch,
-    period: AUTHENTICATOR_PERIOD_SECONDS, epochTolerance: AUTHENTICATOR_TOLERANCE_SECONDS,
+  if (afterTimeStep >= Math.floor((epoch + effectiveTolerance) / AUTHENTICATOR_PERIOD_SECONDS)) return null;
+  const result = await verify({
+    strategy: "totp",
+    secret,
+    token: code,
+    epoch,
+    period: AUTHENTICATOR_PERIOD_SECONDS,
+    epochTolerance: effectiveTolerance,
     ...(afterTimeStep >= 0 ? { afterTimeStep } : {}),
   });
   return result.valid && "timeStep" in result ? result.timeStep : null;
