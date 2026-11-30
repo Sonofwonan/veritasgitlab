@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  CLIENT_FONT_SIZES,
   DEFAULT_PLATFORM_SETTINGS,
   SITE_THEMES,
   TOTP_TOLERANCE_SECONDS_OPTIONS,
+  type ClientFontSize,
   type NoticeSeverity,
   type PlatformSettings,
   type SiteThemeId,
@@ -209,6 +211,16 @@ export function PlatformControlsPanel({
       title: "Live Equity & ETF Order Execution",
       description: "Permit live buy/sell orders when enabled on both platform and client level.",
     },
+    {
+      key: "clientSecurityActivityEnabled",
+      title: "Client Recent Security Activity Feed",
+      description: "Allow clients to view their own sign-in and 2FA history in Security Settings (admin logs are always excluded).",
+    },
+    {
+      key: "clientSecurityActivityShowDeviceMeta",
+      title: "Show IP & Device Metadata in Client Security Activity",
+      description: "Include browser, device summary, IP address, and approximate region on client-visible security events.",
+    },
   ];
 
   return (
@@ -345,6 +357,34 @@ export function PlatformControlsPanel({
               </button>
             );
           })}
+        </div>
+        <div className="px-5 py-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-950/40">
+          <div>
+            <p className="text-xs font-semibold text-white">Client Portal Default Font Size &amp; Readability</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Sets the default text scale across the Client Wealth Portal for clearer, more visible banking screens.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Client portal default font size">
+            {CLIENT_FONT_SIZES.map((sz: ClientFontSize) => {
+              const isSelected = draft.clientFontSize === sz;
+              return (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => updateDraft("clientFontSize", sz)}
+                  data-testid={`button-client-font-size-${sz}`}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                    isSelected
+                      ? "border-emerald-500 bg-emerald-600 text-white"
+                      : "border-slate-700 bg-slate-900/70 text-slate-300 hover:bg-slate-800"
+                  }`}
+                >
+                  {sz}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 

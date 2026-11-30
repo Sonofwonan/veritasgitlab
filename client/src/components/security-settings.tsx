@@ -27,6 +27,7 @@ import {
   type SetupResult,
 } from "@shared/security";
 import { apiRequest } from "@/lib/queryClient";
+import { useClientControls } from "@/hooks/use-client-controls";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -100,6 +101,7 @@ function SecurityField({
 export function SecuritySettings() {
   const queryClient = useQueryClient();
   const [, setLocation] = useLocation();
+  const { features } = useClientControls();
   const [dialog, setDialog] = useState<DialogStep>(null);
   const [passwordFields, setPasswordFields] = useState<PasswordFields>(emptyPassword);
   const [reauthFields, setReauthFields] = useState<ReauthFields>(emptyReauth);
@@ -124,8 +126,13 @@ export function SecuritySettings() {
   const activityQuery = useQuery<SecurityActivityItem[]>({
     queryKey: [securityPaths.activity],
     queryFn: async () => (await apiRequest("GET", securityPaths.activity)).json(),
+    enabled: features.canViewSecurityActivity,
     staleTime: 15000,
   });
+
+  const visibleActivity = (activityQuery.data ?? []).filter(
+    (item) => (!item.actorType || item.actorType === "client") && !String(item.event || "").startsWith("admin_"),
+  );
 
   const sessionsQuery = useQuery<ClientSessionItem[]>({
     queryKey: [securityPaths.sessions],
@@ -627,27 +634,31 @@ export function SecuritySettings() {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Recent Security Activity</h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">
                 Verified sign-ins, device locations, and security configuration events on your account.
               </p>
             </div>
           </div>
         </div>
         <div className="divide-y divide-slate-100 dark:divide-border/60">
-          {activityQuery.isLoading ? (
+          {!features.canViewSecurityActivity ? (
+            <p className="px-5 py-6 text-center text-xs text-slate-600 dark:text-muted-foreground sm:px-6">
+              Security activity visibility is currently managed by your advisor.
+            </p>
+          ) : activityQuery.isLoading ? (
             <div className="space-y-3 p-5 sm:px-6">
               <div className="h-4 w-52 animate-pulse rounded-md bg-muted" />
               <div className="h-4 w-44 animate-pulse rounded-md bg-muted" />
             </div>
           ) : activityQuery.isError ? (
-            <div className="flex items-center justify-between gap-3 px-5 py-4 text-xs text-slate-500 sm:px-6">
+            <div className="flex items-center justify-between gap-3 px-5 py-4 text-xs text-slate-600 sm:px-6">
               <span>Security activity log is temporarily unavailable.</span>
               <Button variant="ghost" size="sm" onClick={() => void activityQuery.refetch()}>
                 Retry
               </Button>
             </div>
-          ) : activityQuery.data && activityQuery.data.length > 0 ? (
-            activityQuery.data.map((item) => {
+          ) : visibleActivity.length > 0 ? (
+            visibleActivity.map((item) => {
               const isAlert = item.outcome === "failed" || item.outcome === "denied";
               return (
                 <div
@@ -656,36 +667,31 @@ export function SecuritySettings() {
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-slate-800 dark:text-foreground text-xs sm:text-sm">
+                      <span className="font-medium text-slate-900 dark:text-foreground text-xs sm:text-sm">
                         {item.label}
                       </span>
                       {isAlert && (
-                        <span className="inline-flex items-center rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 text-[10px] font-medium uppercase text-rose-700 dark:text-rose-300">
+                        <span className="inline-flex items-center rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 text-xs font-medium uppercase text-rose-700 dark:text-rose-300">
                           {item.outcome}
-                        </span>
-                      )}
-                      {item.actorLabel && item.actorType && item.actorType !== "client" && (
-                        <span className="inline-flex items-center rounded-md border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
-                          By {item.actorLabel}
                         </span>
                       )}
                     </div>
                     {(item.deviceSummary || item.ipAddress || item.location) && (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-600 dark:text-muted-foreground">
                         {item.deviceSummary && <span>{item.deviceSummary}</span>}
                         {item.ipAddress && <span className="font-mono">{item.ipAddress}</span>}
                         {item.location && <span>{item.location}</span>}
                       </div>
                     )}
                   </div>
-                  <span className="shrink-0 font-sans text-xs tabular-nums text-slate-500 dark:text-muted-foreground">
+                  <span className="shrink-0 font-sans text-xs tabular-nums text-slate-600 dark:text-muted-foreground">
                     {formatActivityDate(item.createdAt)}
                   </span>
                 </div>
               );
             })
           ) : (
-            <p className="px-5 py-6 text-center text-xs text-slate-500 dark:text-muted-foreground sm:px-6">
+            <p className="px-5 py-6 text-center text-xs text-slate-600 dark:text-muted-foreground sm:px-6">
               No recent security events recorded.
             </p>
           )}

@@ -45,8 +45,15 @@ import { useToast } from "@/hooks/use-toast";
 import { BALANCE_CURRENCY_INFO, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { accountLabel } from "@shared/account-display";
 import { formatCAD } from "@shared/fees";
-import { destinationCountryName } from "@shared/institutional-destination";
+import { DESTINATION_COUNTRIES, destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel } from "@shared/onboarding-options";
+import {
+  formatPhoneHint,
+  getBeneficiaryFieldHints,
+  resolveCountryIso,
+  validateBeneficiaryDetails,
+  validatePhoneForCountry,
+} from "@shared/banking-validation";
 import {
   DEFAULT_CLIENT_FEATURE_FLAGS,
   DEFAULT_CLIENT_NOTICE,
@@ -63,6 +70,7 @@ import { DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/cl
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
 import { ClientKycReviewWorkspace } from "./admin-kyc-panel";
+import { invalidateAllAdminQueries, notifyAdminDeleteSuccess } from "./admin-bulk-undo";
 
 export type ResetLinkResult = {
   userId: number;
@@ -199,6 +207,7 @@ const FEATURE_CONTROL_ROWS: Array<{
   { key: "canExportStatements", label: "CSV Statement Export", description: "Download transaction CSV statements from account detail pages." },
   { key: "canEditContactDetails", label: "Self-Edit Contact & Address", description: "Allow client to update email, phone, and mailing/residential addresses." },
   { key: "canEditPreferences", label: "Self-Edit Preferences", description: "Allow client to modify alert preferences, delivery mode, and session timeout." },
+  { key: "canViewSecurityActivity", label: "Recent Security Activity", description: "Display client's own security and sign-in activity log (admin actions are always excluded)." },
 ];
 
 function formatAddressLines(addr: Record<string, any> | null | undefined): string[] {
@@ -307,13 +316,14 @@ export function ClientDetailView({
       advisorNotes: data.user.advisorNotes || "",
     });
     const resAddr = data.contactDetails?.residentialAddress || {};
+    const resolvedIso = resolveCountryIso(String(resAddr.country || "")) || (resAddr.country ? String(resAddr.country) : "CA");
     setContactForm({
       line1: String(resAddr.line1 || resAddr.street || ""),
       line2: String(resAddr.line2 || ""),
       city: String(resAddr.city || ""),
       region: String(resAddr.region || resAddr.province || ""),
       postalCode: String(resAddr.postalCode || ""),
-      country: String(resAddr.country || ""),
+      country: resolvedIso,
     });
     if (data.bankingPreferences) {
       setPrefsForm(data.bankingPreferences);
@@ -333,12 +343,26 @@ export function ClientDetailView({
   // ── Profile & Controls Mutations ────────────────────────────────────────────
   const saveProfileMutation = useMutation({
     mutationFn: async () => {
+      const countryValue = contactForm.country.trim() || "CA";
+      let normalizedPhone: string | null = null;
+      if (profileForm.phoneNumber.trim()) {
+        const phoneCheck = validatePhoneForCountry(
+          profileForm.phoneNumber,
+          countryValue || (profileForm.phoneNumber.trim().startsWith("+") ? undefined : "Canada"),
+        );
+        if (!phoneCheck.valid) {
+          throw new Error(phoneCheck.message);
+        }
+        normalizedPhone = phoneCheck.normalized;
+      }
+
       const res = await adminFetch(`/api/admin/users/${userId}/profile`, adminKey, {
         method: "PATCH",
         body: JSON.stringify({
           name: profileForm.name.trim(),
           email: profileForm.email.trim(),
-          phoneNumber: profileForm.phoneNumber.trim() || null,
+          phoneNumber: normalizedPhone,
+          country: countryValue,
           clientRef: profileForm.clientRef.trim() || null,
           initialDepositStatus: profileForm.initialDepositStatus,
           selectedInitialDeposit: profileForm.selectedInitialDeposit.trim() || null,
@@ -347,23 +371,25 @@ export function ClientDetailView({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.message || "Failed to save profile");
-      if (contactForm.line1.trim() && contactForm.city.trim() && contactForm.postalCode.trim() && contactForm.country.trim()) {
-        await adminFetch(`/api/admin/users/${userId}/contact`, adminKey, {
+      if (contactForm.line1.trim() && contactForm.city.trim() && contactForm.postalCode.trim() && countryValue) {
+        const contactRes = await adminFetch(`/api/admin/users/${userId}/contact`, adminKey, {
           method: "PATCH",
           body: JSON.stringify({
             email: profileForm.email.trim(),
-            phoneNumber: profileForm.phoneNumber.trim(),
+            phoneNumber: normalizedPhone || "",
             residentialAddress: {
               line1: contactForm.line1.trim(),
               line2: contactForm.line2.trim(),
               city: contactForm.city.trim(),
               region: contactForm.region.trim(),
               postalCode: contactForm.postalCode.trim(),
-              country: contactForm.country.trim(),
+              country: destinationCountryName(countryValue),
             },
             mailingAddress: null,
           }),
         });
+        const contactBody = await contactRes.json().catch(() => ({}));
+        if (!contactRes.ok) throw new Error(contactBody?.message || "Failed to save contact address");
       }
       return body;
     },
@@ -588,9 +614,17 @@ export function ClientDetailView({
       if (!res.ok) throw new Error(body?.message || "Failed to delete account");
       return body;
     },
-    onSuccess: () => {
+    onSuccess: (body) => {
       invalidateAll();
-      toast({ title: "Account deleted" });
+      invalidateAllAdminQueries(queryClient);
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Account deleted",
+        description: body?.message || "Custody account archived and removed.",
+        adminKey,
+        undoId: body?.undoId,
+        qc: queryClient,
+      });
     },
     onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
@@ -632,12 +666,23 @@ export function ClientDetailView({
   const deleteHoldingMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await adminFetch(`/api/admin/investments/${id}`, adminKey, { method: "DELETE" });
-      if (!res.ok) throw new Error("Failed to remove holding");
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to remove holding");
+      return body;
     },
-    onSuccess: () => {
+    onSuccess: (body) => {
       invalidateAll();
-      toast({ title: "Holding removed" });
+      invalidateAllAdminQueries(queryClient);
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Holding removed",
+        description: body?.message || "Investment holding archived and removed.",
+        adminKey,
+        undoId: body?.undoId,
+        qc: queryClient,
+      });
     },
+    onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
   });
 
   // ── Cards CRUD ──────────────────────────────────────────────────────────────
@@ -689,32 +734,59 @@ export function ClientDetailView({
   const deleteCardMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await adminFetch(`/api/admin/cards/${id}`, adminKey, { method: "DELETE" });
-      if (!res.ok) throw new Error("Failed to delete card");
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to delete card");
+      return body;
     },
-    onSuccess: () => {
+    onSuccess: (body) => {
       invalidateAll();
-      toast({ title: "Card revoked" });
+      invalidateAllAdminQueries(queryClient);
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Card revoked",
+        description: body?.message || "Wealth card archived and removed.",
+        adminKey,
+        undoId: body?.undoId,
+        qc: queryClient,
+      });
     },
+    onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
   });
 
   // ── Beneficiary Direct Add ──────────────────────────────────────────────────
+  const [newPayeeScope, setNewPayeeScope] = useState<"domestic" | "international">("domestic");
   const [newPayeeName, setNewPayeeName] = useState("");
   const [newPayeeBank, setNewPayeeBank] = useState("");
   const [newPayeeAcct, setNewPayeeAcct] = useState("");
   const [newPayeeRouting, setNewPayeeRouting] = useState("");
-  const [newPayeeCountry, setNewPayeeCountry] = useState("Canada");
+  const [newPayeeCountry, setNewPayeeCountry] = useState("CA");
 
   const addPayeeMutation = useMutation({
     mutationFn: async () => {
+      const cur = clientBalanceCurrency(data?.user);
+      const targetCountry =
+        newPayeeScope === "domestic" ? "Domestic" : destinationCountryName(newPayeeCountry || "CA");
+      const check = validateBeneficiaryDetails({
+        scope: newPayeeScope,
+        name: newPayeeName,
+        bankName: newPayeeBank,
+        accountNumber: newPayeeAcct,
+        routingNumber: newPayeeRouting,
+        country: targetCountry,
+        currency: cur,
+      });
+      if (!check.valid) {
+        throw new Error(check.message);
+      }
       const res = await adminFetch(`/api/admin/users/${userId}/payees`, adminKey, {
         method: "POST",
         body: JSON.stringify({
           name: newPayeeName.trim(),
           bankName: newPayeeBank.trim(),
-          accountNumber: newPayeeAcct.trim(),
-          routingNumber: newPayeeRouting.trim(),
-          country: newPayeeCountry.trim() || "Canada",
-          currency: clientBalanceCurrency(data?.user),
+          accountNumber: check.accountNumber,
+          routingNumber: check.routingNumber,
+          country: targetCountry,
+          currency: cur,
           type: "individual",
           status: "approved",
         }),
@@ -731,7 +803,7 @@ export function ClientDetailView({
       invalidateAll();
       toast({ title: "Beneficiary added & pre-approved" });
     },
-    onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
+    onError: (err: any) => toast({ title: "Invalid Beneficiary Details", description: err.message, variant: "destructive" }),
   });
 
   const copyResetLink = async () => {
@@ -1110,6 +1182,7 @@ export function ClientDetailView({
                     canExportStatements: true,
                     canEditContactDetails: false,
                     canEditPreferences: false,
+                    canViewSecurityActivity: false,
                   });
                 }}
               >
@@ -1522,22 +1595,102 @@ export function ClientDetailView({
       {activeTab === "activity" && (
         <div className="space-y-6">
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-white">Beneficiaries ({payees.length})</h3>
-            <div className="grid gap-2.5 sm:grid-cols-6 items-end bg-slate-950/50 border border-slate-800 p-3 rounded-md">
-              <Input placeholder="Recipient name" value={newPayeeName} onChange={(e) => setNewPayeeName(e.target.value)} className="h-8 bg-slate-900 border-slate-700 text-white text-xs" />
-              <Input placeholder="Bank name" value={newPayeeBank} onChange={(e) => setNewPayeeBank(e.target.value)} className="h-8 bg-slate-900 border-slate-700 text-white text-xs" />
-              <Input placeholder="Account / IBAN" value={newPayeeAcct} onChange={(e) => setNewPayeeAcct(e.target.value)} className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono" />
-              <Input placeholder="Routing / SWIFT" value={newPayeeRouting} onChange={(e) => setNewPayeeRouting(e.target.value)} className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono" />
-              <Input placeholder="Country" value={newPayeeCountry} onChange={(e) => setNewPayeeCountry(e.target.value)} className="h-8 bg-slate-900 border-slate-700 text-white text-xs" />
-              <Button
-                size="sm"
-                disabled={!newPayeeName.trim() || !newPayeeBank.trim() || !newPayeeAcct.trim() || !newPayeeRouting.trim() || addPayeeMutation.isPending}
-                onClick={() => addPayeeMutation.mutate()}
-                className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
-              >
-                Add Payee
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Beneficiaries ({payees.length})</h3>
+              <div className="flex items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setNewPayeeScope("domestic")}
+                  className={`px-2.5 py-1 rounded border text-xs ${
+                    newPayeeScope === "domestic"
+                      ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-900 border-slate-700 text-slate-400"
+                  }`}
+                >
+                  Domestic ({currency})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewPayeeScope("international")}
+                  className={`px-2.5 py-1 rounded border text-xs ${
+                    newPayeeScope === "international"
+                      ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-900 border-slate-700 text-slate-400"
+                  }`}
+                >
+                  International SWIFT
+                </button>
+              </div>
             </div>
+            {(() => {
+              const hints = getBeneficiaryFieldHints(
+                newPayeeScope,
+                newPayeeScope === "domestic" ? "Domestic" : newPayeeCountry,
+                currency,
+              );
+              return (
+                <div className="space-y-2 bg-slate-950/50 border border-slate-800 p-3 rounded-md">
+                  <div className="grid gap-2.5 sm:grid-cols-6 items-end">
+                    <Input
+                      placeholder="Recipient name"
+                      value={newPayeeName}
+                      onChange={(e) => setNewPayeeName(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                    />
+                    <Input
+                      placeholder="Bank name"
+                      value={newPayeeBank}
+                      onChange={(e) => setNewPayeeBank(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                    />
+                    <Input
+                      placeholder={hints.accountPlaceholder}
+                      value={newPayeeAcct}
+                      onChange={(e) => setNewPayeeAcct(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+                    />
+                    <Input
+                      placeholder={hints.routingPlaceholder}
+                      value={newPayeeRouting}
+                      onChange={(e) => setNewPayeeRouting(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+                    />
+                    {newPayeeScope === "domestic" ? (
+                      <Input
+                        value="Domestic"
+                        disabled
+                        className="h-8 bg-slate-900/60 border-slate-700 text-slate-400 text-xs"
+                      />
+                    ) : (
+                      <select
+                        value={newPayeeCountry}
+                        onChange={(e) => setNewPayeeCountry(e.target.value)}
+                        aria-label="Beneficiary country"
+                        className="h-8 rounded border border-slate-700 bg-slate-900 px-2 text-xs text-white"
+                      >
+                        {DESTINATION_COUNTRIES.map((iso) => (
+                          <option key={iso} value={iso}>
+                            {destinationCountryName(iso)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <Button
+                      size="sm"
+                      disabled={!newPayeeName.trim() || !newPayeeBank.trim() || !newPayeeAcct.trim() || !newPayeeRouting.trim() || addPayeeMutation.isPending}
+                      onClick={() => addPayeeMutation.mutate()}
+                      className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                    >
+                      Add Payee
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    <span className="text-slate-300 font-medium">{hints.accountLabel}:</span> {hints.accountHint} ·{" "}
+                    <span className="text-slate-300 font-medium">{hints.routingLabel}:</span> {hints.routingHint}
+                  </p>
+                </div>
+              );
+            })()}
             <div className="divide-y divide-slate-800/70 text-xs">
               {payees.length === 0 ? (
                 <p className="py-3 text-slate-500 text-center">No beneficiaries configured.</p>
@@ -2077,7 +2230,13 @@ export function ClientDetailView({
               </div>
               <div className="space-y-1">
                 <label className="text-slate-300">Phone Number</label>
-                <Input value={profileForm.phoneNumber} onChange={(e) => setProfileForm((p) => ({ ...p, phoneNumber: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
+                <Input
+                  value={profileForm.phoneNumber}
+                  onChange={(e) => setProfileForm((p) => ({ ...p, phoneNumber: e.target.value }))}
+                  placeholder={formatPhoneHint(contactForm.country || "CA")}
+                  className="bg-slate-900 border-slate-700 text-white h-9"
+                />
+                <p className="text-[11px] text-slate-400">{formatPhoneHint(contactForm.country || "CA")}</p>
               </div>
             </div>
             <div className="grid sm:grid-cols-2 gap-3">
@@ -2105,7 +2264,18 @@ export function ClientDetailView({
                 <Input placeholder="City" value={contactForm.city} onChange={(e) => setContactForm((c) => ({ ...c, city: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
                 <Input placeholder="Region / State" value={contactForm.region} onChange={(e) => setContactForm((c) => ({ ...c, region: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
                 <Input placeholder="Postal code" value={contactForm.postalCode} onChange={(e) => setContactForm((c) => ({ ...c, postalCode: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
-                <Input placeholder="Country" value={contactForm.country} onChange={(e) => setContactForm((c) => ({ ...c, country: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
+                <select
+                  value={contactForm.country || "CA"}
+                  onChange={(e) => setContactForm((c) => ({ ...c, country: e.target.value }))}
+                  aria-label="Client country"
+                  className="h-8 rounded-md border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
+                >
+                  {DESTINATION_COUNTRIES.map((iso) => (
+                    <option key={iso} value={iso}>
+                      {destinationCountryName(iso)}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
             <div className="space-y-1">

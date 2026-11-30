@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CardKind, CardNetwork, CardStatus, ClientCardRecord } from "@shared/client-controls";
 import { formatBalance } from "@shared/balance-currency";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -13,7 +14,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { adminFetch, StatusLabel } from "./admin-status";
+import { adminFetch } from "./admin-status";
+import {
+  AdminBulkBar,
+  AdminBulkConfirmDialog,
+  invalidateAllAdminQueries,
+  notifyAdminDeleteSuccess,
+} from "./admin-bulk-undo";
 import { CreditCard, Plus, Trash2, TrendingUp } from "lucide-react";
 
 type AdminHolding = {
@@ -120,27 +127,93 @@ export function HoldingsAndCardsPanel({
   const deleteCardMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await adminFetch(`/api/admin/cards/${id}`, adminKey, { method: "DELETE" });
-      if (!res.ok) throw new Error("Failed to revoke card");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to revoke card");
+      return data;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/admin/cards"] });
-      toast({ title: "Card revoked" });
+    onSuccess: (data, id) => {
+      setSelectedCardIds((prev) => prev.filter((x) => x !== id));
+      invalidateAllAdminQueries(qc);
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Card revoked",
+        description: "Wealth card removed and saved to Restore Archive.",
+        adminKey,
+        undoId: data?.undoId,
+        qc,
+      });
     },
+    onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
 
   const deleteHoldingMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await adminFetch(`/api/admin/investments/${id}`, adminKey, { method: "DELETE" });
-      if (!res.ok) throw new Error("Failed to remove holding");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to remove holding");
+      return data;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/admin/investments"] });
-      toast({ title: "Holding removed" });
+    onSuccess: (data, id) => {
+      setSelectedHoldingIds((prev) => prev.filter((x) => x !== id));
+      invalidateAllAdminQueries(qc);
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Holding removed",
+        description: "Investment position removed and saved to Restore Archive.",
+        adminKey,
+        undoId: data?.undoId,
+        qc,
+      });
     },
+    onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
+
+  const [selectedCardIds, setSelectedCardIds] = useState<number[]>([]);
+  const [selectedHoldingIds, setSelectedHoldingIds] = useState<number[]>([]);
+  const [bulkKind, setBulkKind] = useState<"card" | "investment" | null>(null);
 
   const cards = cardsQuery.data ?? [];
   const holdings = holdingsQuery.data ?? [];
+
+  useEffect(() => {
+    const validCardIds = new Set(cards.map((c) => c.id));
+    setSelectedCardIds((prev) => prev.filter((id) => validCardIds.has(id)));
+  }, [cards]);
+
+  useEffect(() => {
+    const validHoldingIds = new Set(holdings.map((h) => h.id));
+    setSelectedHoldingIds((prev) => prev.filter((id) => validHoldingIds.has(id)));
+  }, [holdings]);
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async ({ kind, ids }: { kind: "card" | "investment"; ids: number[] }) => {
+      const res = await adminFetch("/api/admin/bulk-delete", adminKey, {
+        method: "POST",
+        body: JSON.stringify({ kind, ids }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Bulk delete failed");
+      return data;
+    },
+    onSuccess: (data, vars) => {
+      setBulkKind(null);
+      if (vars.kind === "card") setSelectedCardIds([]);
+      else setSelectedHoldingIds([]);
+      invalidateAllAdminQueries(qc);
+      notifyAdminDeleteSuccess({
+        toast,
+        title: vars.kind === "card" ? "Wealth cards revoked" : "Holdings removed",
+        description: `Removed ${data?.deletedCount ?? vars.ids.length} record(s).`,
+        adminKey,
+        batchId: data?.batchId,
+        qc,
+      });
+    },
+    onError: (err: any) => toast({ title: "Bulk delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  const allCardsSelected = cards.length > 0 && cards.every((c) => selectedCardIds.includes(c.id));
+  const allHoldingsSelected = holdings.length > 0 && holdings.every((h) => selectedHoldingIds.includes(h.id));
 
   return (
     <div className="space-y-5" data-testid="admin-holdings-cards-panel">
@@ -187,41 +260,72 @@ export function HoldingsAndCardsPanel({
       </div>
 
       {subTab === "cards" ? (
-        <div className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-3 px-4 font-medium">Card &amp; Client</th>
-                  <th className="py-3 px-4 font-medium">Type / Network</th>
-                  <th className="py-3 px-4 font-medium">Status</th>
-                  <th className="py-3 px-4 font-medium">Daily Limit</th>
-                  <th className="py-3 px-4 font-medium">Controls (Fraud / Online / Intl)</th>
-                  <th className="py-3 px-4 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {cards.length === 0 ? (
+        <div className="space-y-3">
+          <AdminBulkBar
+            totalCount={cards.length}
+            selectedCount={selectedCardIds.length}
+            allSelected={allCardsSelected}
+            onToggleAll={() => setSelectedCardIds(allCardsSelected ? [] : cards.map((c) => c.id))}
+            onClear={() => setSelectedCardIds([])}
+            onDeleteSelected={() => setBulkKind("card")}
+            isDeleting={bulkDeleteMutation.isPending}
+            label="wealth card(s)"
+            testIdPrefix="cards"
+          />
+          <div className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
-                      No wealth cards issued yet. Use "Issue Card to Client" or open a client profile.
-                    </td>
+                    <th className="py-3 pl-4 pr-2 w-9">
+                      <Checkbox
+                        checked={allCardsSelected}
+                        onCheckedChange={() => setSelectedCardIds(allCardsSelected ? [] : cards.map((c) => c.id))}
+                        aria-label="Select all wealth cards"
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium">Card &amp; Client</th>
+                    <th className="py-3 px-4 font-medium">Type / Network</th>
+                    <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium">Daily Limit</th>
+                    <th className="py-3 px-4 font-medium">Controls (Fraud / Online / Intl)</th>
+                    <th className="py-3 px-4 font-medium text-right">Actions</th>
                   </tr>
-                ) : (
-                  cards.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-900/30">
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-white">
-                          {c.label} <span className="font-mono text-slate-400">••{c.last4}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onOpenClient(c.userId)}
-                          className="text-[11px] text-emerald-400 hover:underline mt-0.5"
-                        >
-                          {c.userName || `Client #${c.userId}`}
-                        </button>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {cards.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-500">
+                        No wealth cards issued yet. Use "Issue Card to Client" or open a client profile.
                       </td>
+                    </tr>
+                  ) : (
+                    cards.map((c) => (
+                      <tr key={c.id} className="hover:bg-slate-900/30">
+                        <td className="py-3 pl-4 pr-2">
+                          <Checkbox
+                            checked={selectedCardIds.includes(c.id)}
+                            onCheckedChange={(checked) =>
+                              setSelectedCardIds((prev) =>
+                                checked === true ? Array.from(new Set([...prev, c.id])) : prev.filter((x) => x !== c.id),
+                              )
+                            }
+                            aria-label={`Select card ${c.label}`}
+                            data-testid={`checkbox-card-${c.id}`}
+                          />
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-white">
+                            {c.label} <span className="font-mono text-slate-400">••{c.last4}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenClient(c.userId)}
+                            className="text-[11px] text-emerald-400 hover:underline mt-0.5"
+                          >
+                            {c.userName || `Client #${c.userId}`}
+                          </button>
+                        </td>
                       <td className="py-3 px-4 text-slate-300 capitalize">
                         {c.cardKind.replace("_", " ")} · {c.network}
                         <div className="font-mono text-[11px] text-slate-500">Exp {c.expiry}</div>
@@ -291,44 +395,76 @@ export function HoldingsAndCardsPanel({
             </table>
           </div>
         </div>
+        </div>
       ) : (
-        <div className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-3 px-4 font-medium">Symbol</th>
-                  <th className="py-3 px-4 font-medium">Client &amp; Account</th>
-                  <th className="py-3 px-4 font-medium text-right">Shares</th>
-                  <th className="py-3 px-4 font-medium text-right">Cost Basis</th>
-                  <th className="py-3 px-4 font-medium text-right">Stored Price</th>
-                  <th className="py-3 px-4 font-medium text-right">Position Value</th>
-                  <th className="py-3 px-4 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {holdings.length === 0 ? (
+        <div className="space-y-3">
+          <AdminBulkBar
+            totalCount={holdings.length}
+            selectedCount={selectedHoldingIds.length}
+            allSelected={allHoldingsSelected}
+            onToggleAll={() => setSelectedHoldingIds(allHoldingsSelected ? [] : holdings.map((h) => h.id))}
+            onClear={() => setSelectedHoldingIds([])}
+            onDeleteSelected={() => setBulkKind("investment")}
+            isDeleting={bulkDeleteMutation.isPending}
+            label="holding(s)"
+            testIdPrefix="holdings"
+          />
+          <div className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-500">
-                      No investment holdings recorded across client accounts. Open any client profile to add positions.
-                    </td>
+                    <th className="py-3 pl-4 pr-2 w-9">
+                      <Checkbox
+                        checked={allHoldingsSelected}
+                        onCheckedChange={() => setSelectedHoldingIds(allHoldingsSelected ? [] : holdings.map((h) => h.id))}
+                        aria-label="Select all investment holdings"
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium">Symbol</th>
+                    <th className="py-3 px-4 font-medium">Client &amp; Account</th>
+                    <th className="py-3 px-4 font-medium text-right">Shares</th>
+                    <th className="py-3 px-4 font-medium text-right">Cost Basis</th>
+                    <th className="py-3 px-4 font-medium text-right">Stored Price</th>
+                    <th className="py-3 px-4 font-medium text-right">Position Value</th>
+                    <th className="py-3 px-4 font-medium text-right">Actions</th>
                   </tr>
-                ) : (
-                  holdings.map((h) => {
-                    const value = Number(h.shares) * Number(h.currentPrice || h.purchasePrice);
-                    return (
-                      <tr key={h.id} className="hover:bg-slate-900/30">
-                        <td className="py-3 px-4 font-mono font-semibold text-white">{h.symbol}</td>
-                        <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            onClick={() => onOpenClient(h.userId)}
-                            className="font-medium text-emerald-400 hover:underline"
-                          >
-                            {h.userName}
-                          </button>
-                          <div className="text-[11px] text-slate-400">{h.accountLabel}</div>
-                        </td>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {holdings.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-slate-500">
+                        No investment holdings recorded across client accounts. Open any client profile to add positions.
+                      </td>
+                    </tr>
+                  ) : (
+                    holdings.map((h) => {
+                      const value = Number(h.shares) * Number(h.currentPrice || h.purchasePrice);
+                      return (
+                        <tr key={h.id} className="hover:bg-slate-900/30">
+                          <td className="py-3 pl-4 pr-2">
+                            <Checkbox
+                              checked={selectedHoldingIds.includes(h.id)}
+                              onCheckedChange={(checked) =>
+                                setSelectedHoldingIds((prev) =>
+                                  checked === true ? Array.from(new Set([...prev, h.id])) : prev.filter((x) => x !== h.id),
+                                )
+                              }
+                              aria-label={`Select holding ${h.symbol}`}
+                              data-testid={`checkbox-holding-${h.id}`}
+                            />
+                          </td>
+                          <td className="py-3 px-4 font-mono font-semibold text-white">{h.symbol}</td>
+                          <td className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => onOpenClient(h.userId)}
+                              className="font-medium text-emerald-400 hover:underline"
+                            >
+                              {h.userName}
+                            </button>
+                            <div className="text-[11px] text-slate-400">{h.accountLabel}</div>
+                          </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
                           {Number(h.shares).toFixed(4)}
                         </td>
@@ -359,7 +495,21 @@ export function HoldingsAndCardsPanel({
             </table>
           </div>
         </div>
+        </div>
       )}
+
+      <AdminBulkConfirmDialog
+        open={bulkKind !== null}
+        onOpenChange={(open) => { if (!open) setBulkKind(null); }}
+        count={bulkKind === "card" ? selectedCardIds.length : selectedHoldingIds.length}
+        entityLabel={bulkKind === "card" ? "wealth card(s)" : "investment holding(s)"}
+        onConfirm={() => {
+          if (!bulkKind) return;
+          const ids = bulkKind === "card" ? selectedCardIds : selectedHoldingIds;
+          bulkDeleteMutation.mutate({ kind: bulkKind, ids });
+        }}
+        isPending={bulkDeleteMutation.isPending}
+      />
 
       <Dialog open={issueDialogOpen} onOpenChange={setIssueDialogOpen}>
         <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-md">

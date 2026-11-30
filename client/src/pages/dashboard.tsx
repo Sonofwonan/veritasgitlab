@@ -227,7 +227,7 @@ export default function DashboardPage() {
             <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-5">
               {/* Funded total balance */}
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-slate-500 dark:text-muted-foreground mb-1.5">
+                <p className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5">
                   Total balance · Funded accounts and holdings
                 </p>
                 <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -384,7 +384,7 @@ export default function DashboardPage() {
               },
             ].map(({ label, val, sub, highlightDebt, testId }) => (
               <div key={label} className="px-5 py-3.5 flex flex-col justify-center min-w-0">
-                <p className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground mb-0.5">{label}</p>
+                <p className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-0.5">{label}</p>
                 <p
                   className={cn(
                     "font-sans font-semibold tabular-nums text-sm [overflow-wrap:anywhere]",
@@ -394,7 +394,7 @@ export default function DashboardPage() {
                 >
                   {val}
                 </p>
-                {sub && <p className="text-slate-500 dark:text-muted-foreground text-[11px] mt-0.5">{sub}</p>}
+                {sub && <p className="text-slate-600 dark:text-muted-foreground text-xs mt-0.5">{sub}</p>}
               </div>
             ))}
           </div>
@@ -477,7 +477,7 @@ export default function DashboardPage() {
                       <div key={i} className="flex items-center shrink-0">
                         <div className="flex flex-col items-center gap-1">
                           <div className={cn("w-2 h-2 rounded-full", step.done ? dotActive : dotInactive)} />
-                          <span className={cn("text-[10px] font-medium whitespace-nowrap", step.done ? labelActive : labelInactive)}>{step.label}</span>
+                          <span className={cn("text-xs font-medium whitespace-nowrap", step.done ? labelActive : labelInactive)}>{step.label}</span>
                         </div>
                         {i < steps.length - 1 && (
                           <div className={cn("w-4 sm:w-8 h-px mb-3.5 mx-1.5", step.done ? lineActive : lineInactive)} />
@@ -489,7 +489,7 @@ export default function DashboardPage() {
                     <div className={cn("flex items-center gap-2 mt-3 px-3 py-2 rounded-md", completionBg)}>
                       <Clock className={cn("w-3.5 h-3.5 shrink-0", clockColor)} />
                       <div className="min-w-0">
-                        <p className={cn("text-[11px] font-medium", completionLabel)}>Estimated Completion</p>
+                        <p className={cn("text-xs font-medium", completionLabel)}>Estimated Completion</p>
                         <p className={cn("text-sm font-semibold", completionValue)}>
                           {new Date(activeTransfer.estimatedCompletionDate).toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric" })}
                         </p>
@@ -547,20 +547,20 @@ export default function DashboardPage() {
                   >
                     <div className="flex items-start justify-between gap-3 min-w-0">
                       <div className="min-w-0 flex-1">
-                        <p className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground mb-1">
+                        <p className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1">
                           {typeLabel}
                         </p>
                         <p className="text-sm font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]" data-testid={`dash-account-name-${acc.id}`}>
                           {accountLabel(acc)}
                         </p>
-                        <p className="text-xs text-slate-500 dark:text-muted-foreground font-mono mt-1">
+                        <p className="text-xs text-slate-600 dark:text-muted-foreground font-mono mt-1">
                           {maskAccountNumber(acc.accountNumber)}
                         </p>
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-300 dark:text-muted-foreground/40 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground transition-colors mt-0.5" />
+                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-400 dark:text-muted-foreground/60 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground transition-colors mt-0.5" />
                     </div>
                     <div className="pt-3 border-t border-slate-100 dark:border-border/60 flex items-baseline justify-between gap-3">
-                      <span className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground">Balance</span>
+                      <span className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Balance</span>
                       <span
                         className={cn(
                           "font-sans text-base sm:text-lg font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]",
@@ -703,7 +703,7 @@ export default function DashboardPage() {
 
             <div className="hidden sm:grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] gap-2 px-4 sm:px-6 py-2.5 border-b border-slate-100 dark:border-border/40 bg-slate-50/70 dark:bg-muted/10">
               {['Security', 'Shares', 'Avg Cost', 'Stored Value'].map(h => (
-                <p key={h} className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground text-right first:text-left">{h}</p>
+                <p key={h} className="text-xs font-medium text-slate-600 dark:text-muted-foreground text-right first:text-left">{h}</p>
               ))}
             </div>
 
@@ -729,15 +729,15 @@ export default function DashboardPage() {
                           <p className="font-semibold text-sm text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{inv.symbol}</p>
                         </div>
                         <div className="min-w-0 sm:text-right">
-                          <p className="text-[11px] text-slate-500 sm:hidden mb-0.5">Shares</p>
+                          <p className="text-xs text-slate-600 sm:hidden mb-0.5">Shares</p>
                           <p className="font-sans text-xs tabular-nums text-slate-600 dark:text-muted-foreground [overflow-wrap:anywhere]">{Number(inv.shares).toFixed(4)}</p>
                         </div>
                         <div className="min-w-0 sm:text-right">
-                          <p className="text-[11px] text-slate-500 sm:hidden mb-0.5">Avg Cost</p>
+                          <p className="text-xs text-slate-600 sm:hidden mb-0.5">Avg Cost</p>
                           <p className="font-sans text-xs tabular-nums font-medium text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(Number(inv.purchasePrice))}</p>
                         </div>
                         <div className="min-w-0 sm:text-right">
-                          <p className="text-[11px] text-slate-500 sm:hidden mb-0.5">Stored Value</p>
+                          <p className="text-xs text-slate-600 sm:hidden mb-0.5">Stored Value</p>
                           <p className="font-sans text-xs tabular-nums font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(mktVal)}</p>
                         </div>
                       </div>

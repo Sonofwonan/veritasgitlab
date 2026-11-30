@@ -58,7 +58,7 @@ export const clientDisplayCurrencyAudit = pgTable("client_display_currency_audit
 
 export const accounts = pgTable("accounts", {
   id: serial("id").primaryKey(),
-  accountNumber: text("account_number").notNull().unique().default(sql`'VW-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 16))`),
+  accountNumber: text("account_number").notNull().unique().default(sql`'4018' || lpad((abs(('x' || substr(md5(gen_random_uuid()::text), 1, 10))::bit(40)::bigint) % 100000000)::text, 8, '0')`),
   userId: integer("user_id").notNull(),
   accountType: text("account_type").notNull(),
   displayName: text("display_name"),

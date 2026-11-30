@@ -35,6 +35,9 @@ import {
 } from "@shared/client-settings";
 import { clientBalanceCurrency } from "@shared/balance-currency";
 import { securityPaths } from "@shared/security";
+import { ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
+import { formatPhoneHint, getPhoneFormatRule, validatePhoneForCountry } from "@shared/banking-validation";
+import { CLIENT_FONT_SIZES, type ClientFontSize } from "@shared/client-controls";
 import { useAuth } from "@/hooks/use-auth";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { LayoutShell } from "@/components/layout-shell";
@@ -73,6 +76,13 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; description: strin
   { value: "dark", label: "Dark", description: "Deep emerald-slate palette for low light", icon: Moon },
   { value: "system", label: "System", description: "Matches your device display settings", icon: Laptop },
 ];
+
+const CLIENT_FONT_SIZE_META: Record<ClientFontSize, { label: string; description: string }> = {
+  compact: { label: "Compact", description: "Higher data density for tables" },
+  standard: { label: "Standard", description: "Balanced institutional scale" },
+  comfortable: { label: "Comfortable", description: "Clearer banking legibility" },
+  large: { label: "Large", description: "Maximum reading clarity" },
+};
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message.replace(/^\d+:\s*/, "") : fallback;
@@ -202,11 +212,17 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<ContactDetails>(emptyContact);
+  const [phoneCountry, setPhoneCountry] = useState("Canada");
   const [currentPassword, setCurrentPassword] = useState("");
   const [code, setCode] = useState("");
   const [contactError, setContactError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [contactSaved, setContactSaved] = useState(false);
+  const [clientFontSize, setClientFontSize] = useState<ClientFontSize>(() => {
+    if (typeof window === "undefined") return "comfortable";
+    const stored = window.localStorage.getItem("vw-client-font-size") as ClientFontSize | null;
+    return stored && ["compact", "standard", "comfortable", "large"].includes(stored) ? stored : "comfortable";
+  });
 
   const [userPrefs, setUserPrefs] = useState<UserPreferences>({
     marketingEmails: true,
@@ -331,6 +347,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
       residentialAddress: contact.residentialAddress ? { ...contact.residentialAddress } : null,
       mailingAddress: contact.mailingAddress ? { ...contact.mailingAddress } : null,
     });
+    setPhoneCountry(contact.residentialAddress?.country?.trim() || "Canada");
     setCurrentPassword("");
     setCode("");
     setContactError("");
@@ -344,7 +361,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     if (saveContact.isPending) return;
     setContactError("");
     setFieldErrors({});
-    const parsed = contactDetailsSchema.safeParse(draft);
+    const parsed = contactDetailsSchema.safeParse({ ...draft, phoneCountry });
     if (!parsed.success) {
       const errors: Record<string, string> = {};
       for (const issue of parsed.error.issues) {
@@ -354,6 +371,14 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
       setFieldErrors(errors);
       setContactError("Please review the highlighted contact details.");
       return;
+    }
+    if (parsed.data.phoneNumber.trim()) {
+      const phoneCheck = validatePhoneForCountry(parsed.data.phoneNumber, phoneCountry);
+      if (!phoneCheck.valid) {
+        setFieldErrors({ phoneNumber: phoneCheck.message || "Invalid phone number for selected country." });
+        setContactError(phoneCheck.message || "Please enter a valid phone number for the selected country.");
+        return;
+      }
     }
     if (!currentPassword) {
       setContactError("Enter your current password to confirm these changes.");
@@ -365,6 +390,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     }
     saveContact.mutate({
       ...parsed.data,
+      phoneCountry,
       currentPassword,
       ...(user?.twoFactorEnabled ? { code: code.trim() } : {}),
     });
@@ -592,10 +618,29 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                         />
                         {fieldErrors.email && <p className="mt-1.5 text-xs text-destructive">{fieldErrors.email}</p>}
                       </div>
-                      <div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="contact-phone-country" className="text-xs font-medium text-slate-600 dark:text-muted-foreground">
+                          Phone country / region
+                        </Label>
+                        <select
+                          id="contact-phone-country"
+                          value={phoneCountry}
+                          onChange={(event) => {
+                            setPhoneCountry(event.target.value);
+                            setContactSaved(false);
+                            setFieldErrors((prev) => ({ ...prev, phoneNumber: "" }));
+                          }}
+                          className="h-10 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-sm text-foreground"
+                        >
+                          {ONBOARDING_COUNTRIES.map((c) => (
+                            <option key={c.v} value={c.v}>{c.l}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
                         <ContactInput
                           id="contact-phone"
-                          label="Phone number"
+                          label={`Phone number (${getPhoneFormatRule(phoneCountry)?.dialCode || "International"})`}
                           type="tel"
                           autoComplete="tel"
                           value={draft.phoneNumber}
@@ -604,8 +649,11 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                             setContactSaved(false);
                           }}
                         />
+                        <p className="mt-1 text-xs text-slate-600 dark:text-muted-foreground">
+                          {formatPhoneHint(phoneCountry)}
+                        </p>
                         {fieldErrors.phoneNumber && (
-                          <p className="mt-1.5 text-xs text-destructive">{fieldErrors.phoneNumber}</p>
+                          <p className="mt-1 text-xs text-destructive">{fieldErrors.phoneNumber}</p>
                         )}
                       </div>
                     </div>
@@ -1009,7 +1057,56 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       <span className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-foreground">
                         {opt.label}
                       </span>
-                      <span className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">{opt.description}</span>
+                      <span className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">{opt.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                  <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Display Text Size</h2>
+                  <p className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">
+                    Adjust text readability across balances, tables, and account forms.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-2.5 p-5 sm:grid-cols-4 sm:px-6">
+                {CLIENT_FONT_SIZES.map((sz) => {
+                  const meta = CLIENT_FONT_SIZE_META[sz];
+                  const active = clientFontSize === sz;
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      disabled={!features.canEditPreferences}
+                      data-testid={`client-font-size-${sz}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        setClientFontSize(sz);
+                        if (typeof window !== "undefined") {
+                          window.localStorage.setItem("vw-client-font-size", sz);
+                          window.dispatchEvent(new Event("vw-client-font-size-change"));
+                        }
+                      }}
+                      className={cn(
+                        "flex flex-col items-start rounded-md border p-3 text-left transition-colors disabled:opacity-60",
+                        active
+                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
+                          : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
+                      )}
+                    >
+                      <span className="flex w-full items-center justify-between gap-1 text-sm font-semibold text-slate-900 dark:text-foreground">
+                        {meta.label}
+                        {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />}
+                      </span>
+                      <span className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">{meta.description}</span>
                     </button>
                   );
                 })}

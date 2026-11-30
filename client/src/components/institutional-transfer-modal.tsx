@@ -193,16 +193,19 @@ function TransferForm({
 
       {/* Portfolio ID */}
       <div className="space-y-1.5">
-        <Label htmlFor="destination-account" className="text-xs">Receiving account or portfolio ID</Label>
+        <Label htmlFor="destination-account" className="text-xs font-medium">Receiving account or portfolio ID</Label>
         <Input
           id="destination-account"
           maxLength={100}
-          placeholder="Enter the receiving account or portfolio ID"
+          placeholder="e.g. 401829401182 or GB29NWBK60161331926819"
           value={portfolioId}
-          onChange={e => setPortfolioId(e.target.value)}
+          onChange={e => {
+            setPortfolioId(e.target.value);
+            if (validationError) setValidationError("");
+          }}
           data-testid="input-institution-account-number"
         />
-        <p className="text-xs text-muted-foreground">Use the ID supplied by the receiving institution.</p>
+        <p className="text-xs text-muted-foreground">Use 4–34 alphanumeric characters (IBAN, custody ID, or brokerage account number) supplied by the receiving institution.</p>
       </div>
 
       {/* Account holder */}

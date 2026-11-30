@@ -12,6 +12,7 @@ export const addressSchema = z.object({
 export const contactDetailsSchema = z.object({
   email: z.string().trim().email("Enter a valid email address.").max(254),
   phoneNumber: z.string().trim().max(40),
+  phoneCountry: z.string().trim().max(80).optional(),
   residentialAddress: addressSchema.nullable(),
   mailingAddress: addressSchema.nullable(),
 }).strict();

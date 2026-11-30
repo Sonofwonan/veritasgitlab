@@ -22,6 +22,7 @@ import {
 } from "./store";
 import { destroySession, finishLogin } from "./session";
 import { isTrustedOrigin } from "./origins";
+import { getEffectiveClientControls } from "../admin-controls";
 
 const reauthentication = z.object({
   currentPassword: z.string().min(1, "Enter your current password.").max(128, "Use no more than 128 characters."),
@@ -308,6 +309,10 @@ export function registerSecurityRoutes(app: Express) {
 
   app.get(securityPaths.activity, authenticated, securityHandler(async (req, res) => {
     const userId = (req.user as User).id;
+    const controls = await getEffectiveClientControls(pool, userId);
+    if (!controls.effective.canViewSecurityActivity) {
+      return res.json([]);
+    }
     if (!hasDatabaseConfig) {
       return res.json([]);
     }
@@ -329,10 +334,13 @@ export function registerSecurityRoutes(app: Express) {
               created_at AS "createdAt"
        FROM client_security_events
        WHERE user_id=$1
+         AND COALESCE(actor_type, 'client') = 'client'
+         AND event NOT LIKE 'admin_%'
        ORDER BY id DESC
        LIMIT 25`,
       [userId],
     );
+    const showDeviceMeta = controls.platform.clientSecurityActivityShowDeviceMeta;
     res.json(rows.map((row: any) => ({
       id: Number(row.id),
       event: row.event,
@@ -341,13 +349,13 @@ export function registerSecurityRoutes(app: Express) {
       outcome: row.outcome || "success",
       actorType: row.actorType || "client",
       actorLabel: row.actorLabel ?? null,
-      ipAddress: row.ipAddress ?? null,
-      location: row.location ?? null,
-      deviceSummary: row.deviceSummary ?? null,
-      browser: row.browser ?? null,
-      os: row.os ?? null,
-      deviceType: row.deviceType ?? null,
-      sessionPrefix: row.sessionPrefix ?? null,
+      ipAddress: showDeviceMeta ? (row.ipAddress ?? null) : null,
+      location: showDeviceMeta ? (row.location ?? null) : null,
+      deviceSummary: showDeviceMeta ? (row.deviceSummary ?? null) : null,
+      browser: showDeviceMeta ? (row.browser ?? null) : null,
+      os: showDeviceMeta ? (row.os ?? null) : null,
+      deviceType: showDeviceMeta ? (row.deviceType ?? null) : null,
+      sessionPrefix: showDeviceMeta ? (row.sessionPrefix ?? null) : null,
       metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
       createdAt: new Date(row.createdAt).toISOString(),
     })));

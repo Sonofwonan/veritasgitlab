@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { AdminBulkBar, AdminBulkConfirmDialog, invalidateAllAdminQueries, notifyAdminDeleteSuccess } from "./admin-bulk-undo";
 import {
   Dialog,
   DialogContent,
@@ -280,6 +282,18 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
   } | null>(null);
   const [reverseBalanceOnDelete, setReverseBalanceOnDelete] = useState(true);
 
+  const [selectedPendingTxnIds, setSelectedPendingTxnIds] = useState<number[]>([]);
+  const [selectedPostingIds, setSelectedPostingIds] = useState<number[]>([]);
+  const [selectedLedgerTxnIds, setSelectedLedgerTxnIds] = useState<number[]>([]);
+  const [selectedAuditIds, setSelectedAuditIds] = useState<number[]>([]);
+  const [bulkConfirm, setBulkConfirm] = useState<{
+    kind: "transaction" | "posting" | "audit_trail";
+    ids: number[];
+    label: string;
+    showReverseBalance?: boolean;
+  } | null>(null);
+  const [bulkReverseBalance, setBulkReverseBalance] = useState(true);
+
   const deleteRecordMutation = useMutation({
     mutationFn: async (target: NonNullable<typeof deleteTarget>) => {
       const path =
@@ -293,13 +307,68 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       if (!r.ok) throw new Error(data?.message || `Failed to delete record (HTTP ${r.status})`);
       return data;
     },
-    onSuccess: (data) => {
-      toast({ title: "Record Deleted", description: data?.message || "Database record removed." });
+    onSuccess: (data, target) => {
+      if (target.kind === "transaction") {
+        setSelectedPendingTxnIds((prev) => prev.filter((id) => id !== target.id));
+        setSelectedLedgerTxnIds((prev) => prev.filter((id) => id !== target.id));
+      } else if (target.kind === "posting") {
+        setSelectedPostingIds((prev) => prev.filter((id) => id !== target.id));
+      } else {
+        setSelectedAuditIds((prev) => prev.filter((id) => id !== target.id));
+      }
       setDeleteTarget(null);
       invalidateAll();
+      invalidateAllAdminQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ["/api/admin/fees"] });
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Record Deleted",
+        description: data?.message || "Database record removed.",
+        adminKey,
+        undoId: data?.undoId,
+        qc: queryClient,
+      });
     },
     onError: (err: any) => toast({ title: "Delete Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (target: NonNullable<typeof bulkConfirm>) => {
+      const r = await adminFetch("/api/admin/bulk-delete", adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          kind: target.kind,
+          ids: target.ids,
+          reverseBalance: target.showReverseBalance ? bulkReverseBalance : undefined,
+        }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data?.message || `Bulk delete failed (HTTP ${r.status})`);
+      return data;
+    },
+    onSuccess: (data, target) => {
+      if (target.kind === "transaction") {
+        setSelectedPendingTxnIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+        setSelectedLedgerTxnIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      } else if (target.kind === "posting") {
+        setSelectedPostingIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      } else if (target.kind === "audit_trail") {
+        setSelectedAuditIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      }
+      setBulkConfirm(null);
+      invalidateAll();
+      invalidateAllAdminQueries(queryClient);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/fees"] });
+      notifyAdminDeleteSuccess({
+        toast,
+        title: `Deleted ${data?.deletedCount ?? target.ids.length} ${target.label}`,
+        description: data?.message || "Selected records archived and removed.",
+        adminKey,
+        undoId: data?.undoId,
+        qc: queryClient,
+      });
+    },
+    onError: (err: any) => toast({ title: "Bulk Delete Failed", description: err.message, variant: "destructive" }),
   });
 
   // ── Create Posting Form + Preview ────────────────────────────────────────────
@@ -417,6 +486,26 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       return true;
     });
   }, [allTxns, originFilter, statusFilter]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(pendingClientTxns) ? pendingClientTxns : []).map((t: any) => t.id));
+    setSelectedPendingTxnIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [pendingClientTxns]);
+
+  useEffect(() => {
+    const valid = new Set(pendingSecondAdminRequests.map((p: any) => p.id));
+    setSelectedPostingIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [pendingSecondAdminRequests]);
+
+  useEffect(() => {
+    const valid = new Set(filteredLedger.map((t: any) => t.id));
+    setSelectedLedgerTxnIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [filteredLedger]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(globalAuditTrail) ? globalAuditTrail : []).map((e: any) => e.id));
+    setSelectedAuditIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [globalAuditTrail]);
 
   const [auditDialogTxn, setAuditDialogTxn] = useState<any | null>(null);
   const { data: txnAuditEntries = [], isLoading: auditLoading } = useQuery({
@@ -573,6 +662,29 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 </div>
               ) : (
                 <div className="space-y-3">
+                  <AdminBulkBar
+                    totalCount={pendingClientTxns.length}
+                    selectedCount={selectedPendingTxnIds.length}
+                    allSelected={pendingClientTxns.length > 0 && pendingClientTxns.every((t: any) => selectedPendingTxnIds.includes(t.id))}
+                    onToggleAll={() => {
+                      const allIds = pendingClientTxns.map((t: any) => t.id);
+                      const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedPendingTxnIds.includes(id));
+                      setSelectedPendingTxnIds(allSelected ? [] : allIds);
+                    }}
+                    onClear={() => setSelectedPendingTxnIds([])}
+                    onDeleteSelected={() => {
+                      setBulkReverseBalance(false);
+                      setBulkConfirm({
+                        kind: "transaction",
+                        ids: selectedPendingTxnIds,
+                        label: "client request(s)",
+                        showReverseBalance: false,
+                      });
+                    }}
+                    isDeleting={bulkDeleteMutation.isPending}
+                    label="request(s)"
+                    testIdPrefix="pending-txns"
+                  />
                   {pendingClientTxns.map((txn: any) => (
                     <div
                       key={txn.id}
@@ -581,6 +693,16 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     >
                       <div className="flex-1 min-w-0 space-y-1.5">
                         <div className="flex items-center gap-2 flex-wrap">
+                          <Checkbox
+                            checked={selectedPendingTxnIds.includes(txn.id)}
+                            onCheckedChange={(v) =>
+                              setSelectedPendingTxnIds((prev) =>
+                                v ? Array.from(new Set([...prev, txn.id])) : prev.filter((id) => id !== txn.id),
+                              )
+                            }
+                            aria-label={`Select request TXN-${txn.id}`}
+                            data-testid={`checkbox-pending-txn-${txn.id}`}
+                          />
                           <span className="text-white font-semibold font-mono">TXN-{txn.id}</span>
                           <StatusBadge status={txn.status} />
                           {directionBadge(txn.direction || "transfer")}
@@ -694,6 +816,30 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 </div>
               ) : (
                 <div className="space-y-3">
+                  <AdminBulkBar
+                    totalCount={pendingSecondAdminRequests.length}
+                    selectedCount={selectedPostingIds.length}
+                    allSelected={
+                      pendingSecondAdminRequests.length > 0 &&
+                      pendingSecondAdminRequests.every((p: any) => selectedPostingIds.includes(p.id))
+                    }
+                    onToggleAll={() => {
+                      const allIds = pendingSecondAdminRequests.map((p: any) => p.id);
+                      const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedPostingIds.includes(id));
+                      setSelectedPostingIds(allSelected ? [] : allIds);
+                    }}
+                    onClear={() => setSelectedPostingIds([])}
+                    onDeleteSelected={() =>
+                      setBulkConfirm({
+                        kind: "posting",
+                        ids: selectedPostingIds,
+                        label: "posting request(s)",
+                      })
+                    }
+                    isDeleting={bulkDeleteMutation.isPending}
+                    label="posting(s)"
+                    testIdPrefix="postings"
+                  />
                   {pendingSecondAdminRequests.map((req: any) => {
                     const isSameAdmin = currentStaff && req.createdByStaffId === currentStaff.id;
                     const amountNum = Number(req.amount);
@@ -708,6 +854,16 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                           <div className="space-y-1.5 flex-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
+                              <Checkbox
+                                checked={selectedPostingIds.includes(req.id)}
+                                onCheckedChange={(v) =>
+                                  setSelectedPostingIds((prev) =>
+                                    v ? Array.from(new Set([...prev, req.id])) : prev.filter((id) => id !== req.id),
+                                  )
+                                }
+                                aria-label={`Select posting APR-${req.id}`}
+                                data-testid={`checkbox-posting-${req.id}`}
+                              />
                               <span className="text-white font-semibold font-mono">APR-{req.id}</span>
                               <StatusBadge status={req.status} />
                               <span className="text-xs px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 capitalize">
@@ -1217,10 +1373,50 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="space-y-3">
+                  <AdminBulkBar
+                    totalCount={filteredLedger.length}
+                    selectedCount={selectedLedgerTxnIds.length}
+                    allSelected={
+                      filteredLedger.length > 0 &&
+                      filteredLedger.every((t: any) => selectedLedgerTxnIds.includes(t.id))
+                    }
+                    onToggleAll={() => {
+                      const allIds = filteredLedger.map((t: any) => t.id);
+                      const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedLedgerTxnIds.includes(id));
+                      setSelectedLedgerTxnIds(allSelected ? [] : allIds);
+                    }}
+                    onClear={() => setSelectedLedgerTxnIds([])}
+                    onDeleteSelected={() => {
+                      setBulkReverseBalance(true);
+                      setBulkConfirm({
+                        kind: "transaction",
+                        ids: selectedLedgerTxnIds,
+                        label: "ledger transaction(s)",
+                        showReverseBalance: true,
+                      });
+                    }}
+                    isDeleting={bulkDeleteMutation.isPending}
+                    label="transaction(s)"
+                    testIdPrefix="ledger-txns"
+                  />
+                  <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-slate-700 text-slate-400 text-xs uppercase tracking-wide">
+                        <th className="w-9 py-3 pr-2 text-left">
+                          <Checkbox
+                            checked={
+                              filteredLedger.length > 0 &&
+                              filteredLedger.every((t: any) => selectedLedgerTxnIds.includes(t.id))
+                            }
+                            onCheckedChange={(v) =>
+                              setSelectedLedgerTxnIds(v ? filteredLedger.map((t: any) => t.id) : [])
+                            }
+                            aria-label="Select all ledger transactions"
+                            data-testid="checkbox-ledger-select-all"
+                          />
+                        </th>
                         <th className="text-left py-3 pr-3 font-medium">ID & Origin</th>
                         <th className="text-left py-3 pr-3 font-medium">Client & Accounts</th>
                         <th className="text-left py-3 pr-3 font-medium">Direction</th>
@@ -1241,6 +1437,18 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                           (txn.fromAccountId != null || txn.toAccountId != null);
                         return (
                           <tr key={txn.id} className="hover:bg-slate-700/20 align-top" data-testid={`txn-row-${txn.id}`}>
+                            <td className="py-3 pr-2">
+                              <Checkbox
+                                checked={selectedLedgerTxnIds.includes(txn.id)}
+                                onCheckedChange={(v) =>
+                                  setSelectedLedgerTxnIds((prev) =>
+                                    v ? Array.from(new Set([...prev, txn.id])) : prev.filter((id) => id !== txn.id),
+                                  )
+                                }
+                                aria-label={`Select transaction TXN-${txn.id}`}
+                                data-testid={`checkbox-ledger-txn-${txn.id}`}
+                              />
+                            </td>
                             <td className="py-3 pr-3 whitespace-nowrap">
                               <div className="text-slate-200 font-mono text-xs font-semibold">TXN-{txn.id}</div>
                               <span
@@ -1371,6 +1579,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   {filteredLedger.length === 0 && (
                     <p className="text-center text-slate-400 py-8">No matching transactions</p>
                   )}
+                  </div>
                 </div>
               )}
             </CardContent>
@@ -1384,12 +1593,48 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   Ledger Audit Events
                 </CardTitle>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-3">
+                <AdminBulkBar
+                  totalCount={Array.isArray(globalAuditTrail) ? globalAuditTrail.length : 0}
+                  selectedCount={selectedAuditIds.length}
+                  allSelected={
+                    Array.isArray(globalAuditTrail) &&
+                    globalAuditTrail.length > 0 &&
+                    globalAuditTrail.every((ev: any) => selectedAuditIds.includes(ev.id))
+                  }
+                  onToggleAll={() => {
+                    const rows = Array.isArray(globalAuditTrail) ? globalAuditTrail : [];
+                    const allIds = rows.map((ev: any) => ev.id);
+                    const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedAuditIds.includes(id));
+                    setSelectedAuditIds(allSelected ? [] : allIds);
+                  }}
+                  onClear={() => setSelectedAuditIds([])}
+                  onDeleteSelected={() =>
+                    setBulkConfirm({
+                      kind: "audit_trail",
+                      ids: selectedAuditIds,
+                      label: "audit event(s)",
+                    })
+                  }
+                  isDeleting={bulkDeleteMutation.isPending}
+                  label="event(s)"
+                  testIdPrefix="audit-trail"
+                />
                 <div className="space-y-2 max-h-96 overflow-y-auto">
                   {(Array.isArray(globalAuditTrail) ? globalAuditTrail : []).map((ev: any) => (
                     <div key={ev.id} className="rounded-lg bg-slate-900/50 border border-slate-700 p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
+                          <Checkbox
+                            checked={selectedAuditIds.includes(ev.id)}
+                            onCheckedChange={(v) =>
+                              setSelectedAuditIds((prev) =>
+                                v ? Array.from(new Set([...prev, ev.id])) : prev.filter((id) => id !== ev.id),
+                              )
+                            }
+                            aria-label={`Select audit event #${ev.id}`}
+                            data-testid={`checkbox-audit-${ev.id}`}
+                          />
                           <span className="font-mono text-white font-semibold">
                             {ev.transactionId ? `TXN-${ev.transactionId}` : ev.postingRequestId ? `APR-${ev.postingRequestId}` : "Ledger"}
                           </span>
@@ -1786,6 +2031,20 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AdminBulkConfirmDialog
+        open={Boolean(bulkConfirm)}
+        onOpenChange={(open) => {
+          if (!open) setBulkConfirm(null);
+        }}
+        count={bulkConfirm?.ids.length ?? 0}
+        entityLabel={bulkConfirm?.label ?? "record(s)"}
+        showReverseBalanceOption={Boolean(bulkConfirm?.showReverseBalance)}
+        reverseBalance={bulkReverseBalance}
+        onReverseBalanceChange={setBulkReverseBalance}
+        onConfirm={() => bulkConfirm && bulkDeleteMutation.mutate(bulkConfirm)}
+        isPending={bulkDeleteMutation.isPending}
+      />
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
   type Payee, type InsertPayee,
   type InstitutionalTransfer, type InsertInstitutionalTransfer
 } from "@shared/schema";
+import { generateNumericAccountNumber } from "@shared/banking-validation";
 
 export interface IStorage {
   // Users
@@ -105,6 +106,7 @@ export class DatabaseStorage implements IStorage {
   async createAccount(insertAccount: any): Promise<Account> {
     const [account] = await db.insert(accounts).values({
       userId: insertAccount.userId,
+      accountNumber: insertAccount.accountNumber || generateNumericAccountNumber(),
       accountType: insertAccount.accountType,
       displayName: insertAccount.displayName ?? null,
       balance: String(insertAccount.balance || "0"),

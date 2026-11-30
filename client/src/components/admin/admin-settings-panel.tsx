@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ADMIN_FONT_SIZES,
   ADMIN_LANDING_SECTIONS,
   ADMIN_REFRESH_OPTIONS,
+  ADMIN_SELECTOR_STYLES,
+  type AdminFontSize,
   type AdminLandingSection,
   type AdminPreferences,
   type AdminRefreshSeconds,
+  type AdminSelectorStyle,
   type AdminThemeId,
 } from "@shared/admin-settings";
 import { ADMIN_THEMES } from "@/lib/admin-theme";
@@ -527,6 +531,64 @@ export function AdminSettingsPanel({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+                <div>
+                  <p className="text-sm font-medium text-white">Admin Console Font Size</p>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Scale admin typography, tables, and modal text across all operations workspaces.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Admin console font size">
+                  {ADMIN_FONT_SIZES.map((sz: AdminFontSize) => {
+                    const active = preferences.fontSize === sz;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        data-testid={`button-admin-font-size-${sz}`}
+                        onClick={() => applyPrefs({ fontSize: sz }, true)}
+                        className={`rounded-md border px-2.5 py-1.5 text-xs font-medium capitalize transition-colors ${
+                          active
+                            ? "border-emerald-500 bg-emerald-600 text-white"
+                            : "border-slate-700 bg-slate-900/70 text-slate-300 hover:bg-slate-800"
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+                <div>
+                  <p className="text-sm font-medium text-white">Selector &amp; Input Control Density</p>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Adjust dropdown selector height, spacing, and readability for admin forms and filters.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Admin selector density">
+                  {ADMIN_SELECTOR_STYLES.map((style: AdminSelectorStyle) => {
+                    const active = preferences.selectorStyle === style;
+                    return (
+                      <button
+                        key={style}
+                        type="button"
+                        data-testid={`button-admin-selector-style-${style}`}
+                        onClick={() => applyPrefs({ selectorStyle: style }, true)}
+                        className={`rounded-md border px-2.5 py-1.5 text-xs font-medium capitalize transition-colors ${
+                          active
+                            ? "border-emerald-500 bg-emerald-600 text-white"
+                            : "border-slate-700 bg-slate-900/70 text-slate-300 hover:bg-slate-800"
+                        }`}
+                      >
+                        {style}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-4 px-5 py-4">

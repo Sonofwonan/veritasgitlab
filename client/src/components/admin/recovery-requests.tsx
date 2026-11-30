@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { adminRecoveryRequestPath, type RecoveryRequest } from "@shared/client-settings";
 import { Button } from "@/components/ui/button";
@@ -7,14 +7,25 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useToast } from "@/hooks/use-toast";
+import {
+  AdminBulkBar,
+  AdminBulkConfirmDialog,
+  invalidateAllAdminQueries,
+  notifyAdminDeleteSuccess,
+} from "./admin-bulk-undo";
 
 export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
+  const { toast } = useToast();
+  const qc = useQueryClient();
   const [selected, setSelected] = useState<RecoveryRequest | null>(null);
   const [verified, setVerified] = useState(false);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<RecoveryRequest | null>(null);
   const [deleteError, setDeleteError] = useState("");
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
 
   const request = async (path: string, body?: object, method?: "GET" | "POST" | "DELETE") => {
     const resolvedMethod = method ?? (body ? "POST" : "GET");
@@ -33,9 +44,18 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
     return result;
   };
   const requests = useQuery<RecoveryRequest[]>({
-    queryKey: [adminRecoveryRequestPath], queryFn: () => request(adminRecoveryRequestPath),
-    gcTime: 0, staleTime: 0, refetchInterval: 30000,
+    queryKey: [adminRecoveryRequestPath],
+    queryFn: () => request(adminRecoveryRequestPath),
+    gcTime: 0,
+    staleTime: 0,
+    refetchInterval: 30000,
   });
+
+  useEffect(() => {
+    const validIds = new Set((requests.data ?? []).map((r) => r.id));
+    setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [requests.data]);
+
   const review = useMutation({
     gcTime: 0,
     mutationFn: async (action: "issue" | "reject") =>
@@ -51,43 +71,108 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
   const deleteMutation = useMutation({
     gcTime: 0,
     mutationFn: async (id: number) => request(`${adminRecoveryRequestPath}/${id}`, undefined, "DELETE"),
-    onSuccess: () => {
+    onSuccess: (data, id) => {
       setDeleteTarget(null);
       setDeleteError("");
+      setSelectedIds((prev) => prev.filter((x) => x !== id));
+      invalidateAllAdminQueries(qc);
       void requests.refetch();
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Recovery request deleted",
+        description: data?.message || "Recovery request archived and removed.",
+        adminKey,
+        undoId: data?.undoId,
+        qc,
+      });
     },
     onError: (e: Error) => setDeleteError(e.message),
   });
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (ids: number[]) =>
+      request("/api/admin/bulk-delete", { kind: "recovery_request", ids }, "POST"),
+    onSuccess: (data) => {
+      setBulkConfirmOpen(false);
+      setSelectedIds([]);
+      invalidateAllAdminQueries(qc);
+      void requests.refetch();
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Recovery requests deleted",
+        description: `Removed ${data?.deletedCount ?? 0} recovery request(s).`,
+        adminKey,
+        batchId: data?.batchId,
+        qc,
+      });
+    },
+    onError: (e: Error) => {
+      toast({ title: "Bulk delete failed", description: e.message, variant: "destructive" });
+    },
+  });
+
   const close = () => { setSelected(null); setVerified(false); setCodes(null); setError(""); review.reset(); };
+  const rows = requests.data ?? [];
+  const allSelected = rows.length > 0 && rows.every((r) => selectedIds.includes(r.id));
+
   return (
     <Card className="border-slate-700 bg-slate-800/40">
       <CardHeader><CardTitle>Recovery-code requests</CardTitle>
         <p className="text-sm text-slate-300">Verify the client's identity before issuing codes. Never send them through public messages or ordinary email.</p>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        {rows.length > 0 && (
+          <AdminBulkBar
+            totalCount={rows.length}
+            selectedCount={selectedIds.length}
+            allSelected={allSelected}
+            onToggleAll={() => setSelectedIds(allSelected ? [] : rows.map((r) => r.id))}
+            onClear={() => setSelectedIds([])}
+            onDeleteSelected={() => setBulkConfirmOpen(true)}
+            isDeleting={bulkDeleteMutation.isPending}
+            label="recovery request(s)"
+            testIdPrefix="recovery"
+          />
+        )}
         {requests.isLoading ? <p role="status">Loading requests…</p> : requests.isError ? (
           <p role="alert">Requests could not be loaded. <Button variant="outline" onClick={() => void requests.refetch()}>Try again</Button></p>
-        ) : !requests.data?.length ? <p>No recovery-code requests.</p> : (
+        ) : !rows.length ? <p>No recovery-code requests.</p> : (
           <div className="divide-y divide-slate-700">
-            {requests.data.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4" data-testid={`recovery-request-${item.id}`}>
-              <div><p className="font-medium">{item.name}</p>
-                <p className="text-sm text-slate-300">{item.clientRef} · {new Date(item.createdAt).toLocaleDateString("en-GB")}</p>
+            {rows.map(item => (
+              <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4" data-testid={`recovery-request-${item.id}`}>
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    checked={selectedIds.includes(item.id)}
+                    onCheckedChange={(checked) =>
+                      setSelectedIds((prev) =>
+                        checked === true ? Array.from(new Set([...prev, item.id])) : prev.filter((x) => x !== item.id),
+                      )
+                    }
+                    aria-label={`Select recovery request ${item.id}`}
+                    data-testid={`checkbox-recovery-${item.id}`}
+                    className="mt-1"
+                  />
+                  <div>
+                    <p className="font-medium">{item.name}</p>
+                    <p className="text-sm text-slate-300">{item.clientRef} · {new Date(item.createdAt).toLocaleDateString("en-GB")}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {item.status === "pending" ? <Button onClick={() => { setSelected(item); setVerified(false); setError(""); }}>Review request</Button>
+                    : <span className="text-sm capitalize">{item.status}</span>}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-red-500/40 text-red-400 hover:bg-red-500/10"
+                    data-testid={`button-delete-recovery-${item.id}`}
+                    onClick={() => { setDeleteError(""); setDeleteTarget(item); }}
+                  >
+                    <Trash2 className="mr-1 h-3.5 w-3.5" />
+                    Delete
+                  </Button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                {item.status === "pending" ? <Button onClick={() => { setSelected(item); setVerified(false); setError(""); }}>Review request</Button>
-                  : <span className="text-sm capitalize">{item.status}</span>}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="border-red-500/40 text-red-400 hover:bg-red-500/10"
-                  data-testid={`button-delete-recovery-${item.id}`}
-                  onClick={() => { setDeleteError(""); setDeleteTarget(item); }}
-                >
-                  <Trash2 className="mr-1 h-3.5 w-3.5" />
-                  Delete
-                </Button>
-              </div>
-            </div>)}
+            ))}
           </div>
         )}
         <Dialog open={selected !== null} onOpenChange={open => { if (!open && !review.isPending) close(); }}>
@@ -134,6 +219,15 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <AdminBulkConfirmDialog
+          open={bulkConfirmOpen}
+          onOpenChange={setBulkConfirmOpen}
+          count={selectedIds.length}
+          entityLabel="recovery request(s)"
+          onConfirm={() => bulkDeleteMutation.mutate(selectedIds)}
+          isPending={bulkDeleteMutation.isPending}
+        />
       </CardContent>
     </Card>
   );

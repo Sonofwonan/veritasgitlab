@@ -13,6 +13,7 @@ import { securityHandler, securityOrigin } from "./security/routes";
 import { audit, consumeFactor, rateLimit, withSecurity } from "./security/store";
 import { comparePasswords, SecurityError } from "./security/crypto";
 import { getEffectiveClientControls } from "./admin-controls";
+import { validatePhoneForCountry } from "@shared/banking-validation";
 
 export async function registerClientSettings(app: Express, authenticated: RequestHandler) {
   await pool.query(`CREATE TABLE IF NOT EXISTS client_contact_details (
@@ -46,12 +47,21 @@ export async function registerClientSettings(app: Express, authenticated: Reques
       currentPassword: z.string().min(1, "Enter your current password.").max(128),
       code: z.string().trim().max(128).optional(),
     }).parse(req.body);
+    let normalizedPhone = input.phoneNumber.trim();
+    if (normalizedPhone) {
+      const countryHint = input.phoneCountry?.trim() || input.residentialAddress?.country?.trim() || "Canada";
+      const phoneCheck = validatePhoneForCountry(normalizedPhone, countryHint);
+      if (!phoneCheck.valid) {
+        throw new SecurityError(400, phoneCheck.message);
+      }
+      normalizedPhone = phoneCheck.normalized;
+    }
     await rateLimit(`contact-details:${userId}`);
     try {
       await withSecurity(userId, async (db, state, user) => {
         if (!await comparePasswords(input.currentPassword, user.password)) throw new SecurityError(400, "Your current password is incorrect.");
         if (state.mfa_enabled) await consumeFactor(db, state, input.code || "");
-        await db.query("UPDATE users SET email=$2,phone_number=$3 WHERE id=$1", [userId, input.email, input.phoneNumber]);
+        await db.query("UPDATE users SET email=$2,phone_number=$3 WHERE id=$1", [userId, input.email, normalizedPhone]);
         await db.query(`INSERT INTO client_contact_details(user_id,residential_address,mailing_address)
           VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET residential_address=$2,mailing_address=$3,updated_at=NOW()`,
           [userId, input.residentialAddress, input.mailingAddress]);
@@ -66,8 +76,8 @@ export async function registerClientSettings(app: Express, authenticated: Reques
       if ((error as {code?: string}).code === "23505") throw new SecurityError(409, "This email address is already in use.");
       throw error;
     }
-    const { currentPassword: _password, code: _code, ...details } = input;
-    res.json(details);
+    const { currentPassword: _password, code: _code, phoneCountry: _phoneCountry, ...details } = input;
+    res.json({ ...details, phoneNumber: normalizedPhone });
   }));
   app.get(bankingPreferencesPath, authenticated, securityHandler(async (req, res) => {
     const userId = (req.user as User).id;
