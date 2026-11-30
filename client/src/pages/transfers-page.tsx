@@ -54,6 +54,7 @@ import {
 } from "@shared/balance-currency";
 import { destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel, ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
+import { getBeneficiaryFieldHints, validateBeneficiaryDetails } from "@shared/banking-validation";
 
 type TransferTab = "wire" | "deposit" | "internal" | "institutional";
 
@@ -145,6 +146,7 @@ export default function TransfersPage() {
   const [payeeBankName, setPayeeBankName] = useState("");
   const [payeeAccountNumber, setPayeeAccountNumber] = useState("");
   const [payeeRoutingNumber, setPayeeRoutingNumber] = useState("");
+  const [payeeFormError, setPayeeFormError] = useState("");
 
   // Initial Deposit form state
   const [depositAccountId, setDepositAccountId] = useState<string>("");
@@ -223,13 +225,38 @@ export default function TransfersPage() {
     window.history.replaceState({}, "", `/transfers?tab=${tab}`);
   };
 
+  const beneficiaryHints = useMemo(
+    () =>
+      getBeneficiaryFieldHints(
+        payeeScope,
+        payeeScope === "domestic" ? "Domestic" : payeeCountry,
+        payeeScope === "domestic" ? displayCurrency : payeeCurrency,
+      ),
+    [payeeScope, payeeCountry, displayCurrency, payeeCurrency],
+  );
+
   const openAddBeneficiaryModal = () => {
     setPayeeScope(wireType);
+    setPayeeFormError("");
     setPayeeModalOpen(true);
   };
 
   const handleCreatePayee = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPayeeFormError("");
+    const validation = validateBeneficiaryDetails({
+      scope: payeeScope,
+      name: payeeName,
+      country: payeeScope === "domestic" ? "Domestic" : payeeCountry,
+      currency: payeeScope === "domestic" ? displayCurrency : payeeCurrency,
+      bankName: payeeBankName,
+      accountNumber: payeeAccountNumber,
+      routingNumber: payeeRoutingNumber,
+    });
+    if (!validation.valid) {
+      setPayeeFormError(validation.message || "Please verify all bank and routing details.");
+      return;
+    }
     try {
       const created = await createPayee.mutateAsync({
         name: payeeName.trim(),
@@ -237,8 +264,8 @@ export default function TransfersPage() {
         country: payeeScope === "domestic" ? "Domestic" : payeeCountry,
         currency: payeeScope === "domestic" ? displayCurrency : payeeCurrency,
         bankName: payeeBankName.trim(),
-        accountNumber: payeeAccountNumber.trim(),
-        routingNumber: payeeRoutingNumber.trim(),
+        accountNumber: validation.accountNumber || payeeAccountNumber.trim(),
+        routingNumber: validation.routingNumber || payeeRoutingNumber.trim(),
       });
       setPayeeModalOpen(false);
       setWirePayeeId(String(created.id));
@@ -246,14 +273,17 @@ export default function TransfersPage() {
       setPayeeBankName("");
       setPayeeAccountNumber("");
       setPayeeRoutingNumber("");
+      setPayeeFormError("");
       toast({
         title: "Beneficiary Saved",
         description: `${created.name} added and queued for review.`,
       });
     } catch (err: any) {
+      const msg = err?.message || "Please verify all bank and routing details.";
+      setPayeeFormError(msg);
       toast({
         title: "Could Not Save Beneficiary",
-        description: err?.message || "Please verify all bank and routing details.",
+        description: msg,
         variant: "destructive",
       });
     }
@@ -1164,7 +1194,7 @@ export default function TransfersPage() {
                               {steps.map((step, i) => (
                                 <div key={i} className="flex flex-col items-center gap-1">
                                   <div className={`w-full h-1 rounded-full ${step.done ? stepColor : "bg-slate-200 dark:bg-muted"}`} />
-                                  <span className={`text-[10px] font-medium text-center leading-tight ${step.done ? stepTextColor : "text-slate-400 dark:text-muted-foreground"}`}>{step.label}</span>
+                                  <span className={`text-xs font-medium text-center leading-tight ${step.done ? stepTextColor : "text-slate-600 dark:text-muted-foreground"}`}>{step.label}</span>
                                 </div>
                               ))}
                             </div>
@@ -1174,14 +1204,14 @@ export default function TransfersPage() {
                             <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800/40">
                               <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               <div>
-                                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">Estimated Completion</p>
+                                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Estimated Completion</p>
                                 <p className="text-sm font-semibold text-emerald-900 dark:text-emerald-300">{new Date(t.estimatedCompletionDate).toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric" })}</p>
                               </div>
                             </div>
                           )}
                           {t.adminNotes && t.adminNotes.toLowerCase().includes("estimated completion date") === false && (
                             <div className="border-t border-slate-100 dark:border-border/40 pt-2">
-                              <p className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground mb-0.5">Advisor Note</p>
+                              <p className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-0.5">Advisor Note</p>
                               <p className="text-xs text-slate-700 dark:text-foreground/80">{t.adminNotes}</p>
                             </div>
                           )}
@@ -1304,33 +1334,46 @@ export default function TransfersPage() {
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="payee-account" className={labelClass}>
-                  {payeeScope === "international" ? "IBAN / Account Number" : "Account Number"}
+                  {beneficiaryHints.accountLabel}
                 </label>
                 <Input
                   id="payee-account"
                   value={payeeAccountNumber}
-                  onChange={e => setPayeeAccountNumber(e.target.value)}
-                  placeholder={payeeScope === "international" ? "IBAN or account" : "Account number"}
+                  onChange={e => {
+                    setPayeeAccountNumber(e.target.value);
+                    setPayeeFormError("");
+                  }}
+                  placeholder={beneficiaryHints.accountPlaceholder}
                   className="h-10 rounded-md border-slate-200 dark:border-border font-mono"
                   data-testid="input-payee-account"
                   required
                 />
+                <p className="text-xs text-slate-600 dark:text-muted-foreground">{beneficiaryHints.accountHint}</p>
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="payee-swift" className={labelClass}>
-                  {payeeScope === "international" ? "SWIFT / BIC" : "Routing / Transit"}
+                  {beneficiaryHints.routingLabel}
                 </label>
                 <Input
                   id="payee-swift"
                   value={payeeRoutingNumber}
-                  onChange={e => setPayeeRoutingNumber(e.target.value)}
-                  placeholder={payeeScope === "international" ? "e.g. BARCGB22" : "Routing number"}
+                  onChange={e => {
+                    setPayeeRoutingNumber(e.target.value);
+                    setPayeeFormError("");
+                  }}
+                  placeholder={beneficiaryHints.routingPlaceholder}
                   className="h-10 rounded-md border-slate-200 dark:border-border font-mono"
                   data-testid="input-payee-routing"
                   required
                 />
+                <p className="text-xs text-slate-600 dark:text-muted-foreground">{beneficiaryHints.routingHint}</p>
               </div>
             </div>
+            {payeeFormError && (
+              <p role="alert" className="rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs font-medium text-destructive">
+                {payeeFormError}
+              </p>
+            )}
             <DialogFooter className="pt-2">
               <Button type="button" variant="outline" className="rounded-md border-slate-200 dark:border-border" onClick={() => setPayeeModalOpen(false)}>
                 Cancel

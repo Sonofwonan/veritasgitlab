@@ -6,6 +6,12 @@ export type AdminThemeId = (typeof ADMIN_THEME_IDS)[number];
 export const ADMIN_REFRESH_OPTIONS = [15, 30, 60, 0] as const;
 export type AdminRefreshSeconds = (typeof ADMIN_REFRESH_OPTIONS)[number];
 
+export const ADMIN_FONT_SIZES = ["compact", "standard", "comfortable", "large"] as const;
+export type AdminFontSize = (typeof ADMIN_FONT_SIZES)[number];
+
+export const ADMIN_SELECTOR_STYLES = ["compact", "standard", "comfortable"] as const;
+export type AdminSelectorStyle = (typeof ADMIN_SELECTOR_STYLES)[number];
+
 export const ADMIN_LANDING_SECTIONS = [
   "overview",
   "users",
@@ -22,6 +28,8 @@ export interface AdminPreferences {
   compactTables: boolean;
   refreshIntervalSeconds: AdminRefreshSeconds;
   defaultSection: AdminLandingSection;
+  fontSize: AdminFontSize;
+  selectorStyle: AdminSelectorStyle;
 }
 
 export const DEFAULT_ADMIN_PREFERENCES: AdminPreferences = {
@@ -29,6 +37,8 @@ export const DEFAULT_ADMIN_PREFERENCES: AdminPreferences = {
   compactTables: false,
   refreshIntervalSeconds: 30,
   defaultSection: "overview",
+  fontSize: "standard",
+  selectorStyle: "comfortable",
 };
 
 export const adminPreferencesSchema = z
@@ -43,6 +53,8 @@ export const adminPreferencesSchema = z
       })
       .optional(),
     defaultSection: z.enum(ADMIN_LANDING_SECTIONS).optional(),
+    fontSize: z.enum(ADMIN_FONT_SIZES).optional(),
+    selectorStyle: z.enum(ADMIN_SELECTOR_STYLES).optional(),
   })
   .strict();
 
@@ -82,6 +94,12 @@ export function normalizeAdminPreferences(raw: unknown): AdminPreferences {
   const defaultSection = ADMIN_LANDING_SECTIONS.includes(candidate.defaultSection as AdminLandingSection)
     ? (candidate.defaultSection as AdminLandingSection)
     : DEFAULT_ADMIN_PREFERENCES.defaultSection;
+  const fontSize = ADMIN_FONT_SIZES.includes(candidate.fontSize as AdminFontSize)
+    ? (candidate.fontSize as AdminFontSize)
+    : DEFAULT_ADMIN_PREFERENCES.fontSize;
+  const selectorStyle = ADMIN_SELECTOR_STYLES.includes(candidate.selectorStyle as AdminSelectorStyle)
+    ? (candidate.selectorStyle as AdminSelectorStyle)
+    : DEFAULT_ADMIN_PREFERENCES.selectorStyle;
 
-  return { theme, compactTables, refreshIntervalSeconds, defaultSection };
+  return { theme, compactTables, refreshIntervalSeconds, defaultSection, fontSize, selectorStyle };
 }

@@ -79,7 +79,7 @@ export default function TransactionsPage() {
           <h1 id="transactions-title" className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
             Transaction History
           </h1>
-          <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
+          <p className="mt-1 text-xs text-slate-600 dark:text-muted-foreground">
             Recorded ledger activity across your accounts
           </p>
         </header>
@@ -168,7 +168,7 @@ export default function TransactionsPage() {
             </div>
           ) : (
             <>
-              <div className="hidden md:grid md:grid-cols-[130px_minmax(0,1fr)_100px_minmax(150px,auto)] gap-4 border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3 text-[11px] font-medium text-slate-500 dark:text-muted-foreground">
+              <div className="hidden md:grid md:grid-cols-[130px_minmax(0,1fr)_100px_minmax(150px,auto)] gap-4 border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3 text-xs font-semibold text-slate-600 dark:text-muted-foreground">
                 <span>Date</span>
                 <span>Activity &amp; Account</span>
                 <span>Status</span>

@@ -11,10 +11,26 @@ export async function initializeAccountHistory(pool: Pool) {
       ALTER TABLE transactions ADD COLUMN IF NOT EXISTS cash_debit_deferred BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE accounts ADD COLUMN IF NOT EXISTS account_number TEXT;
       ALTER TABLE accounts ALTER COLUMN account_number SET DEFAULT
-        ('VW-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 16)));
+        ('4018' || lpad((abs(('x' || substr(md5(gen_random_uuid()::text), 1, 10))::bit(40)::bigint) % 100000000)::text, 8, '0'));
       CREATE UNIQUE INDEX IF NOT EXISTS accounts_application_number_unique ON accounts(account_number);
       UPDATE accounts SET account_number=DEFAULT WHERE account_number IS NULL;
       ALTER TABLE accounts ALTER COLUMN account_number SET NOT NULL;
+      SET LOCAL veritas.admin_migration = 'on';
+      DO $$
+      DECLARE
+        acc RECORD;
+        candidate TEXT;
+      BEGIN
+        FOR acc IN
+          SELECT id FROM accounts WHERE account_number !~ '^\\d{10,16}$' ORDER BY id FOR UPDATE
+        LOOP
+          LOOP
+            candidate := '4018' || lpad((abs(('x' || substr(md5(gen_random_uuid()::text), 1, 10))::bit(40)::bigint) % 100000000)::text, 8, '0');
+            EXIT WHEN NOT EXISTS (SELECT 1 FROM accounts WHERE account_number = candidate);
+          END LOOP;
+          UPDATE accounts SET account_number = candidate WHERE id = acc.id;
+        END LOOP;
+      END $$;
       CREATE TABLE IF NOT EXISTS account_cash_changes (
         id BIGSERIAL PRIMARY KEY,
         account_id INTEGER NOT NULL,
@@ -45,6 +61,9 @@ export async function initializeAccountHistory(pool: Pool) {
         FOR EACH ROW EXECUTE FUNCTION protect_cash_posting_evidence();
       CREATE OR REPLACE FUNCTION protect_application_account_number() RETURNS trigger AS $$
       BEGIN
+        IF current_setting('veritas.admin_migration', true) = 'on' THEN
+          RETURN NEW;
+        END IF;
         IF NEW.account_number IS DISTINCT FROM OLD.account_number THEN
           RAISE EXCEPTION 'Application account numbers are permanent';
         END IF;

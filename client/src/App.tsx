@@ -92,7 +92,7 @@ function Router() {
 
 function ThemeSync() {
   const { user } = useAuth();
-  const { platform, isLoading } = useClientControls();
+  const { platform, features, isLoading } = useClientControls();
   const mode = user ? normalizeThemeMode(user.theme) : readStoredThemeMode();
 
   useEffect(() => {
@@ -108,6 +108,27 @@ function ThemeSync() {
     if (isLoading) return;
     applySiteTheme(normalizeSiteThemeId(platform.siteTheme), true);
   }, [isLoading, platform.siteTheme]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const applyClientSize = () => {
+      const stored =
+        features.canEditPreferences && typeof window !== "undefined"
+          ? window.localStorage.getItem("vw-client-font-size")
+          : null;
+      const valid = new Set(["compact", "standard", "comfortable", "large"]);
+      const resolved =
+        stored && valid.has(stored)
+          ? stored
+          : platform.clientFontSize && valid.has(platform.clientFontSize)
+            ? platform.clientFontSize
+            : "comfortable";
+      document.documentElement.dataset.clientFontSize = resolved;
+    };
+    applyClientSize();
+    window.addEventListener("vw-client-font-size-change", applyClientSize);
+    return () => window.removeEventListener("vw-client-font-size-change", applyClientSize);
+  }, [features.canEditPreferences, platform.clientFontSize]);
 
   return null;
 }

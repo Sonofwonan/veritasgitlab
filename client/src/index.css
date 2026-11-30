@@ -26,7 +26,7 @@
     --secondary-foreground: 215 64% 11%;
 
     --muted: 216 24% 93%;
-    --muted-foreground: 215 18% 43%;
+    --muted-foreground: 215 22% 36%;
 
     --accent: 37 44% 51%;
     --accent-foreground: 215 69% 13%;
@@ -103,7 +103,7 @@
     --secondary-foreground: 213 73% 16%;
 
     --muted: 40 22% 91%;
-    --muted-foreground: 38 10% 37%;
+    --muted-foreground: 38 14% 33%;
 
     --accent: 15 69% 45%;
     --accent-foreground: 0 0% 100%;
@@ -178,7 +178,7 @@
     --secondary-foreground: 216 11% 9%;
 
     --muted: 220 14% 93%;
-    --muted-foreground: 215 14% 38%;
+    --muted-foreground: 215 18% 34%;
 
     --accent: 38 48% 55%;
     --accent-foreground: 216 11% 9%;
@@ -253,7 +253,7 @@
     --secondary-foreground: 155 44% 9%;
 
     --muted: 210 16% 93%;
-    --muted-foreground: 215 16% 42%;
+    --muted-foreground: 215 20% 35%;
 
     --accent: 39 48% 57%;
     --accent-foreground: 154 51% 9%;
@@ -1058,3 +1058,95 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   color: var(--adm-text) !important;
 }
 
+/* ── Client Portal Font Size Scaling (Admin default + optional client override) ── */
+html[data-client-font-size="compact"]:not([data-admin-portal-fontsize]) {
+  font-size: 14.5px;
+}
+html[data-client-font-size="compact"]:not([data-admin-portal-fontsize]) body {
+  font-size: 13.5px;
+}
+html[data-client-font-size="standard"]:not([data-admin-portal-fontsize]) {
+  font-size: 16px;
+}
+html[data-client-font-size="standard"]:not([data-admin-portal-fontsize]) body {
+  font-size: 14px;
+}
+html[data-client-font-size="comfortable"]:not([data-admin-portal-fontsize]) {
+  font-size: 17px;
+}
+html[data-client-font-size="comfortable"]:not([data-admin-portal-fontsize]) body {
+  font-size: 15px;
+}
+html[data-client-font-size="large"]:not([data-admin-portal-fontsize]) {
+  font-size: 18px;
+}
+html[data-client-font-size="large"]:not([data-admin-portal-fontsize]) body {
+  font-size: 16px;
+}
+
+/* ── Admin Console Font Size & Selector Density Controls ── */
+html[data-admin-portal-fontsize="compact"] {
+  font-size: 14.5px;
+}
+html[data-admin-portal-fontsize="standard"] {
+  font-size: 16px;
+}
+html[data-admin-portal-fontsize="comfortable"] {
+  font-size: 17px;
+}
+html[data-admin-portal-fontsize="large"] {
+  font-size: 18px;
+}
+
+.admin-themed[data-admin-font-size="compact"] {
+  font-size: 13px;
+}
+.admin-themed[data-admin-font-size="standard"] {
+  font-size: 14px;
+}
+.admin-themed[data-admin-font-size="comfortable"] {
+  font-size: 15px;
+}
+.admin-themed[data-admin-font-size="large"] {
+  font-size: 16px;
+}
+
+.admin-themed[data-admin-selector-style="compact"] [data-admin-main="true"] :is(select, [role="combobox"], input:not([type="checkbox"]):not([type="radio"])),
+html[data-admin-portal-selector="compact"] :is([role="dialog"], [data-radix-popper-content-wrapper]) :is(select, [role="combobox"], input:not([type="checkbox"]):not([type="radio"])) {
+  min-height: 2rem;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  font-size: 0.8125rem;
+}
+.admin-themed[data-admin-selector-style="compact"] [data-admin-main="true"] [role="option"],
+html[data-admin-portal-selector="compact"] [data-radix-popper-content-wrapper] [role="option"] {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+  font-size: 0.8125rem;
+}
+
+.admin-themed[data-admin-selector-style="standard"] [data-admin-main="true"] :is(select, [role="combobox"], input:not([type="checkbox"]):not([type="radio"])),
+html[data-admin-portal-selector="standard"] :is([role="dialog"], [data-radix-popper-content-wrapper]) :is(select, [role="combobox"], input:not([type="checkbox"]):not([type="radio"])) {
+  min-height: 2.375rem;
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+.admin-themed[data-admin-selector-style="standard"] [data-admin-main="true"] [role="option"],
+html[data-admin-portal-selector="standard"] [data-radix-popper-content-wrapper] [role="option"] {
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.admin-themed[data-admin-selector-style="comfortable"] [data-admin-main="true"] :is(select, [role="combobox"], input:not([type="checkbox"]):not([type="radio"])),
+html[data-admin-portal-selector="comfortable"] :is([role="dialog"], [data-radix-popper-content-wrapper]) :is(select, [role="combobox"], input:not([type="checkbox"]):not([type="radio"])) {
+  min-height: 2.75rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+  font-size: 0.9375rem;
+}
+.admin-themed[data-admin-selector-style="comfortable"] [data-admin-main="true"] [role="option"],
+html[data-admin-portal-selector="comfortable"] [data-radix-popper-content-wrapper] [role="option"] {
+  padding-top: 0.65rem;
+  padding-bottom: 0.65rem;
+  font-size: 0.9375rem;
+}

@@ -24,6 +24,7 @@ import {
   SOURCE_OF_FUNDS_OPTIONS,
 } from "@shared/onboarding-options";
 import { BALANCE_CURRENCIES, BALANCE_CURRENCY_INFO } from "@shared/balance-currency";
+import { formatPhoneHint, getPhoneFormatRule, validatePhoneForCountry } from "@shared/banking-validation";
 
 const loginSchema = z.object({
   userId: z.string().min(1, "Client Reference is required"),
@@ -49,6 +50,16 @@ const appSchema = z.object({
   preferredCurrency: z.string().min(1, "Preferred currency required"),
   sourceOfFunds: z.string().min(1, "Required"),
 }).superRefine((val, ctx) => {
+  if (val.country && val.phone) {
+    const phoneCheck = validatePhoneForCountry(val.phone, val.country);
+    if (!phoneCheck.valid) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["phone"],
+        message: phoneCheck.message || "Invalid phone number for the selected country.",
+      });
+    }
+  }
   if (val.initialDeposit === "custom") {
     const num = Number(String(val.customInitialDeposit || "").replace(/[^0-9.]/g, ""));
     if (!Number.isFinite(num) || num <= 0) {
@@ -125,10 +136,13 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
   });
   const { register, handleSubmit, trigger, watch, formState: { errors } } = form;
   const selectedInitialDeposit = watch("initialDeposit");
+  const selectedCountry = watch("country");
+  const phoneRule = selectedCountry ? getPhoneFormatRule(selectedCountry) : null;
+  const phoneHintText = selectedCountry ? formatPhoneHint(selectedCountry) : "Select your country first to verify phone format.";
 
   const stepFields: (keyof AppData)[][] = [
-    ["fullName", "email", "phone", "dateOfBirth", "nationality"],
-    ["address", "city", "country", "employmentStatus", "annualIncome"],
+    ["fullName", "email", "country", "phone", "dateOfBirth", "nationality"],
+    ["address", "city", "employmentStatus", "annualIncome"],
     ["investmentExperience", "riskTolerance", "investmentGoal", "initialDeposit", "customInitialDeposit", "preferredCurrency", "sourceOfFunds"],
   ];
 
@@ -211,8 +225,24 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
               <Field id="app-email" label="Email address" error={errors.email?.message}>
                 <TextInput id="app-email" reg={register("email")} type="email" placeholder="you@example.com" autoComplete="email" />
               </Field>
+              <Field id="app-country" label="Country of residence" error={errors.country?.message}>
+                <SelectInput
+                  id="app-country"
+                  reg={register("country", {
+                    onChange: () => {
+                      if (form.getValues("phone")) void trigger("phone");
+                    },
+                  })}
+                  options={ONBOARDING_COUNTRIES}
+                />
+              </Field>
               <Field id="app-phone" label="Phone number" error={errors.phone?.message}>
-                <TextInput id="app-phone" reg={register("phone")} placeholder="+44 20 7946 0820" />
+                <TextInput
+                  id="app-phone"
+                  reg={register("phone")}
+                  placeholder={phoneRule ? phoneRule.example : "+1 416 555 0198"}
+                />
+                <p className="text-xs text-muted-foreground mt-1">{phoneHintText}</p>
               </Field>
               <Field id="app-dob" label="Date of birth" error={errors.dateOfBirth?.message}>
                 <TextInput id="app-dob" reg={register("dateOfBirth")} type="date" />
@@ -235,18 +265,9 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
             <Field id="app-address" label="Street address" error={errors.address?.message}>
               <TextInput id="app-address" reg={register("address")} placeholder="Street address & suite" autoComplete="street-address" />
             </Field>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-6">
-              <Field id="app-city" label="City" error={errors.city?.message}>
-                <TextInput id="app-city" reg={register("city")} placeholder="e.g. Zurich, London, Singapore" />
-              </Field>
-              <Field id="app-country" label="Country of residence" error={errors.country?.message}>
-                <SelectInput
-                  id="app-country"
-                  reg={register("country")}
-                  options={ONBOARDING_COUNTRIES}
-                />
-              </Field>
-            </div>
+            <Field id="app-city" label="City" error={errors.city?.message}>
+              <TextInput id="app-city" reg={register("city")} placeholder="e.g. Zurich, London, Singapore" />
+            </Field>
             <Field id="app-employment" label="Employment status" error={errors.employmentStatus?.message}>
               <SelectInput id="app-employment" reg={register("employmentStatus")} options={EMPLOYMENT_STATUS_OPTIONS} />
             </Field>

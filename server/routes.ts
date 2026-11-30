@@ -44,7 +44,12 @@ import {
   reviewApproveClientRequestSchema,
   reviewRejectSchema,
 } from "./admin-ledger";
-import { registerAdminDeleteRoutes } from "./admin-delete";
+import { ensureAdminDeleteArchiveTable, registerAdminDeleteRoutes } from "./admin-delete";
+import {
+  generateNumericAccountNumber,
+  validateBeneficiaryDetails,
+  validatePhoneForCountry,
+} from "@shared/banking-validation";
 import {
   ensureAdminControlTables,
   getCardsForUser,
@@ -259,6 +264,7 @@ export async function registerRoutes(
   registerSecurityRoutes(app);
   await registerRecoveryRequests(app, requireAuth, requireAdmin);
   await registerClientSettings(app, requireAuth);
+  await ensureAdminDeleteArchiveTable(pool);
   registerAdminDeleteRoutes(app, pool, requireAdmin);
   await ensureAdminControlTables(pool);
   registerAdminControlRoutes(app, pool, requireAdmin, requireAuth, {
@@ -993,9 +999,24 @@ export async function registerRoutes(
         currency: z.enum(BALANCE_CURRENCIES).optional(),
         type: z.enum(["individual", "business"]).optional().default("individual"),
       }).parse(req.body);
+      const payeeCurrency = payeeInput.currency ?? fallbackCurrency;
+      const payeeCheck = validateBeneficiaryDetails({
+        scope: payeeInput.country === "Domestic" ? "domestic" : "international",
+        country: payeeInput.country,
+        currency: payeeCurrency,
+        name: payeeInput.name,
+        bankName: payeeInput.bankName,
+        accountNumber: payeeInput.accountNumber,
+        routingNumber: payeeInput.routingNumber,
+      });
+      if (!payeeCheck.valid) {
+        return res.status(400).json({ message: payeeCheck.message });
+      }
       const payee = await storage.createPayee({
         ...payeeInput,
-        currency: payeeInput.currency ?? fallbackCurrency,
+        accountNumber: payeeCheck.accountNumber,
+        routingNumber: payeeCheck.routingNumber,
+        currency: payeeCurrency,
         userId: (req.user as User).id,
         status: "pending_approval",
       } as any);
@@ -1162,8 +1183,14 @@ export async function registerRoutes(
         preferredCurrency: z.enum(BALANCE_CURRENCIES).optional().default("CAD"),
       }).parse(req.body);
 
+      const phoneCheck = validatePhoneForCountry(applicationInput.phone, applicationInput.country);
+      if (!phoneCheck.valid) {
+        return res.status(400).json({ message: phoneCheck.message });
+      }
+
       const [app] = await db.insert(applications).values({
         ...applicationInput,
+        phone: phoneCheck.normalized,
         password: null,
         status: "pending",
       }).returning();
@@ -1451,8 +1478,15 @@ export async function registerRoutes(
         }).returning();
 
         // Create an investment-only brokerage account with no liquid cash.
+        let brokerageAccountNumber = generateNumericAccountNumber();
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const [dup] = await tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.accountNumber, brokerageAccountNumber)).limit(1);
+          if (!dup) break;
+          brokerageAccountNumber = generateNumericAccountNumber();
+        }
         await tx.insert(accounts).values({
           userId: newUser.id,
+          accountNumber: brokerageAccountNumber,
           accountType: "Brokerage Account",
           balance: "0.00",
           isDemo: false,
@@ -1628,13 +1662,19 @@ export async function registerRoutes(
         (reqRow.requested_display_name ? String(reqRow.requested_display_name).trim() : null) ||
         null;
 
+      let newAccountNumber = generateNumericAccountNumber();
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const dupRes = await client.query(`SELECT id FROM accounts WHERE account_number = $1 LIMIT 1`, [newAccountNumber]);
+        if (dupRes.rowCount === 0) break;
+        newAccountNumber = generateNumericAccountNumber();
+      }
       const { rows: [newAccount] } = await client.query(
-        `INSERT INTO accounts (user_id, account_type, display_name, balance, is_demo)
-         VALUES ($1, $2, $3, '0.00', FALSE)
+        `INSERT INTO accounts (user_id, account_number, account_type, display_name, balance, is_demo)
+         VALUES ($1, $2, $3, $4, '0.00', FALSE)
          RETURNING id, account_number AS "accountNumber", user_id AS "userId",
                    account_type AS "accountType", display_name AS "displayName",
                    balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
-        [reqRow.user_id, reqRow.account_type, finalDisplayName],
+        [reqRow.user_id, newAccountNumber, reqRow.account_type, finalDisplayName],
       );
 
       const notesValue = parsedBody.data.adminNotes?.trim() || null;

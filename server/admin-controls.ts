@@ -49,6 +49,12 @@ import {
 import { formatComplianceAuditCsv } from "./security/audit-context";
 import { accountLabel } from "@shared/account-display";
 import { sendTemplatedNotification } from "./notifications";
+import {
+  generateNumericAccountNumber,
+  validateBeneficiaryDetails,
+  validatePhoneForCountry,
+} from "@shared/banking-validation";
+import { archiveStandaloneDelete } from "./admin-delete";
 
 const ACCOUNT_TYPES = [
   "Brokerage Account",
@@ -724,6 +730,7 @@ export function registerAdminControlRoutes(
           name: z.string().trim().min(2).max(160),
           email: z.string().trim().email().max(254),
           phoneNumber: z.string().trim().max(40).optional().nullable(),
+          country: z.string().trim().max(120).optional().nullable(),
           displayCurrency: z.enum(BALANCE_CURRENCIES).default("CAD"),
           accountType: z.enum(ACCOUNT_TYPES).default("Brokerage Account"),
           accountDisplayName: z.string().trim().max(100).optional().nullable(),
@@ -735,6 +742,16 @@ export function registerAdminControlRoutes(
         })
         .strict()
         .parse(req.body);
+
+      let normalizedPhone: string | null = input.phoneNumber?.trim() || null;
+      if (normalizedPhone) {
+        const phoneCountry = input.country?.trim() || (normalizedPhone.startsWith("+") ? undefined : "Canada");
+        const phoneRes = validatePhoneForCountry(normalizedPhone, phoneCountry);
+        if (!phoneRes.valid) {
+          return res.status(400).json({ message: phoneRes.message });
+        }
+        normalizedPhone = phoneRes.normalized;
+      }
 
       const normalizedEmail = input.email.toLowerCase();
       const rawPassword = input.password || randomBytes(32).toString("base64url");
@@ -755,7 +772,7 @@ export function registerAdminControlRoutes(
           clientRef,
           name: input.name,
           email: normalizedEmail,
-          phoneNumber: input.phoneNumber || null,
+          phoneNumber: normalizedPhone,
           displayCurrency: input.displayCurrency,
           initialDepositStatus: input.initialDepositStatus,
           selectedInitialDeposit: input.selectedInitialDeposit || null,
@@ -772,7 +789,7 @@ export function registerAdminControlRoutes(
         const createdAccount = {
           id: accountId,
           userId,
-          accountNumber: `VW-${randomBytes(8).toString("hex").toUpperCase()}`,
+          accountNumber: generateNumericAccountNumber(),
           accountType: input.accountType,
           displayName: input.accountDisplayName || null,
           balance: "0.00",
@@ -814,7 +831,7 @@ export function registerAdminControlRoutes(
             clientRef,
             input.name,
             normalizedEmail,
-            input.phoneNumber || null,
+            normalizedPhone,
             passwordHash,
             input.displayCurrency,
             input.initialDepositStatus,
@@ -823,13 +840,19 @@ export function registerAdminControlRoutes(
           ],
         );
 
+        let acctNum = generateNumericAccountNumber();
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const dupRes = await client.query(`SELECT id FROM accounts WHERE account_number = $1 LIMIT 1`, [acctNum]);
+          if (dupRes.rowCount === 0) break;
+          acctNum = generateNumericAccountNumber();
+        }
         const { rows: [createdAccount] } = await client.query(
-          `INSERT INTO accounts (user_id, account_type, display_name, balance, is_demo)
-           VALUES ($1, $2, $3, '0', FALSE)
+          `INSERT INTO accounts (user_id, account_number, account_type, display_name, balance, is_demo)
+           VALUES ($1, $2, $3, $4, '0', FALSE)
            RETURNING id, account_number AS "accountNumber", user_id AS "userId",
                      account_type AS "accountType", display_name AS "displayName",
                      balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
-          [createdUser.id, input.accountType, input.accountDisplayName || null],
+          [createdUser.id, acctNum, input.accountType, input.accountDisplayName || null],
         );
 
         await client.query(`INSERT INTO client_security (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, [createdUser.id]);
@@ -880,6 +903,7 @@ export function registerAdminControlRoutes(
           name: z.string().trim().min(2).max(160).optional(),
           email: z.string().trim().email().max(254).optional(),
           phoneNumber: z.string().trim().max(40).nullable().optional(),
+          country: z.string().trim().max(120).nullable().optional(),
           clientRef: z.string().trim().min(3).max(40).nullable().optional(),
           initialDepositStatus: z.enum(["required", "pending_review", "completed"]).optional(),
           selectedInitialDeposit: z.string().trim().max(80).nullable().optional(),
@@ -891,12 +915,34 @@ export function registerAdminControlRoutes(
         .strict()
         .parse(req.body);
 
+      let validatedPhone = input.phoneNumber;
+      if (typeof input.phoneNumber === "string" && input.phoneNumber.trim()) {
+        let countryHint = input.country?.trim() || undefined;
+        if (!countryHint && hasDatabaseConfig) {
+          const { rows: contactRows } = await pool.query(
+            `SELECT residential_address->>'country' AS country FROM client_contact_details WHERE user_id = $1`,
+            [userId],
+          ).catch(() => ({ rows: [] as any[] }));
+          countryHint = contactRows[0]?.country || undefined;
+        }
+        const phoneRes = validatePhoneForCountry(
+          input.phoneNumber,
+          countryHint || (input.phoneNumber.trim().startsWith("+") ? undefined : "Canada"),
+        );
+        if (!phoneRes.valid) {
+          return res.status(400).json({ message: phoneRes.message });
+        }
+        validatedPhone = phoneRes.normalized;
+      }
+
       if (!hasDatabaseConfig) {
         const existing = memoryUsersFallback.get(userId);
         if (!existing) return res.status(404).json({ message: "Client not found" });
+        const { country: _c, ...restInput } = input;
         const updated = {
           ...existing,
-          ...input,
+          ...restInput,
+          phoneNumber: validatedPhone !== undefined ? validatedPhone : existing.phoneNumber,
           email: input.email ? input.email.toLowerCase() : existing.email,
         };
         memoryUsersFallback.set(userId, updated);
@@ -906,7 +952,7 @@ export function registerAdminControlRoutes(
       const updates: Record<string, any> = {};
       if (input.name !== undefined) updates.name = input.name;
       if (input.email !== undefined) updates.email = input.email.toLowerCase();
-      if (input.phoneNumber !== undefined) updates.phoneNumber = input.phoneNumber;
+      if (validatedPhone !== undefined) updates.phoneNumber = validatedPhone;
       if (input.clientRef !== undefined) updates.clientRef = input.clientRef;
       if (input.initialDepositStatus !== undefined) updates.initialDepositStatus = input.initialDepositStatus;
       if (input.selectedInitialDeposit !== undefined) updates.selectedInitialDeposit = input.selectedInitialDeposit;
@@ -947,11 +993,25 @@ export function registerAdminControlRoutes(
         .object({
           email: z.string().trim().email().max(254).optional(),
           phoneNumber: z.string().trim().max(40).nullable().optional(),
+          country: z.string().trim().max(120).nullable().optional(),
           residentialAddress: addressSchema.nullable().optional(),
           mailingAddress: addressSchema.nullable().optional(),
         })
         .strict()
         .parse(req.body);
+
+      let validatedPhone = input.phoneNumber;
+      if (typeof input.phoneNumber === "string" && input.phoneNumber.trim()) {
+        const countryHint = input.country?.trim() || input.residentialAddress?.country?.trim() || undefined;
+        const phoneRes = validatePhoneForCountry(
+          input.phoneNumber,
+          countryHint || (input.phoneNumber.trim().startsWith("+") ? undefined : "Canada"),
+        );
+        if (!phoneRes.valid) {
+          return res.status(400).json({ message: phoneRes.message });
+        }
+        validatedPhone = phoneRes.normalized;
+      }
 
       if (!hasDatabaseConfig) {
         const existing = memoryUsersFallback.get(userId);
@@ -959,7 +1019,7 @@ export function registerAdminControlRoutes(
         const updated = {
           ...existing,
           email: input.email ? input.email.toLowerCase() : existing.email,
-          phoneNumber: input.phoneNumber !== undefined ? input.phoneNumber : existing.phoneNumber,
+          phoneNumber: validatedPhone !== undefined ? validatedPhone : existing.phoneNumber,
           contactDetails: {
             residentialAddress: input.residentialAddress ?? existing.contactDetails?.residentialAddress ?? null,
             mailingAddress: input.mailingAddress ?? existing.contactDetails?.mailingAddress ?? null,
@@ -972,13 +1032,13 @@ export function registerAdminControlRoutes(
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        if (input.email !== undefined || input.phoneNumber !== undefined) {
+        if (input.email !== undefined || validatedPhone !== undefined) {
           await client.query(
             `UPDATE users
              SET email = COALESCE($2, email),
                  phone_number = COALESCE($3, phone_number)
              WHERE id = $1`,
-            [userId, input.email ? input.email.toLowerCase() : null, input.phoneNumber ?? null],
+            [userId, input.email ? input.email.toLowerCase() : null, validatedPhone ?? null],
           );
         }
         const { rows: [saved] } = await client.query(
@@ -1288,7 +1348,7 @@ export function registerAdminControlRoutes(
         const account = {
           id: memoryFallbackAccountNextId++,
           userId,
-          accountNumber: `VW-${randomBytes(8).toString("hex").toUpperCase()}`,
+          accountNumber: generateNumericAccountNumber(),
           accountType: input.accountType,
           displayName: input.displayName || null,
           balance: "0.00",
@@ -1302,13 +1362,19 @@ export function registerAdminControlRoutes(
       const [userRow] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
       if (!userRow) return res.status(404).json({ message: "Client profile not found" });
 
+      let acctNum = generateNumericAccountNumber();
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const dup = await pool.query(`SELECT id FROM accounts WHERE account_number = $1 LIMIT 1`, [acctNum]);
+        if (dup.rowCount === 0) break;
+        acctNum = generateNumericAccountNumber();
+      }
       const { rows: [account] } = await pool.query(
-        `INSERT INTO accounts (user_id, account_type, display_name, balance, is_demo)
-         VALUES ($1, $2, $3, '0', $4)
+        `INSERT INTO accounts (user_id, account_number, account_type, display_name, balance, is_demo)
+         VALUES ($1, $2, $3, $4, '0', $5)
          RETURNING id, account_number AS "accountNumber", user_id AS "userId",
                    account_type AS "accountType", display_name AS "displayName",
                    balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
-        [userId, input.accountType, input.displayName || null, input.isDemo],
+        [userId, acctNum, input.accountType, input.displayName || null, input.isDemo],
       );
       return res.status(201).json({ ok: true, account });
     } catch (err: any) {
@@ -1490,11 +1556,20 @@ export function registerAdminControlRoutes(
     try {
       if (!hasDatabaseConfig) {
         memoryInvestmentsFallback.delete(investmentId);
-        return res.json({ ok: true });
+        return res.json({ ok: true, id: investmentId });
       }
-      const [deleted] = await db.delete(investments).where(eq(investments.id, investmentId)).returning();
-      if (!deleted) return res.status(404).json({ message: "Holding not found" });
-      return res.json({ ok: true });
+      const { rows: [existing] } = await pool.query(`SELECT * FROM investments WHERE id = $1`, [investmentId]);
+      if (!existing) return res.status(404).json({ message: "Holding not found" });
+      const undoId = await archiveStandaloneDelete(pool, {
+        entityKind: "investment",
+        entityId: investmentId,
+        title: `Holding: ${existing.symbol} (${existing.shares} shares)`,
+        summary: `Account #${existing.account_id} · Cost ${existing.purchase_price}`,
+        snapshot: { row: existing },
+        req,
+      });
+      await db.delete(investments).where(eq(investments.id, investmentId));
+      return res.json({ ok: true, id: investmentId, undoId });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to remove holding" });
     }
@@ -1696,11 +1771,20 @@ export function registerAdminControlRoutes(
     try {
       if (!hasDatabaseConfig) {
         memoryCards.delete(cardId);
-        return res.json({ ok: true });
+        return res.json({ ok: true, id: cardId });
       }
-      const { rowCount } = await pool.query(`DELETE FROM client_cards WHERE id = $1`, [cardId]);
-      if (!rowCount) return res.status(404).json({ message: "Card not found" });
-      return res.json({ ok: true });
+      const { rows: [existing] } = await pool.query(`SELECT * FROM client_cards WHERE id = $1`, [cardId]);
+      if (!existing) return res.status(404).json({ message: "Card not found" });
+      const undoId = await archiveStandaloneDelete(pool, {
+        entityKind: "card",
+        entityId: cardId,
+        title: `Card: ${existing.label} (•••• ${existing.last4})`,
+        summary: `${existing.network} · ${existing.card_kind} · ${existing.status}`,
+        snapshot: { row: existing },
+        req,
+      });
+      await pool.query(`DELETE FROM client_cards WHERE id = $1`, [cardId]);
+      return res.json({ ok: true, id: cardId, undoId });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to delete card" });
     }
@@ -1727,11 +1811,26 @@ export function registerAdminControlRoutes(
         .strict()
         .parse(req.body);
 
+      const payeeCheck = validateBeneficiaryDetails({
+        scope: input.country === "Domestic" ? "domestic" : "international",
+        country: input.country,
+        currency: input.currency,
+        name: input.name,
+        bankName: input.bankName,
+        accountNumber: input.accountNumber,
+        routingNumber: input.routingNumber,
+      });
+      if (!payeeCheck.valid) {
+        return res.status(400).json({ message: payeeCheck.message });
+      }
+
       if (!hasDatabaseConfig) {
         const created = {
           id: memoryFallbackPayeeNextId++,
           userId,
           ...input,
+          accountNumber: payeeCheck.accountNumber,
+          routingNumber: payeeCheck.routingNumber,
           createdAt: new Date().toISOString(),
         };
         memoryPayeesFallback.set(created.id, created);
@@ -1744,8 +1843,8 @@ export function registerAdminControlRoutes(
           userId,
           name: input.name,
           bankName: input.bankName,
-          accountNumber: input.accountNumber,
-          routingNumber: input.routingNumber,
+          accountNumber: payeeCheck.accountNumber,
+          routingNumber: payeeCheck.routingNumber,
           country: input.country,
           currency: input.currency,
           type: input.type,
@@ -1785,13 +1884,48 @@ export function registerAdminControlRoutes(
       if (!hasDatabaseConfig) {
         const existing = memoryPayeesFallback.get(payeeId);
         if (!existing) return res.status(404).json({ message: "Beneficiary not found" });
-        const updated = { ...existing, ...input };
+        const merged = { ...existing, ...input };
+        const check = validateBeneficiaryDetails({
+          scope: merged.country === "Domestic" ? "domestic" : "international",
+          country: merged.country || "Canada",
+          currency: merged.currency || "CAD",
+          name: merged.name,
+          bankName: merged.bankName || "",
+          accountNumber: merged.accountNumber || "",
+          routingNumber: merged.routingNumber || "",
+        });
+        if (!check.valid) return res.status(400).json({ message: check.message });
+        const updated = { ...merged, accountNumber: check.accountNumber, routingNumber: check.routingNumber };
         memoryPayeesFallback.set(payeeId, updated);
         return res.json({ ok: true, payee: updated });
       }
 
+      const [existingRow] = await db.select().from(payees).where(eq(payees.id, payeeId));
+      if (!existingRow) return res.status(404).json({ message: "Beneficiary not found" });
+      if (
+        input.accountNumber !== undefined ||
+        input.routingNumber !== undefined ||
+        input.country !== undefined ||
+        input.name !== undefined ||
+        input.bankName !== undefined
+      ) {
+        const nextCountry = input.country ?? existingRow.country ?? "Canada";
+        const nextCurrency = input.currency ?? existingRow.currency ?? "CAD";
+        const check = validateBeneficiaryDetails({
+          scope: nextCountry === "Domestic" ? "domestic" : "international",
+          country: nextCountry,
+          currency: nextCurrency,
+          name: input.name ?? existingRow.name,
+          bankName: input.bankName ?? existingRow.bankName ?? "",
+          accountNumber: input.accountNumber ?? existingRow.accountNumber ?? "",
+          routingNumber: input.routingNumber ?? existingRow.routingNumber ?? "",
+        });
+        if (!check.valid) return res.status(400).json({ message: check.message });
+        input.accountNumber = check.accountNumber;
+        input.routingNumber = check.routingNumber;
+      }
+
       const [updated] = await db.update(payees).set(input as any).where(eq(payees.id, payeeId)).returning();
-      if (!updated) return res.status(404).json({ message: "Beneficiary not found" });
       return res.json({ ok: true, payee: updated });
     } catch (err: any) {
       if (err instanceof z.ZodError) {

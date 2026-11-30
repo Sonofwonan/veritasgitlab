@@ -269,7 +269,7 @@ export default function AccountsPage() {
                   <SelectContent>
                     {ACCOUNT_TYPE_OPTIONS.map(group => (
                       <div key={group.group}>
-                        <p className="px-2 pt-2 pb-1 text-[11px] font-semibold text-muted-foreground">{group.group}</p>
+                        <p className="px-2 pt-2 pb-1 text-xs font-semibold text-muted-foreground">{group.group}</p>
                         {group.items.map(item => (
                           <SelectItem key={item} value={item}>{item}</SelectItem>
                         ))}
@@ -467,7 +467,7 @@ export default function AccountsPage() {
         <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
           Accounts &amp; Custody
         </h1>
-        <p className="text-xs text-slate-500 dark:text-muted-foreground mt-1">
+        <p className="text-xs text-slate-600 dark:text-muted-foreground mt-1">
           Overview of your funded balances, holdings, and account applications
         </p>
       </div>
@@ -544,7 +544,7 @@ export default function AccountsPage() {
                   <Icon className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-muted-foreground" />
                   <span className="text-slate-600 dark:text-muted-foreground text-xs font-medium">{label}</span>
                 </div>
-                <p className="hidden text-slate-500 dark:text-muted-foreground/80 text-[11px] xl:block">{sub}</p>
+                <p className="hidden text-slate-600 dark:text-muted-foreground text-xs xl:block">{sub}</p>
               </div>
               <p
                 data-testid={`account-summary-balance-${cat}`}

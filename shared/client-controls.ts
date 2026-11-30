@@ -15,6 +15,7 @@ export const clientFeatureFlagsSchema = z.object({
   canExportStatements: z.boolean().default(true),
   canEditContactDetails: z.boolean().default(true),
   canEditPreferences: z.boolean().default(true),
+  canViewSecurityActivity: z.boolean().default(true),
 });
 
 export type ClientFeatureFlags = z.infer<typeof clientFeatureFlagsSchema>;
@@ -34,6 +35,7 @@ export const DEFAULT_CLIENT_FEATURE_FLAGS: ClientFeatureFlags = {
   canExportStatements: true,
   canEditContactDetails: true,
   canEditPreferences: true,
+  canViewSecurityActivity: true,
 };
 
 export const noticeSeveritySchema = z.enum(["info", "warning", "critical"]);
@@ -64,6 +66,10 @@ export const SITE_THEMES = ["swiss-navy", "classical", "obsidian-champagne", "em
 export type SiteThemeId = (typeof SITE_THEMES)[number];
 export const siteThemeSchema = z.enum(SITE_THEMES);
 
+export const CLIENT_FONT_SIZES = ["compact", "standard", "comfortable", "large"] as const;
+export type ClientFontSize = (typeof CLIENT_FONT_SIZES)[number];
+export const clientFontSizeSchema = z.enum(CLIENT_FONT_SIZES);
+
 export const TOTP_TOLERANCE_SECONDS_OPTIONS = [30, 60, 90, 120, 180, 300] as const;
 
 export const platformSettingsSchema = z.object({
@@ -72,6 +78,9 @@ export const platformSettingsSchema = z.object({
   advisorName: z.string().trim().min(2).max(120).default("Private Advisor"),
   advisorEmail: z.string().trim().email().max(254).default("veritaswealth@accountant.com"),
   siteTheme: siteThemeSchema.default("swiss-navy"),
+  clientFontSize: clientFontSizeSchema.default("comfortable"),
+  clientSecurityActivityEnabled: z.boolean().default(true),
+  clientSecurityActivityShowDeviceMeta: z.boolean().default(true),
   maintenanceMode: z.boolean().default(false),
   maintenanceMessage: z
     .string()
@@ -109,6 +118,9 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   advisorName: "Private Advisor",
   advisorEmail: "veritaswealth@accountant.com",
   siteTheme: "swiss-navy",
+  clientFontSize: "comfortable",
+  clientSecurityActivityEnabled: true,
+  clientSecurityActivityShowDeviceMeta: true,
   maintenanceMode: false,
   maintenanceMessage: "Scheduled custodial maintenance is underway. Client transactions are temporarily paused.",
   globalNoticeEnabled: false,
@@ -188,5 +200,6 @@ export function resolveEffectiveFeatures(
     canExportStatements: features.canExportStatements,
     canEditContactDetails: features.canEditContactDetails,
     canEditPreferences: features.canEditPreferences,
+    canViewSecurityActivity: platform.clientSecurityActivityEnabled && features.canViewSecurityActivity,
   };
 }

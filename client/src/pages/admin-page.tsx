@@ -46,7 +46,9 @@ import {
   Palette,
   FileCheck2,
   Mail,
+  ArchiveRestore,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog as ShadDialog,
   DialogContent as ShadDialogContent,
@@ -59,10 +61,14 @@ import { formatCAD } from "@shared/fees";
 import { BALANCE_CURRENCIES, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { DEFAULT_PLATFORM_SETTINGS, type PlatformSettings } from "@shared/client-controls";
 import {
+  ADMIN_FONT_SIZES,
+  ADMIN_SELECTOR_STYLES,
   ADMIN_THEME_IDS,
   DEFAULT_ADMIN_PREFERENCES,
   normalizeAdminPreferences,
+  type AdminFontSize,
   type AdminPreferences,
+  type AdminSelectorStyle,
   type AdminThemeId,
 } from "@shared/admin-settings";
 import {
@@ -82,9 +88,17 @@ import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { HoldingsAndCardsPanel } from "@/components/admin/holdings-cards-panel";
 import { AdminKycPanel } from "@/components/admin/admin-kyc-panel";
 import { NotificationCenterPanel } from "@/components/admin/notification-center-panel";
+import {
+  AdminBulkBar,
+  AdminBulkConfirmDialog,
+  DeletedArchiveModal,
+  invalidateAllAdminQueries,
+  notifyAdminDeleteSuccess,
+} from "@/components/admin/admin-bulk-undo";
 import { adminFetch, StatusLabel } from "@/components/admin/admin-status";
-import { destinationCountryName } from "@shared/institutional-destination";
+import { DESTINATION_COUNTRIES, destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel } from "@shared/onboarding-options";
+import { formatPhoneHint, validatePhoneForCountry } from "@shared/banking-validation";
 
 type AdminAuthSession = {
   token: string;
@@ -134,10 +148,14 @@ function fmt(amount: string | number) {
 function AdminLogin({
   onLogin,
   theme,
+  fontSize,
+  selectorStyle,
   onSelectTheme,
 }: {
   onLogin: (session: AdminAuthSession) => void;
   theme: AdminThemeId;
+  fontSize: AdminFontSize;
+  selectorStyle: AdminSelectorStyle;
   onSelectTheme: (theme: AdminThemeId) => void;
 }) {
   const [mode, setMode] = useState<"staff" | "legacy" | null>(null);
@@ -229,6 +247,8 @@ function AdminLogin({
     <div
       className="admin-themed min-h-screen bg-[#080D15] flex items-center justify-center p-4"
       data-admin-theme={theme}
+      data-admin-font-size={fontSize}
+      data-admin-selector-style={selectorStyle}
     >
       <div className="w-full max-w-md space-y-6" data-admin-main="true">
         <div className="flex justify-end">
@@ -431,6 +451,8 @@ function AdminLogin({
 // ─── Application Card ──────────────────────────────────────────────────────────
 function ApplicationCard({
   app,
+  selected,
+  onToggleSelect,
   onApprove,
   onReject,
   onDelete,
@@ -438,6 +460,8 @@ function ApplicationCard({
   isPending,
 }: {
   app: any;
+  selected?: boolean;
+  onToggleSelect?: (checked: boolean) => void;
   onApprove: (id: number) => void;
   onReject: (id: number) => void;
   onDelete: (app: any) => void;
@@ -451,6 +475,14 @@ function ApplicationCard({
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-4">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-3 flex-wrap">
+            {onToggleSelect && (
+              <Checkbox
+                checked={Boolean(selected)}
+                onCheckedChange={(v) => onToggleSelect(v === true)}
+                aria-label={`Select application for ${app.fullName}`}
+                data-testid={`checkbox-app-${app.id}`}
+              />
+            )}
             <span className="text-white font-semibold text-sm">{app.fullName}</span>
             <StatusLabel tone={app.status === "approved" ? "emerald" : app.status === "rejected" ? "red" : "amber"}>
               {app.status}
@@ -604,6 +636,7 @@ function AdminDashboard({
   const [createClientForm, setCreateClientForm] = useState({
     name: "",
     email: "",
+    country: "CA",
     phoneNumber: "",
     displayCurrency: "CAD",
     accountType: "Brokerage Account",
@@ -665,10 +698,19 @@ function AdminDashboard({
 
   const createClientMutation = useMutation({
     mutationFn: async () => {
+      let normalizedPhone: string | null = null;
+      if (createClientForm.phoneNumber.trim()) {
+        const phoneCheck = validatePhoneForCountry(createClientForm.phoneNumber, createClientForm.country);
+        if (!phoneCheck.valid) {
+          throw new Error(phoneCheck.message);
+        }
+        normalizedPhone = phoneCheck.normalized;
+      }
       const payload: Record<string, any> = {
         name: createClientForm.name.trim(),
         email: createClientForm.email.trim(),
-        phoneNumber: createClientForm.phoneNumber.trim() || null,
+        country: createClientForm.country,
+        phoneNumber: normalizedPhone,
         displayCurrency: createClientForm.displayCurrency,
         accountType: createClientForm.accountType,
         accountDisplayName: createClientForm.accountDisplayName.trim() || null,
@@ -696,6 +738,7 @@ function AdminDashboard({
       setCreateClientForm({
         name: "",
         email: "",
+        country: "CA",
         phoneNumber: "",
         displayCurrency: "CAD",
         accountType: "Brokerage Account",
@@ -1031,6 +1074,21 @@ function AdminDashboard({
   } | null>(null);
   const [reverseWireBalance, setReverseWireBalance] = useState(true);
 
+  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
+  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [selectedAppIds, setSelectedAppIds] = useState<number[]>([]);
+  const [selectedAccountReqIds, setSelectedAccountReqIds] = useState<number[]>([]);
+  const [selectedInstIds, setSelectedInstIds] = useState<number[]>([]);
+  const [selectedPayeeIds, setSelectedPayeeIds] = useState<number[]>([]);
+  const [selectedWireIds, setSelectedWireIds] = useState<number[]>([]);
+  const [bulkConfirm, setBulkConfirm] = useState<{
+    kind: "user" | "application" | "account_request" | "institutional_transfer" | "payee" | "transaction";
+    ids: number[];
+    label: string;
+    showReverseBalance?: boolean;
+  } | null>(null);
+  const [bulkReverseBalance, setBulkReverseBalance] = useState(true);
+
   const deleteRecordMutation = useMutation({
     mutationFn: async (target: NonNullable<typeof deleteTarget>) => {
       const path =
@@ -1053,27 +1111,79 @@ function AdminDashboard({
       return data;
     },
     onSuccess: (data, target) => {
-      toast({ title: "Record Deleted", description: data?.message || "Database record removed." });
-      if (target.kind === "user" && selectedClientId === target.id) {
-        setSelectedClientId(null);
+      if (target.kind === "user") {
+        setSelectedUserIds((prev) => prev.filter((id) => id !== target.id));
+        if (selectedClientId === target.id) setSelectedClientId(null);
+      } else if (target.kind === "application") {
+        setSelectedAppIds((prev) => prev.filter((id) => id !== target.id));
+      } else if (target.kind === "account-request") {
+        setSelectedAccountReqIds((prev) => prev.filter((id) => id !== target.id));
+      } else if (target.kind === "inst-transfer") {
+        setSelectedInstIds((prev) => prev.filter((id) => id !== target.id));
+      } else if (target.kind === "payee") {
+        setSelectedPayeeIds((prev) => prev.filter((id) => id !== target.id));
+      } else if (target.kind === "wire") {
+        setSelectedWireIds((prev) => prev.filter((id) => id !== target.id));
       }
       setDeleteTarget(null);
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/applications"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/account-requests"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/postings"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/accounts"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/institutional-transfers"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/payees"] });
+      invalidateAllAdminQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ["/api/admin/wire-transfers"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/fees"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/audit-trail"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/auth/status"] });
+      notifyAdminDeleteSuccess({
+        toast,
+        title: "Record Deleted",
+        description: data?.message || "Database record removed.",
+        adminKey,
+        undoId: data?.undoId,
+        qc: queryClient,
+      });
     },
     onError: (err: any) => toast({ title: "Delete Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (target: NonNullable<typeof bulkConfirm>) => {
+      const res = await adminFetch("/api/admin/bulk-delete", adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          kind: target.kind,
+          ids: target.ids,
+          reverseBalance: target.showReverseBalance ? bulkReverseBalance : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || `Bulk delete failed (HTTP ${res.status})`);
+      return data;
+    },
+    onSuccess: (data, target) => {
+      if (target.kind === "user") {
+        setSelectedUserIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+        if (selectedClientId && target.ids.includes(selectedClientId)) setSelectedClientId(null);
+      } else if (target.kind === "application") {
+        setSelectedAppIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      } else if (target.kind === "account_request") {
+        setSelectedAccountReqIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      } else if (target.kind === "institutional_transfer") {
+        setSelectedInstIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      } else if (target.kind === "payee") {
+        setSelectedPayeeIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      } else if (target.kind === "transaction") {
+        setSelectedWireIds((prev) => prev.filter((id) => !target.ids.includes(id)));
+      }
+      setBulkConfirm(null);
+      invalidateAllAdminQueries(queryClient);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/wire-transfers"] });
+      notifyAdminDeleteSuccess({
+        toast,
+        title: `Deleted ${data?.deletedCount ?? target.ids.length} ${target.label}`,
+        description: data?.message || "Selected records archived and removed.",
+        adminKey,
+        undoId: data?.undoId,
+        qc: queryClient,
+      });
+    },
+    onError: (err: any) => toast({ title: "Bulk Delete Failed", description: err.message, variant: "destructive" }),
   });
 
   const freezeUserMutation = useMutation({
@@ -1140,6 +1250,36 @@ function AdminDashboard({
       );
     });
   }, [allUsers, clientSearch, clientStatusFilter]);
+
+  useEffect(() => {
+    const valid = new Set(filteredUsers.map((u: any) => u.id));
+    setSelectedUserIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [filteredUsers]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(allApplications) ? allApplications : []).map((a: any) => a.id));
+    setSelectedAppIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [allApplications]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(accountRequests) ? accountRequests : []).map((r: any) => r.id));
+    setSelectedAccountReqIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [accountRequests]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(instTransfers) ? instTransfers : []).map((t: any) => t.id));
+    setSelectedInstIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [instTransfers]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(allPayees) ? allPayees : []).map((p: any) => p.id));
+    setSelectedPayeeIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [allPayees]);
+
+  useEffect(() => {
+    const valid = new Set((Array.isArray(wireTransfers) ? wireTransfers : []).map((w: any) => w.id));
+    setSelectedWireIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [wireTransfers]);
 
   const selectedClientSummary = useMemo(
     () => (Array.isArray(allUsers) ? allUsers.find((u: any) => u.id === selectedClientId) : null),
@@ -1358,6 +1498,8 @@ function AdminDashboard({
     <div
       className="admin-themed min-h-screen bg-[#080D15] text-slate-100 flex"
       data-admin-theme={preferences.theme}
+      data-admin-font-size={preferences.fontSize}
+      data-admin-selector-style={preferences.selectorStyle}
       data-admin-compact={preferences.compactTables ? "true" : "false"}
     >
       {/* Desktop Left Sidebar */}
@@ -1499,6 +1641,65 @@ function AdminDashboard({
                 );
               })}
             </div>
+            <div className="hidden xl:flex items-center gap-1.5">
+              <select
+                value={preferences.fontSize}
+                onChange={(e) => {
+                  const fontSize = e.target.value as AdminFontSize;
+                  onUpdatePreferences({ ...preferences, fontSize });
+                  if (currentStaff) {
+                    void adminFetch("/api/admin/me/preferences", adminKey, {
+                      method: "PATCH",
+                      body: JSON.stringify({ fontSize }),
+                    });
+                  }
+                }}
+                aria-label="Admin console font size"
+                data-testid="select-header-admin-fontsize"
+                className="h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2 text-[11px] text-slate-200 focus:outline-none"
+                title="Admin console font size"
+              >
+                {ADMIN_FONT_SIZES.map((sz) => (
+                  <option key={sz} value={sz}>
+                    Text: {sz.charAt(0).toUpperCase() + sz.slice(1)}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={preferences.selectorStyle}
+                onChange={(e) => {
+                  const selectorStyle = e.target.value as AdminSelectorStyle;
+                  onUpdatePreferences({ ...preferences, selectorStyle });
+                  if (currentStaff) {
+                    void adminFetch("/api/admin/me/preferences", adminKey, {
+                      method: "PATCH",
+                      body: JSON.stringify({ selectorStyle }),
+                    });
+                  }
+                }}
+                aria-label="Admin selector density"
+                data-testid="select-header-admin-selector"
+                className="h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2 text-[11px] text-slate-200 focus:outline-none"
+                title="Selector & input density"
+              >
+                {ADMIN_SELECTOR_STYLES.map((st) => (
+                  <option key={st} value={st}>
+                    Controls: {st.charAt(0).toUpperCase() + st.slice(1)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setArchiveModalOpen(true)}
+              data-testid="button-open-deleted-archive"
+              title="Restore recently deleted records"
+              className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40 whitespace-nowrap shrink-0"
+            >
+              <ArchiveRestore className="w-3.5 h-3.5 sm:mr-1.5 text-emerald-400" />
+              <span className="hidden md:inline">Restore Archive</span>
+            </Button>
             <button
               type="button"
               onClick={() => navigateSection("platform")}
@@ -1607,14 +1808,31 @@ function AdminDashboard({
                     />
                   </div>
                   <div>
+                    <label htmlFor="create-client-country" className="text-slate-300 block mb-1">Country of Residence</label>
+                    <select
+                      id="create-client-country"
+                      value={createClientForm.country}
+                      onChange={(e) => setCreateClientForm(f => ({ ...f, country: e.target.value }))}
+                      className="w-full h-9 rounded-md border border-[#1E293B] bg-[#080D15] px-2.5 text-xs text-white"
+                      data-testid="select-create-client-country"
+                    >
+                      {DESTINATION_COUNTRIES.map((iso) => (
+                        <option key={iso} value={iso}>
+                          {destinationCountryName(iso)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
                     <label htmlFor="create-client-phone" className="text-slate-300 block mb-1">Phone Number</label>
                     <Input
                       id="create-client-phone"
                       value={createClientForm.phoneNumber}
                       onChange={(e) => setCreateClientForm(f => ({ ...f, phoneNumber: e.target.value }))}
-                      placeholder="+1 416 555 0140"
+                      placeholder={formatPhoneHint(createClientForm.country)}
                       className="bg-[#080D15] border-[#1E293B] text-white"
                     />
+                    <p className="text-[11px] text-slate-400 mt-1">{formatPhoneHint(createClientForm.country)}</p>
                   </div>
                   <div>
                     <label htmlFor="create-client-currency" className="text-slate-300 block mb-1">Display Currency</label>
@@ -2242,6 +2460,32 @@ function AdminDashboard({
                   <div className="text-center py-12 text-slate-400 text-sm">No matching client profiles found.</div>
                 ) : (
                   <div className="divide-y divide-[#1E293B]">
+                    <div className="p-3 bg-[#080D15]/40">
+                      <AdminBulkBar
+                        totalCount={filteredUsers.length}
+                        selectedCount={selectedUserIds.length}
+                        allSelected={
+                          filteredUsers.length > 0 &&
+                          filteredUsers.every((u: any) => selectedUserIds.includes(u.id))
+                        }
+                        onToggleAll={() => {
+                          const allIds = filteredUsers.map((u: any) => u.id);
+                          const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedUserIds.includes(id));
+                          setSelectedUserIds(allSelected ? [] : allIds);
+                        }}
+                        onClear={() => setSelectedUserIds([])}
+                        onDeleteSelected={() =>
+                          setBulkConfirm({
+                            kind: "user",
+                            ids: selectedUserIds,
+                            label: "client profile(s)",
+                          })
+                        }
+                        isDeleting={bulkDeleteMutation.isPending}
+                        label="client(s)"
+                        testIdPrefix="users"
+                      />
+                    </div>
                     {filteredUsers.map((u: any) => (
                       <div
                         key={u.id}
@@ -2253,6 +2497,16 @@ function AdminDashboard({
                         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
                           <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-3">
+                              <Checkbox
+                                checked={selectedUserIds.includes(u.id)}
+                                onCheckedChange={(v) =>
+                                  setSelectedUserIds((prev) =>
+                                    v ? Array.from(new Set([...prev, u.id])) : prev.filter((id) => id !== u.id),
+                                  )
+                                }
+                                aria-label={`Select client ${u.name}`}
+                                data-testid={`checkbox-user-${u.id}`}
+                              />
                               <button
                                 type="button"
                                 onClick={() => openClientProfile(u.id)}
@@ -2460,10 +2714,40 @@ function AdminDashboard({
                   </div>
                 ) : (
                   <div className="space-y-3">
+                    <AdminBulkBar
+                      totalCount={allApplications.length}
+                      selectedCount={selectedAppIds.length}
+                      allSelected={
+                        allApplications.length > 0 &&
+                        allApplications.every((a: any) => selectedAppIds.includes(a.id))
+                      }
+                      onToggleAll={() => {
+                        const allIds = allApplications.map((a: any) => a.id);
+                        const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedAppIds.includes(id));
+                        setSelectedAppIds(allSelected ? [] : allIds);
+                      }}
+                      onClear={() => setSelectedAppIds([])}
+                      onDeleteSelected={() =>
+                        setBulkConfirm({
+                          kind: "application",
+                          ids: selectedAppIds,
+                          label: "application(s)",
+                        })
+                      }
+                      isDeleting={bulkDeleteMutation.isPending}
+                      label="application(s)"
+                      testIdPrefix="applications"
+                    />
                     {allApplications.map((app: any) => (
                       <ApplicationCard
                         key={app.id}
                         app={app}
+                        selected={selectedAppIds.includes(app.id)}
+                        onToggleSelect={(checked) =>
+                          setSelectedAppIds((prev) =>
+                            checked ? Array.from(new Set([...prev, app.id])) : prev.filter((id) => id !== app.id),
+                          )
+                        }
                         onApprove={id => approveAppMutation.mutate({ id })}
                         onReject={id => rejectAppMutation.mutate({ id })}
                         onOpenClient={uid => openClientProfile(uid)}
@@ -2627,6 +2911,30 @@ function AdminDashboard({
                     </div>
                   ) : (
                     <div className="space-y-3">
+                      <AdminBulkBar
+                        totalCount={accountRequests.length}
+                        selectedCount={selectedAccountReqIds.length}
+                        allSelected={
+                          accountRequests.length > 0 &&
+                          accountRequests.every((r: any) => selectedAccountReqIds.includes(r.id))
+                        }
+                        onToggleAll={() => {
+                          const allIds = accountRequests.map((r: any) => r.id);
+                          const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedAccountReqIds.includes(id));
+                          setSelectedAccountReqIds(allSelected ? [] : allIds);
+                        }}
+                        onClear={() => setSelectedAccountReqIds([])}
+                        onDeleteSelected={() =>
+                          setBulkConfirm({
+                            kind: "account_request",
+                            ids: selectedAccountReqIds,
+                            label: "account request(s)",
+                          })
+                        }
+                        isDeleting={bulkDeleteMutation.isPending}
+                        label="request(s)"
+                        testIdPrefix="account-requests"
+                      />
                       {accountRequests.map((reqItem: any) => (
                         <div
                           key={reqItem.id}
@@ -2636,6 +2944,16 @@ function AdminDashboard({
                           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                             <div className="space-y-1.5 min-w-0">
                               <div className="flex flex-wrap items-center gap-3">
+                                <Checkbox
+                                  checked={selectedAccountReqIds.includes(reqItem.id)}
+                                  onCheckedChange={(v) =>
+                                    setSelectedAccountReqIds((prev) =>
+                                      v ? Array.from(new Set([...prev, reqItem.id])) : prev.filter((id) => id !== reqItem.id),
+                                    )
+                                  }
+                                  aria-label={`Select account request AR-${reqItem.id}`}
+                                  data-testid={`checkbox-account-request-${reqItem.id}`}
+                                />
                                 <span className="font-mono text-xs text-slate-400">AR-{reqItem.id}</span>
                                 <span className="text-sm font-semibold text-white">
                                   {reqItem.requestedDisplayName || reqItem.accountType}
@@ -2927,6 +3245,30 @@ function AdminDashboard({
                     </ShadDialog>
 
                     <div className="space-y-3">
+                      <AdminBulkBar
+                        totalCount={instTransfers.length}
+                        selectedCount={selectedInstIds.length}
+                        allSelected={
+                          instTransfers.length > 0 &&
+                          instTransfers.every((t: any) => selectedInstIds.includes(t.id))
+                        }
+                        onToggleAll={() => {
+                          const allIds = instTransfers.map((t: any) => t.id);
+                          const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedInstIds.includes(id));
+                          setSelectedInstIds(allSelected ? [] : allIds);
+                        }}
+                        onClear={() => setSelectedInstIds([])}
+                        onDeleteSelected={() =>
+                          setBulkConfirm({
+                            kind: "institutional_transfer",
+                            ids: selectedInstIds,
+                            label: "institutional transfer(s)",
+                          })
+                        }
+                        isDeleting={bulkDeleteMutation.isPending}
+                        label="transfer(s)"
+                        testIdPrefix="inst-transfers"
+                      />
                       {instTransfers.map((t: any) => {
                         const statusLabel: Record<string, string> = {
                           pending: "Pending",
@@ -2954,6 +3296,16 @@ function AdminDashboard({
                             <div className="flex flex-col sm:flex-row sm:items-start gap-4">
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-3 flex-wrap">
+                                  <Checkbox
+                                    checked={selectedInstIds.includes(t.id)}
+                                    onCheckedChange={(v) =>
+                                      setSelectedInstIds((prev) =>
+                                        v ? Array.from(new Set([...prev, t.id])) : prev.filter((id) => id !== t.id),
+                                      )
+                                    }
+                                    aria-label={`Select institutional transfer IT-${t.id}`}
+                                    data-testid={`checkbox-inst-transfer-${t.id}`}
+                                  />
                                   <span className="text-white font-semibold font-mono text-sm">IT-{t.id}</span>
                                   <StatusLabel tone={tone}>{statusLabel[t.status] || t.status}</StatusLabel>
                                   <span className="text-xs text-slate-400">
@@ -3134,6 +3486,30 @@ function AdminDashboard({
                     <p className="text-center text-slate-400 py-8 text-sm">No beneficiaries registered yet</p>
                   ) : (
                     <div className="space-y-2">
+                      <AdminBulkBar
+                        totalCount={allPayees.length}
+                        selectedCount={selectedPayeeIds.length}
+                        allSelected={
+                          allPayees.length > 0 &&
+                          allPayees.every((p: any) => selectedPayeeIds.includes(p.id))
+                        }
+                        onToggleAll={() => {
+                          const allIds = allPayees.map((p: any) => p.id);
+                          const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedPayeeIds.includes(id));
+                          setSelectedPayeeIds(allSelected ? [] : allIds);
+                        }}
+                        onClear={() => setSelectedPayeeIds([])}
+                        onDeleteSelected={() =>
+                          setBulkConfirm({
+                            kind: "payee",
+                            ids: selectedPayeeIds,
+                            label: "beneficiary(ies)",
+                          })
+                        }
+                        isDeleting={bulkDeleteMutation.isPending}
+                        label="beneficiary(ies)"
+                        testIdPrefix="payees"
+                      />
                       {allPayees.map((p: any) => {
                         const isPending = p.status === "pending_approval";
                         const isApproved = p.status === "approved";
@@ -3145,6 +3521,16 @@ function AdminDashboard({
                           >
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-3 flex-wrap">
+                                <Checkbox
+                                  checked={selectedPayeeIds.includes(p.id)}
+                                  onCheckedChange={(v) =>
+                                    setSelectedPayeeIds((prev) =>
+                                      v ? Array.from(new Set([...prev, p.id])) : prev.filter((id) => id !== p.id),
+                                    )
+                                  }
+                                  aria-label={`Select beneficiary ${p.name}`}
+                                  data-testid={`checkbox-payee-${p.id}`}
+                                />
                                 <span className="text-white font-semibold text-sm">{p.name}</span>
                                 <StatusLabel tone={isPending ? "amber" : isApproved ? "emerald" : "red"}>
                                   {isPending ? "Pending" : isApproved ? "Approved" : "Rejected"}
@@ -3238,6 +3624,32 @@ function AdminDashboard({
                     <p className="text-center text-slate-400 py-8 text-sm">No wire disbursements submitted yet</p>
                   ) : (
                     <div className="space-y-2">
+                      <AdminBulkBar
+                        totalCount={wireTransfers.length}
+                        selectedCount={selectedWireIds.length}
+                        allSelected={
+                          wireTransfers.length > 0 &&
+                          wireTransfers.every((w: any) => selectedWireIds.includes(w.id))
+                        }
+                        onToggleAll={() => {
+                          const allIds = wireTransfers.map((w: any) => w.id);
+                          const allSelected = allIds.length > 0 && allIds.every((id: number) => selectedWireIds.includes(id));
+                          setSelectedWireIds(allSelected ? [] : allIds);
+                        }}
+                        onClear={() => setSelectedWireIds([])}
+                        onDeleteSelected={() => {
+                          setBulkReverseBalance(true);
+                          setBulkConfirm({
+                            kind: "transaction",
+                            ids: selectedWireIds,
+                            label: "wire transfer(s)",
+                            showReverseBalance: true,
+                          });
+                        }}
+                        isDeleting={bulkDeleteMutation.isPending}
+                        label="wire(s)"
+                        testIdPrefix="wires"
+                      />
                       {wireTransfers.map((t: any) => {
                         const wireDisplayCurrency = clientBalanceCurrency({ displayCurrency: t.displayCurrency });
                         return (
@@ -3248,6 +3660,16 @@ function AdminDashboard({
                           >
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-3 flex-wrap">
+                                <Checkbox
+                                  checked={selectedWireIds.includes(t.id)}
+                                  onCheckedChange={(v) =>
+                                    setSelectedWireIds((prev) =>
+                                      v ? Array.from(new Set([...prev, t.id])) : prev.filter((id) => id !== t.id),
+                                    )
+                                  }
+                                  aria-label={`Select wire WT-${t.id}`}
+                                  data-testid={`checkbox-wire-${t.id}`}
+                                />
                                 <span className="text-white font-semibold text-sm font-mono">WT-{t.id}</span>
                                 <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                                   {t.status === "failed" ? "Rejected" : t.status}
@@ -3595,6 +4017,27 @@ function AdminDashboard({
           </ShadDialogFooter>
         </ShadDialogContent>
       </ShadDialog>
+
+      <AdminBulkConfirmDialog
+        open={Boolean(bulkConfirm)}
+        onOpenChange={(open) => {
+          if (!open) setBulkConfirm(null);
+        }}
+        count={bulkConfirm?.ids.length ?? 0}
+        entityLabel={bulkConfirm?.label ?? "record(s)"}
+        showReverseBalanceOption={Boolean(bulkConfirm?.showReverseBalance)}
+        reverseBalance={bulkReverseBalance}
+        onReverseBalanceChange={setBulkReverseBalance}
+        onConfirm={() => bulkConfirm && bulkDeleteMutation.mutate(bulkConfirm)}
+        isPending={bulkDeleteMutation.isPending}
+      />
+
+      <DeletedArchiveModal
+        open={archiveModalOpen}
+        onOpenChange={setArchiveModalOpen}
+        adminKey={adminKey}
+        toast={toast}
+      />
     </div>
   );
 }
@@ -3606,10 +4049,14 @@ export default function AdminPage() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-admin-portal-theme", preferences.theme);
+    document.documentElement.setAttribute("data-admin-portal-fontsize", preferences.fontSize);
+    document.documentElement.setAttribute("data-admin-portal-selector", preferences.selectorStyle);
     return () => {
       document.documentElement.removeAttribute("data-admin-portal-theme");
+      document.documentElement.removeAttribute("data-admin-portal-fontsize");
+      document.documentElement.removeAttribute("data-admin-portal-selector");
     };
-  }, [preferences.theme]);
+  }, [preferences.theme, preferences.fontSize, preferences.selectorStyle]);
 
   const handleUpdatePreferences = useCallback((next: AdminPreferences) => {
     const normalized = normalizeAdminPreferences(next);
@@ -3637,6 +4084,8 @@ export default function AdminPage() {
       <AdminLogin
         onLogin={handleLogin}
         theme={preferences.theme}
+        fontSize={preferences.fontSize}
+        selectorStyle={preferences.selectorStyle}
         onSelectTheme={(theme) => handleUpdatePreferences({ ...preferences, theme })}
       />
     );
