@@ -18,7 +18,7 @@ import {
 import { users, type User } from "@shared/schema";
 import { db, hasDatabaseConfig } from "./db";
 import { eq } from "drizzle-orm";
-import { audit } from "./security/store";
+import { audit, registerMemoryKycStatusResolver } from "./security/store";
 import { sendTemplatedNotification } from "./notifications";
 import { getMemoryUsersForAdmin } from "./admin-controls";
 
@@ -140,6 +140,50 @@ function formatDocRow(row: any): KycDocumentRecord {
     reviewedAt: row.reviewedAt ? new Date(row.reviewedAt).toISOString() : null,
     uploadedAt: new Date(row.uploadedAt).toISOString(),
   };
+}
+
+function getMemoryEffectiveKycStatus(userId: number): KycStatus {
+  const rec = memoryKycProfiles.get(userId);
+  if (!rec) return "unverified";
+  if (rec.status === "verified" && rec.expiresAt && new Date(rec.expiresAt).getTime() <= Date.now()) {
+    return "expired";
+  }
+  return rec.status;
+}
+
+registerMemoryKycStatusResolver(getMemoryEffectiveKycStatus);
+
+export function seedMemoryKycProfile(userId: number, initial: Partial<KycProfileRecord> = {}): KycProfileRecord {
+  const existing = memoryKycProfiles.get(userId);
+  if (existing) return existing;
+  const seeded: KycProfileRecord = {
+    ...blankKycProfile(userId),
+    ...initial,
+    userId,
+    updatedAt: new Date().toISOString(),
+  };
+  memoryKycProfiles.set(userId, seeded);
+  return seeded;
+}
+
+export async function getEffectiveKycStatus(pool: Pool, userId: number): Promise<KycStatus> {
+  if (!hasDatabaseConfig) {
+    return getMemoryEffectiveKycStatus(userId);
+  }
+  try {
+    const { rows: [row] } = await pool.query(
+      `SELECT status, expires_at AS "expiresAt" FROM client_kyc_profiles WHERE user_id = $1 LIMIT 1`,
+      [userId],
+    );
+    if (!row) return "unverified";
+    const raw = (row.status || "unverified") as KycStatus;
+    if (raw === "verified" && row.expiresAt && new Date(row.expiresAt).getTime() <= Date.now()) {
+      return "expired";
+    }
+    return raw;
+  } catch {
+    return "unverified";
+  }
 }
 
 export async function ensureKycTables(pool: Pool): Promise<void> {

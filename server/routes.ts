@@ -63,7 +63,7 @@ import {
   registerAdminControlRoutes,
 } from "./admin-controls";
 import { ensureNotificationTables, registerNotificationRoutes } from "./notifications";
-import { ensureKycTables, getClientKycBundle, registerKycRoutes } from "./kyc";
+import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -242,14 +242,25 @@ export async function registerRoutes(
 
   const isUnactivatedClient = (u: any) =>
     u?.initialDepositStatus === "required" || u?.initialDepositStatus === "pending_review";
-  const requireActivatedClient = (req: any, res: any, next: any) => {
-    if (isUnactivatedClient(req.user)) {
-      return res.status(403).json({
-        message: "Complete your initial deposit to activate your account.",
-        code: "INITIAL_DEPOSIT_REQUIRED",
-      });
+  const requireActivatedClient = async (req: any, res: any, next: any) => {
+    try {
+      if (isUnactivatedClient(req.user)) {
+        const kycStatus = await getEffectiveKycStatus(pool, (req.user as User).id);
+        if (kycStatus !== "verified") {
+          return res.status(403).json({
+            message: "Complete KYC verification and your initial deposit to activate your account.",
+            code: "KYC_REQUIRED",
+          });
+        }
+        return res.status(403).json({
+          message: "Complete your initial deposit to activate your account.",
+          code: "INITIAL_DEPOSIT_REQUIRED",
+        });
+      }
+      return next();
+    } catch (err) {
+      return next(err);
     }
-    return next();
   };
 
   const { requireAdmin, requireIdentifiedStaff } = await setupAdminAuth(app, pool);
@@ -609,8 +620,17 @@ export async function registerRoutes(
       }
       const cleanAmount = amount.trim();
 
-      // Handle special case for external / initial deposit (requires admin verification before crediting balance)
+      // Handle special case for external / initial deposit (requires verified KYC first, then admin verification)
       if (fromAccountId === -1) {
+        if (isUnactivatedClient(req.user)) {
+          const kycStatus = await getEffectiveKycStatus(pool, (req.user as User).id);
+          if (kycStatus !== "verified") {
+            return res.status(403).json({
+              message: "Complete KYC verification before submitting your initial deposit.",
+              code: "KYC_REQUIRED",
+            });
+          }
+        }
         const toAccount = await storage.getAccount(toAccountId);
         if (!toAccount || toAccount.userId !== (req.user as User).id) {
           return res.status(403).json({ message: "Unauthorized destination account" });
@@ -1498,6 +1518,12 @@ export async function registerRoutes(
           expiresAt: setupExpiresAt,
         });
 
+        await tx.execute(sql`
+          INSERT INTO client_kyc_profiles (user_id, status, legal_full_name, date_of_birth, nationality)
+          VALUES (${newUser.id}, 'unverified', ${app.fullName}, ${app.dateOfBirth || null}, ${app.nationality || null})
+          ON CONFLICT (user_id) DO NOTHING
+        `);
+
         await tx.update(applications)
         .set({ status: "approved", notes: req.body.notes || null })
           .where(eq(applications.id, id));
@@ -2184,6 +2210,13 @@ export async function registerRoutes(
     }
     const userId = parsedId.data;
     try {
+      const kycStatus = await getEffectiveKycStatus(pool, userId);
+      if (kycStatus !== "verified") {
+        return res.status(400).json({
+          message: "Client KYC verification must be approved (Verified) before activating the account.",
+          code: "KYC_REQUIRED",
+        });
+      }
       const { rows: [updated] } = await pool.query(
         `UPDATE users
          SET initial_deposit_status = 'completed'

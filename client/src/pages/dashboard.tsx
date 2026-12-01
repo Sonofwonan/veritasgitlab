@@ -141,8 +141,10 @@ export default function DashboardPage() {
 
         <InitialDepositBanner
           status={user?.initialDepositStatus}
+          kycStatus={user?.kycStatus}
           selectedInitialDeposit={user?.selectedInitialDeposit}
           onAction={() => setLocation("/transfers?tab=deposit")}
+          onKycAction={() => setLocation("/settings?tab=kyc")}
         />
 
         {/* ── Transaction Detail Dialog ───────────────────────────────────── */}
@@ -261,48 +263,61 @@ export default function DashboardPage() {
               </div>
 
               {/* Action bar */}
-              <div className="grid grid-cols-3 gap-2 w-full md:w-auto md:flex md:items-center shrink-0">
-                {QUICK_ACTIONS.map(({ label, icon: Icon, href }) => {
-                  const featureBlocked =
-                    (href === "/transfers" && !features.canTransferInternal && !features.canWireExternal && !features.canInstitutionalTransfer) ||
-                    (href === "/investments" && !features.canViewInvestments) ||
-                    (href === "/accounts" && !features.canViewAccounts);
-                  const isDepositLocked = (needsInitialDeposit && href !== "/accounts") || featureBlocked;
-                  const ActionIcon = isDepositLocked ? Lock : Icon;
-                  const isPrimary = label === "Transfer" && !isDepositLocked;
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      disabled={isDepositLocked}
-                      aria-disabled={isDepositLocked || undefined}
-                      title={
-                        featureBlocked
-                          ? "This feature is currently disabled by your advisor"
-                          : isDepositLocked
-                            ? "Complete initial deposit to unlock"
-                            : undefined
-                      }
-                      onClick={() => {
-                        if (!isDepositLocked) setLocation(href);
-                      }}
-                      data-funds-action={href !== "/accounts" ? "" : undefined}
-                      className={cn(
-                        "min-w-0 min-h-[40px] inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0",
-                        isDepositLocked
-                          ? "bg-slate-100 dark:bg-muted/40 border-slate-200 dark:border-border text-slate-400 dark:text-muted-foreground cursor-not-allowed"
-                          : isPrimary
-                            ? "bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] border-[var(--site-brand)] text-white"
-                            : "bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted border-slate-200 dark:border-border text-slate-800 dark:text-foreground"
-                      )}
-                      data-testid={`button-quick-${label.toLowerCase()}`}
-                    >
-                      <ActionIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {(() => {
+                const visibleActions = QUICK_ACTIONS.filter(({ href }) => {
+                  if (href === "/transfers") {
+                    return features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer;
+                  }
+                  if (href === "/investments") return features.canViewInvestments;
+                  if (href === "/accounts") return features.canViewAccounts;
+                  return true;
+                });
+                if (visibleActions.length === 0) return null;
+                const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
+                return (
+                  <div className={cn(
+                    "grid gap-2 w-full md:w-auto md:flex md:items-center shrink-0",
+                    visibleActions.length === 1 ? "grid-cols-1" : visibleActions.length === 2 ? "grid-cols-2" : "grid-cols-3",
+                  )}>
+                    {visibleActions.map(({ label, icon: Icon, href }) => {
+                      const isDepositLocked = needsInitialDeposit && href !== "/accounts";
+                      const ActionIcon = isDepositLocked ? Lock : Icon;
+                      const isPrimary = label === "Transfer" && !isDepositLocked;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          disabled={isDepositLocked}
+                          aria-disabled={isDepositLocked || undefined}
+                          title={
+                            isDepositLocked
+                              ? kycRequired
+                                ? "Complete KYC verification and initial deposit to unlock"
+                                : "Complete initial deposit to unlock"
+                              : undefined
+                          }
+                          onClick={() => {
+                            if (!isDepositLocked) setLocation(href);
+                          }}
+                          data-funds-action={href !== "/accounts" ? "" : undefined}
+                          className={cn(
+                            "min-w-0 min-h-[40px] inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0",
+                            isDepositLocked
+                              ? "bg-slate-100 dark:bg-muted/40 border-slate-200 dark:border-border text-slate-400 dark:text-muted-foreground cursor-not-allowed"
+                              : isPrimary
+                                ? "bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] border-[var(--site-brand)] text-white"
+                                : "bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted border-slate-200 dark:border-border text-slate-800 dark:text-foreground"
+                          )}
+                          data-testid={`button-quick-${label.toLowerCase()}`}
+                        >
+                          <ActionIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
 
             {!balanceUnavailable && totalBalance > 0 && (() => {
@@ -510,6 +525,7 @@ export default function DashboardPage() {
         })()}
 
         {/* ── Your Accounts (Primary Banking Grid) ────────────────────────── */}
+        {features.canViewAccounts && (
         <section aria-label="Your Accounts" className="space-y-2.5">
           <div className="flex items-center justify-between px-0.5">
             <h2 className="font-sans text-sm font-semibold text-slate-900 dark:text-foreground">Accounts</h2>
@@ -581,9 +597,13 @@ export default function DashboardPage() {
             </div>
           )}
         </section>
+        )}
 
         {/* ── Lower Split: Recent Transactions & Holdings ─────────────────── */}
-        <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+        <div className={cn(
+          "grid min-w-0 grid-cols-1 gap-4",
+          features.canViewInvestments && "xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]",
+        )}>
 
           {/* Left: Recent Transactions Ledger */}
           <div className="min-w-0 bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg overflow-hidden shadow-xs flex flex-col">
@@ -672,6 +692,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Right: Holdings */}
+          {features.canViewInvestments && (
           <div className="min-w-0 bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg overflow-hidden shadow-xs flex flex-col">
             <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 dark:border-border flex items-center justify-between">
               <div>
@@ -777,6 +798,7 @@ export default function DashboardPage() {
               </div>
             )}
           </div>
+          )}
         </div>
 
         {/* Footer */}

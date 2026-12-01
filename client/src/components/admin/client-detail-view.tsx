@@ -67,6 +67,7 @@ import {
   type NoticeSeverity,
 } from "@shared/client-controls";
 import { DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/client-settings";
+import type { ClientKycBundle } from "@shared/kyc";
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
 import { ClientKycReviewWorkspace } from "./admin-kyc-panel";
@@ -112,6 +113,7 @@ type ClientDetailsResponse = {
     notice: ClientNotice;
   };
   cards?: ClientCardRecord[];
+  kyc?: ClientKycBundle;
   security: {
     mfaEnabled: boolean;
     version: number;
@@ -914,17 +916,32 @@ export function ClientDetailView({
                 <Send className="w-3.5 h-3.5" /> Notify Client
               </Button>
             )}
-            {(user.initialDepositStatus === "required" || user.initialDepositStatus === "pending_review") && (
-              <Button
-                size="sm"
-                onClick={() => activateAccountMutation.mutate()}
-                disabled={activateAccountMutation.isPending}
-                data-testid="button-admin-activate-account"
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
-              >
-                <UserCheck className="w-3.5 h-3.5" /> Activate Account
-              </Button>
-            )}
+            {(user.initialDepositStatus === "required" || user.initialDepositStatus === "pending_review") && (() => {
+              const kycVerified = (data.kyc?.profile?.status || user.kycStatus) === "verified";
+              return (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (!kycVerified) {
+                      setActiveTab("kyc");
+                      toast({
+                        title: "KYC Verification Required First",
+                        description: "Approve the client's KYC verification before activating their account.",
+                        variant: "destructive",
+                      });
+                      return;
+                    }
+                    activateAccountMutation.mutate();
+                  }}
+                  disabled={activateAccountMutation.isPending}
+                  title={!kycVerified ? "Complete KYC verification before activating account" : "Mark initial deposit completed and unlock full account access"}
+                  data-testid="button-admin-activate-account"
+                  className={kycVerified ? "bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5" : "bg-amber-600/80 hover:bg-amber-600 text-white text-xs gap-1.5"}
+                >
+                  <UserCheck className="w-3.5 h-3.5" /> {kycVerified ? "Activate Account" : "Verify KYC First"}
+                </Button>
+              );
+            })()}
             <Button
               size="sm"
               variant="outline"

@@ -1,7 +1,7 @@
 import { useClientFeeSummary } from "@/hooks/use-fees";
 import { accountLabel, maskAccountNumber } from "@shared/account-display";
 import { DebtAccountSummary } from "@/components/fees/debt-account-summary";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Plus, ChevronRight, TrendingUp,
   Landmark, Briefcase, Eye, EyeOff,
@@ -127,6 +127,17 @@ export default function AccountsPage() {
   const initialDepositRequired = user?.initialDepositStatus === "required";
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
+  const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
+
+  useEffect(() => {
+    if (!features.canViewAccounts) {
+      setLocation("/dashboard");
+    }
+  }, [features.canViewAccounts, setLocation]);
+
+  if (!features.canViewAccounts) {
+    return null;
+  }
   const { transfers: instTransfers } = useActiveLiquidation();
   const activeTransfer = (instTransfers as any[]).find((t: any) =>
     ["pending", "under_review", "approved", "liquidating", "transfer_out"].includes(t.status)
@@ -517,17 +528,18 @@ export default function AccountsPage() {
                 {hideBalances ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                 {hideBalances ? 'Show' : 'Hide'}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={needsInitialDeposit || !features.canOpenAccounts}
-                title={!features.canOpenAccounts ? "Account opening is currently disabled by your advisor" : undefined}
-                onClick={() => setIsOpen(true)}
-                className="min-h-9 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs font-medium gap-1.5 whitespace-nowrap shrink-0"
-                data-testid="button-request-account"
-              >
-                <Plus className="w-3.5 h-3.5" /> Open Account
-              </Button>
+              {features.canOpenAccounts && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={needsInitialDeposit}
+                  onClick={() => setIsOpen(true)}
+                  className="min-h-9 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs font-medium gap-1.5 whitespace-nowrap shrink-0"
+                  data-testid="button-request-account"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Open Account
+                </Button>
+              )}
             </div>
           </div>
         </div>
@@ -571,7 +583,7 @@ export default function AccountsPage() {
         </div>
       </section>
 
-      {/* ── Activation Notice (only when initial deposit required/pending) ── */}
+      {/* ── Activation Notice (KYC first, then initial deposit) ───── */}
       {needsInitialDeposit && (
         <div
           className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs"
@@ -580,21 +592,31 @@ export default function AccountsPage() {
           <div className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-foreground">
             <Lock className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />
             <span>
-              {initialDepositPending
-                ? "Initial deposit pending review — additional accounts unlock after verification."
-                : "Complete your initial deposit to unlock additional accounts."}
+              {kycRequired
+                ? "Complete KYC verification first before submitting your initial deposit to unlock additional accounts."
+                : initialDepositPending
+                  ? "Initial deposit pending review — additional accounts unlock after verification."
+                  : "Complete your initial deposit to unlock additional accounts."}
             </span>
             <InfoTip
               label="Account activation notice"
-              content="Your primary brokerage account is ready to receive your initial deposit. Once an administrator verifies it, opening additional accounts will unlock."
+              content={
+                kycRequired
+                  ? "New enrollments must complete KYC identity verification first, followed by an initial deposit, before unlocking full account features."
+                  : "Your primary brokerage account is ready to receive your initial deposit. Once an administrator verifies it, opening additional accounts will unlock."
+              }
             />
           </div>
           <Button
             size="sm"
-            onClick={() => setLocation("/transfers?tab=deposit")}
+            onClick={() => setLocation(kycRequired ? "/settings?tab=kyc" : "/transfers?tab=deposit")}
             className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs whitespace-nowrap shrink-0"
           >
-            {initialDepositPending ? "View Deposit" : "Make Initial Deposit"}
+            {kycRequired
+              ? "Complete KYC Verification"
+              : initialDepositPending
+                ? "View Deposit"
+                : "Make Initial Deposit"}
           </Button>
         </div>
       )}
@@ -777,7 +799,7 @@ export default function AccountsPage() {
               content="New account applications appear here while under administrative review."
             />
           </div>
-          {!needsInitialDeposit && (
+          {!needsInitialDeposit && features.canOpenAccounts && (
             <button
               type="button"
               onClick={() => setIsOpen(true)}
@@ -842,9 +864,6 @@ export default function AccountsPage() {
                         Review Note: {reqItem.adminNotes}
                       </p>
                     )}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums whitespace-nowrap shrink-0">
-                    {new Date(reqItem.createdAt).toLocaleDateString("en-CA")}
                   </div>
                 </div>
               );

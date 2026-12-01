@@ -12,9 +12,14 @@ import { DebtRestrictionStatus } from "../../client/src/components/fees/debt-res
 import { fundsActionFeedback } from "../../shared/funds-access";
 import DashboardPage from "../../client/src/pages/dashboard";
 import AccountsPage from "../../client/src/pages/accounts-page";
+import SettingsPage from "../../client/src/pages/settings-page";
+import TransfersPage from "../../client/src/pages/transfers-page";
+import InvestmentsPage from "../../client/src/pages/investments-page";
+import CardsPage from "../../client/src/pages/cards-page";
 import { accountStatementCsv } from "../../client/src/lib/account-statement";
 import { balanceCurrencyLabel, clientBalanceCurrency, formatBalance, transactionDescription } from "../../shared/balance-currency";
 import { transactionDate } from "../../shared/account-display";
+import { DEFAULT_CLIENT_FEATURE_FLAGS, DEFAULT_CLIENT_NOTICE, DEFAULT_PLATFORM_SETTINGS, resolveEffectiveFeatures } from "../../shared/client-controls";
 import { DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, MANAGEMENT_TERMS, type ClientFees, type ClientFeeSummary, type FeeOverview, type FeePreview } from "../../shared/fees";
 
 const settings = { enabled: false, timeZone: "America/Toronto" };
@@ -858,5 +863,161 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
       assert(btn && !btn.includes("disabled"), `${action} should unlock after completion`);
     }
   });
+  it("hides all account opening dates from client accounts and account requests UI", () => {
+    const accounts = [
+      { id: 25, accountType: "Brokerage Account", balance: "12000.00", createdAt: "2023-07-19T12:00:00Z" },
+    ];
+    const data = [
+      ...dashboardData(accounts),
+      {
+        key: ["/api/account-requests"],
+        value: [
+          { id: 88, accountType: "Trust Account", status: "pending", createdAt: "2024-03-22T15:30:00Z" },
+        ],
+      },
+    ];
+    const html = render(AccountsPage, {}, data);
+    assert(html.includes("Account Requests"));
+    assert(html.includes("Trust Account"));
+    assert(!html.includes("2023-07-19"));
+    assert(!html.includes("July 19, 2023"));
+    assert(!html.includes("2024-03-22"));
+    assert(!html.includes("March 22, 2024"));
+    assert(!html.includes("Opened"));
+  });
+  it("completely omits admin-disabled features without rendering disabled placeholders or advisor messages", () => {
+    const restrictedFeatures = {
+      ...DEFAULT_CLIENT_FEATURE_FLAGS,
+      canViewAccounts: false,
+      canOpenAccounts: false,
+      canTransferInternal: false,
+      canWireExternal: false,
+      canInstitutionalTransfer: false,
+      canAddBeneficiaries: false,
+      canViewInvestments: false,
+      canTradeInvestments: false,
+      canAccessCards: false,
+      canManageOwnCards: false,
+      canRequestNewCards: false,
+      canViewSecurityActivity: false,
+      canEditContactDetails: false,
+      canEditPreferences: false,
+    };
+    const restrictedPlatform = { ...DEFAULT_PLATFORM_SETTINGS, marketTradingPaused: true };
+    const controls = {
+      platform: restrictedPlatform,
+      features: restrictedFeatures,
+      notice: DEFAULT_CLIENT_NOTICE,
+      effective: resolveEffectiveFeatures(restrictedPlatform, restrictedFeatures),
+    };
+    const accounts = [{ id: 25, accountType: "Brokerage Account", balance: "5000.00" }];
+    const base = [
+      ...dashboardData(accounts),
+      { key: ["/api/client/controls"], value: controls },
+    ];
+
+    const dashHtml = render(DashboardPage, {}, base);
+    assert(!dashHtml.includes("Your Accounts"));
+    assert(!dashHtml.includes('data-testid="button-quick-accounts"'));
+    assert(!dashHtml.includes('data-testid="button-quick-transfer"'));
+    assert(!dashHtml.includes('data-testid="button-quick-invest"'));
+
+    const accountsOpenDisabled = render(AccountsPage, {}, [
+      ...dashboardData(accounts),
+      {
+        key: ["/api/client/controls"],
+        value: {
+          ...controls,
+          features: { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewAccounts: true, canOpenAccounts: false },
+          effective: resolveEffectiveFeatures(DEFAULT_PLATFORM_SETTINGS, { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewAccounts: true, canOpenAccounts: false }),
+        },
+      },
+    ]);
+    assert(!accountsOpenDisabled.includes('data-testid="button-request-account"'));
+    assert(!accountsOpenDisabled.includes("Open Account"));
+
+    const settingsHtml = render(SettingsPage, {}, [
+      ...base,
+      { key: ["/api/contact-details"], value: { email: "client@example.com", phoneNumber: "+1 416-555-0101", residentialAddress: null, mailingAddress: null } },
+      { key: ["/api/banking-preferences"], value: { sessionTimeoutMinutes: 15, transactionAlerts: true, loginAlerts: true, statementDelivery: "electronic" } },
+      { key: ["/api/notifications"], value: [] },
+    ]);
+    assert(!settingsHtml.includes("Edit details"));
+    assert(!settingsHtml.includes("Managed by advisor"));
+    assert(!settingsHtml.includes("Locked by advisor"));
+    assert(!settingsHtml.includes("Portal &amp; Display"));
+    assert(!settingsHtml.includes("Save preferences"));
+
+    const investmentsHtml = render(InvestmentsPage, {}, [
+      ...dashboardData(accounts),
+      {
+        key: ["/api/client/controls"],
+        value: {
+          ...controls,
+          features: { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInvestments: true, canTradeInvestments: false },
+          effective: resolveEffectiveFeatures(restrictedPlatform, { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInvestments: true, canTradeInvestments: false }),
+        },
+      },
+    ]);
+    assert(!investmentsHtml.includes("Trading is currently paused"));
+    assert(!investmentsHtml.includes("by your advisor"));
+
+    const cardsHtml = render(CardsPage, {}, [
+      ...dashboardData(accounts),
+      { key: ["/api/cards"], value: [] },
+      {
+        key: ["/api/client/controls"],
+        value: {
+          ...controls,
+          features: { ...DEFAULT_CLIENT_FEATURE_FLAGS, canAccessCards: true, canManageOwnCards: false, canRequestNewCards: false },
+          effective: resolveEffectiveFeatures(DEFAULT_PLATFORM_SETTINGS, { ...DEFAULT_CLIENT_FEATURE_FLAGS, canAccessCards: true, canManageOwnCards: false, canRequestNewCards: false }),
+        },
+      },
+    ]);
+    assert(!cardsHtml.includes("Advisor control active"));
+    assert(!cardsHtml.includes("Issue Virtual Card"));
+  });
+  it("prioritizes KYC verification before initial deposit during client onboarding", () => {
+    const accounts = [{ id: 25, accountType: "Brokerage Account", balance: "0.00" }];
+    const data = dashboardData(accounts);
+    data.find(d => d.key[0] === "/api/user")!.value = {
+      id: 7, name: "New Onboarding Client", clientRef: "VWOB2026",
+      initialDepositStatus: "required", kycStatus: "unverified", selectedInitialDeposit: "$5,000",
+    };
+
+    const dashUnverified = render(DashboardPage, {}, data);
+    assert(dashUnverified.includes("KYC Verification Required"));
+    assert(dashUnverified.includes("Step 1 of 2"));
+    assert(dashUnverified.includes('data-testid="button-dashboard-initiate-kyc"'));
+    assert(!dashUnverified.includes("Make Initial Deposit"));
+
+    const transfersLocked = render(TransfersPage, {}, [
+      ...data,
+      { key: ["/api/payees"], value: [] },
+      { key: ["/api/portfolio-transactions"], value: [] },
+    ]);
+    assert(transfersLocked.includes('data-testid="deposit-kyc-gate"'));
+    assert(transfersLocked.includes('data-testid="button-deposit-complete-kyc"'));
+    assert(!transfersLocked.includes('data-testid="button-submit-deposit"'));
+
+    data.find(d => d.key[0] === "/api/user")!.value = {
+      id: 7, name: "New Onboarding Client", clientRef: "VWOB2026",
+      initialDepositStatus: "required", kycStatus: "verified", selectedInitialDeposit: "$5,000",
+    };
+
+    const dashKycVerified = render(DashboardPage, {}, data);
+    assert(dashKycVerified.includes("Initial Deposit Required"));
+    assert(dashKycVerified.includes('data-testid="button-dashboard-initiate-deposit"'));
+    assert(!dashKycVerified.includes('data-testid="button-dashboard-initiate-kyc"'));
+
+    const transfersUnlocked = render(TransfersPage, {}, [
+      ...data,
+      { key: ["/api/payees"], value: [] },
+      { key: ["/api/portfolio-transactions"], value: [] },
+    ]);
+    assert(!transfersUnlocked.includes('data-testid="deposit-kyc-gate"'));
+    assert(transfersUnlocked.includes('data-testid="button-submit-deposit"'));
+  });
 });
+
 

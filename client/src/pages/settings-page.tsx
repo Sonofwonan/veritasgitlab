@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLocation } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -58,6 +59,20 @@ type UserPreferences = {
   securityAlerts: boolean;
   theme: ThemeMode;
 };
+
+type SettingsTab = "contact" | "kyc" | "security" | "notifications" | "preferences" | "support";
+
+function parseSettingsTab(canEditPreferences: boolean): SettingsTab {
+  if (typeof window === "undefined") return "contact";
+  const raw = new URLSearchParams(window.location.search).get("tab");
+  if (raw === "kyc" || raw === "security" || raw === "notifications" || raw === "support") {
+    return raw;
+  }
+  if (raw === "preferences" && canEditPreferences) {
+    return "preferences";
+  }
+  return "contact";
+}
 
 type ContactPayload = ContactDetails & { currentPassword: string; code?: string };
 const blankAddress = (): Address => ({ line1: "", line2: "", city: "", region: "", postalCode: "", country: "" });
@@ -207,8 +222,30 @@ function AddressFields({
 export default function SettingsPage({ profile = false }: { profile?: boolean } = {}) {
   const { user, logout } = useAuth();
   const { features } = useClientControls();
+  const [location] = useLocation();
   const queryClient = useQueryClient();
   const currency = clientBalanceCurrency(user);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => parseSettingsTab(features.canEditPreferences));
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const raw = new URLSearchParams(window.location.search).get("tab");
+    if (raw) {
+      setActiveTab(parseSettingsTab(features.canEditPreferences));
+    } else if (!features.canEditPreferences && activeTab === "preferences") {
+      setActiveTab("contact");
+    }
+  }, [location, features.canEditPreferences, activeTab]);
+
+  const handleTabChange = (next: string) => {
+    const valid = (next === "preferences" && !features.canEditPreferences ? "contact" : next) as SettingsTab;
+    setActiveTab(valid);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", valid);
+      window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+    }
+  };
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<ContactDetails>(emptyContact);
@@ -402,11 +439,13 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
   const name = user?.name?.trim() || "Private Client";
   const accountStanding = (user as any)?.accountFrozen
     ? "On Hold"
-    : user?.initialDepositStatus === "required"
-      ? "Activation Pending"
-      : user?.initialDepositStatus === "pending_review"
-        ? "Deposit Under Review"
-        : "Active";
+    : user?.initialDepositStatus !== "completed" && user?.kycStatus && user.kycStatus !== "verified"
+      ? "KYC Verification Required"
+      : user?.initialDepositStatus === "required"
+        ? "Activation Pending"
+        : user?.initialDepositStatus === "pending_review"
+          ? "Deposit Under Review"
+          : "Active";
 
   return (
     <LayoutShell>
@@ -490,7 +529,8 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
 
         {/* ── Banking Settings Workspace (Rail + Detail Panels) ─────────── */}
         <Tabs
-          defaultValue="contact"
+          value={!features.canEditPreferences && activeTab === "preferences" ? "contact" : activeTab}
+          onValueChange={handleTabChange}
           className="grid grid-cols-1 gap-5 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start"
         >
           <TabsList
@@ -502,7 +542,9 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
               { value: "kyc", label: "KYC Verification", icon: FileCheck2 },
               { value: "security", label: "Security & Sessions", icon: Shield },
               { value: "notifications", label: "Inbox & Alerts", icon: Bell },
-              { value: "preferences", label: "Portal & Display", icon: SlidersHorizontal },
+              ...(features.canEditPreferences
+                ? [{ value: "preferences", label: "Portal & Display", icon: SlidersHorizontal }]
+                : []),
               { value: "support", label: "Private Advisor", icon: Headphones },
             ].map(({ value, label, icon: Icon }) => (
               <TabsTrigger
@@ -564,21 +606,15 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     Your email, telephone number, and registered residential or mailing addresses.
                   </p>
                 </div>
-                {!editing && !contactQuery.isLoading && !contactQuery.isError && (
-                  features.canEditContactDetails ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="w-full gap-2 rounded-md border-slate-200 dark:border-border sm:w-auto"
-                      onClick={startEditing}
-                    >
-                      <PencilLine className="h-3.5 w-3.5" /> Edit details
-                    </Button>
-                  ) : (
-                    <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                      Managed by advisor
-                    </span>
-                  )
+                {!editing && !contactQuery.isLoading && !contactQuery.isError && features.canEditContactDetails && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full gap-2 rounded-md border-slate-200 dark:border-border sm:w-auto"
+                    onClick={startEditing}
+                  >
+                    <PencilLine className="h-3.5 w-3.5" /> Edit details
+                  </Button>
                 )}
               </div>
 
@@ -835,395 +871,398 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           {/* ── 4. Notifications & Statements ───────────────────────────── */}
           <TabsContent value="notifications" className="m-0 space-y-5">
             <ClientNotificationsInbox />
-            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
-              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
-                  <Bell className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                    Security & Activity Alerts
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                    Configure real-time notifications for sign-ins, transfers, and private client briefings.
-                  </p>
-                </div>
-              </div>
-
-              <div className="divide-y divide-slate-100 dark:divide-border/60 px-5 sm:px-6">
-                <div className="flex items-start justify-between gap-4 py-4">
-                  <div className="pr-2">
-                    <Label htmlFor="security-alerts" className="text-sm font-medium text-slate-900 dark:text-foreground">
-                      Security & sign-in alerts
-                    </Label>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-                      Immediate notices for password updates, authenticator changes, and new sign-ins.
-                    </p>
+            {features.canEditPreferences && (
+              <>
+                <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                  <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                      <Bell className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                        Security & Activity Alerts
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                        Configure real-time notifications for sign-ins, transfers, and private client briefings.
+                      </p>
+                    </div>
                   </div>
-                  <Switch
-                    id="security-alerts"
-                    checked={userPrefs.securityAlerts}
-                    onCheckedChange={(checked) => {
-                      setUserPrefs((v) => ({ ...v, securityAlerts: checked }));
-                      setBankingPrefs((v) => ({ ...v, loginAlerts: checked }));
-                      setNotificationsSaved(false);
-                      setNotificationsError("");
-                    }}
-                    aria-label="Security alerts preference"
-                  />
-                </div>
 
-                <div className="flex items-start justify-between gap-4 py-4">
-                  <div className="pr-2">
-                    <Label htmlFor="transaction-alerts" className="text-sm font-medium text-slate-900 dark:text-foreground">
-                      Transfer & wire activity alerts
-                    </Label>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-                      Notifications when deposits clear, wire transfers execute, or fee notices are posted.
-                    </p>
+                  <div className="divide-y divide-slate-100 dark:divide-border/60 px-5 sm:px-6">
+                    <div className="flex items-start justify-between gap-4 py-4">
+                      <div className="pr-2">
+                        <Label htmlFor="security-alerts" className="text-sm font-medium text-slate-900 dark:text-foreground">
+                          Security & sign-in alerts
+                        </Label>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
+                          Immediate notices for password updates, authenticator changes, and new sign-ins.
+                        </p>
+                      </div>
+                      <Switch
+                        id="security-alerts"
+                        checked={userPrefs.securityAlerts}
+                        onCheckedChange={(checked) => {
+                          setUserPrefs((v) => ({ ...v, securityAlerts: checked }));
+                          setBankingPrefs((v) => ({ ...v, loginAlerts: checked }));
+                          setNotificationsSaved(false);
+                          setNotificationsError("");
+                        }}
+                        aria-label="Security alerts preference"
+                      />
+                    </div>
+
+                    <div className="flex items-start justify-between gap-4 py-4">
+                      <div className="pr-2">
+                        <Label htmlFor="transaction-alerts" className="text-sm font-medium text-slate-900 dark:text-foreground">
+                          Transfer & wire activity alerts
+                        </Label>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
+                          Notifications when deposits clear, wire transfers execute, or fee notices are posted.
+                        </p>
+                      </div>
+                      <Switch
+                        id="transaction-alerts"
+                        checked={bankingPrefs.transactionAlerts}
+                        onCheckedChange={(checked) => {
+                          setBankingPrefs((v) => ({ ...v, transactionAlerts: checked }));
+                          setNotificationsSaved(false);
+                          setNotificationsError("");
+                        }}
+                        aria-label="Transaction alerts preference"
+                      />
+                    </div>
+
+                    <div className="flex items-start justify-between gap-4 py-4">
+                      <div className="pr-2">
+                        <Label htmlFor="marketing-emails" className="text-sm font-medium text-slate-900 dark:text-foreground">
+                          Private wealth briefings & research
+                        </Label>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
+                          Quarterly investment outlooks, estate notes, and institutional commentary.
+                        </p>
+                      </div>
+                      <Switch
+                        id="marketing-emails"
+                        checked={userPrefs.marketingEmails}
+                        onCheckedChange={(checked) => {
+                          setUserPrefs((v) => ({ ...v, marketingEmails: checked }));
+                          setNotificationsSaved(false);
+                          setNotificationsError("");
+                        }}
+                        aria-label="Marketing emails preference"
+                      />
+                    </div>
                   </div>
-                  <Switch
-                    id="transaction-alerts"
-                    checked={bankingPrefs.transactionAlerts}
-                    onCheckedChange={(checked) => {
-                      setBankingPrefs((v) => ({ ...v, transactionAlerts: checked }));
-                      setNotificationsSaved(false);
-                      setNotificationsError("");
-                    }}
-                    aria-label="Transaction alerts preference"
-                  />
-                </div>
+                </section>
 
-                <div className="flex items-start justify-between gap-4 py-4">
-                  <div className="pr-2">
-                    <Label htmlFor="marketing-emails" className="text-sm font-medium text-slate-900 dark:text-foreground">
-                      Private wealth briefings & research
-                    </Label>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-                      Quarterly investment outlooks, estate notes, and institutional commentary.
-                    </p>
+                <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                  <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                        Statements & Document Delivery
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                        Choose how monthly account statements and tax confirmations are delivered.
+                      </p>
+                    </div>
                   </div>
-                  <Switch
-                    id="marketing-emails"
-                    checked={userPrefs.marketingEmails}
-                    onCheckedChange={(checked) => {
-                      setUserPrefs((v) => ({ ...v, marketingEmails: checked }));
-                      setNotificationsSaved(false);
-                      setNotificationsError("");
-                    }}
-                    aria-label="Marketing emails preference"
-                  />
-                </div>
-              </div>
-            </section>
 
-            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
-              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
-                  <FileText className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                    Statements & Document Delivery
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                    Choose how monthly account statements and tax confirmations are delivered.
-                  </p>
-                </div>
-              </div>
+                  <div className="grid gap-3 p-5 sm:grid-cols-2 sm:px-6">
+                    {[
+                      {
+                        value: "electronic" as const,
+                        title: "Paperless (Electronic only)",
+                        desc: "Encrypted PDF statements and tax slips in your client portal.",
+                      },
+                      {
+                        value: "electronic_and_mail" as const,
+                        title: "Electronic & Mailed Paper",
+                        desc: "Portal access plus physical copies sent to your mailing address.",
+                      },
+                    ].map((opt) => {
+                      const selected = bankingPrefs.statementDelivery === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setBankingPrefs((v) => ({ ...v, statementDelivery: opt.value }));
+                            setNotificationsSaved(false);
+                            setNotificationsError("");
+                          }}
+                          aria-pressed={selected}
+                          className={cn(
+                            "flex flex-col items-start rounded-md border p-4 text-left transition-colors",
+                            selected
+                              ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
+                              : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
+                          )}
+                        >
+                          <span className="flex w-full items-center justify-between gap-2 text-sm font-semibold text-slate-900 dark:text-foreground">
+                            {opt.title}
+                            {selected && <Check className="h-4 w-4 text-[var(--site-brand)] dark:text-primary shrink-0" />}
+                          </span>
+                          <span className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
+                            {opt.desc}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-              <div className="grid gap-3 p-5 sm:grid-cols-2 sm:px-6">
-                {[
-                  {
-                    value: "electronic" as const,
-                    title: "Paperless (Electronic only)",
-                    desc: "Encrypted PDF statements and tax slips in your client portal.",
-                  },
-                  {
-                    value: "electronic_and_mail" as const,
-                    title: "Electronic & Mailed Paper",
-                    desc: "Portal access plus physical copies sent to your mailing address.",
-                  },
-                ].map((opt) => {
-                  const selected = bankingPrefs.statementDelivery === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => {
-                        setBankingPrefs((v) => ({ ...v, statementDelivery: opt.value }));
-                        setNotificationsSaved(false);
-                        setNotificationsError("");
-                      }}
-                      aria-pressed={selected}
-                      className={cn(
-                        "flex flex-col items-start rounded-md border p-4 text-left transition-colors",
-                        selected
-                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
-                          : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
+                  <div className="flex flex-col gap-3 border-t border-slate-100 dark:border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                    <div>
+                      {notificationsError && (
+                        <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                          {notificationsError}
+                        </p>
                       )}
+                      {notificationsSaved && (
+                        <p role="status" className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                          Notification and statement preferences saved.
+                        </p>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="w-full rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
+                      disabled={saveNotificationsMutation.isPending}
+                      onClick={() => {
+                        setNotificationsError("");
+                        setNotificationsSaved(false);
+                        saveNotificationsMutation.mutate({
+                          marketingEmails: userPrefs.marketingEmails,
+                          securityAlerts: userPrefs.securityAlerts,
+                          banking: bankingPrefs,
+                        });
+                      }}
                     >
-                      <span className="flex w-full items-center justify-between gap-2 text-sm font-semibold text-slate-900 dark:text-foreground">
-                        {opt.title}
-                        {selected && <Check className="h-4 w-4 text-[var(--site-brand)] dark:text-primary shrink-0" />}
-                      </span>
-                      <span className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
-                        {opt.desc}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-col gap-3 border-t border-slate-100 dark:border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                <div>
-                  {notificationsError && (
-                    <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      {notificationsError}
-                    </p>
-                  )}
-                  {notificationsSaved && (
-                    <p role="status" className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                      <Check className="h-3.5 w-3.5 shrink-0" />
-                      Notification and statement preferences saved.
-                    </p>
-                  )}
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="w-full rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
-                  disabled={saveNotificationsMutation.isPending || !features.canEditPreferences}
-                  title={!features.canEditPreferences ? "Preferences are locked by your administrator" : undefined}
-                  onClick={() => {
-                    setNotificationsError("");
-                    setNotificationsSaved(false);
-                    saveNotificationsMutation.mutate({
-                      marketingEmails: userPrefs.marketingEmails,
-                      securityAlerts: userPrefs.securityAlerts,
-                      banking: bankingPrefs,
-                    });
-                  }}
-                >
-                  {saveNotificationsMutation.isPending ? "Saving…" : !features.canEditPreferences ? "Locked by advisor" : "Save preferences"}
-                </Button>
-              </div>
-            </section>
+                      {saveNotificationsMutation.isPending ? "Saving…" : "Save preferences"}
+                    </Button>
+                  </div>
+                </section>
+              </>
+            )}
           </TabsContent>
 
           {/* ── 4. Portal & Display ─────────────────────────────────────── */}
-          <TabsContent value="preferences" className="m-0 space-y-5">
-            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
-              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
-                  <Sun className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Portal Appearance</h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                    Choose your display theme across your accounts and portfolio views.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid gap-3 p-5 sm:grid-cols-3 sm:px-6">
-                {THEME_OPTIONS.map((opt) => {
-                  const Icon = opt.icon;
-                  const active = userPrefs.theme === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`theme-option-${opt.value}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        setUserPrefs((v) => ({ ...v, theme: opt.value }));
-                        applyThemeMode(opt.value);
-                        setPortalSaved(false);
-                        setPortalError("");
-                      }}
-                      className={cn(
-                        "flex flex-col items-start rounded-md border p-3.5 text-left transition-colors",
-                        active
-                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
-                          : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
-                      )}
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <Icon className="h-4 w-4 text-[var(--site-brand)] dark:text-primary" aria-hidden="true" />
-                        {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary" />}
-                      </div>
-                      <span className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-foreground">
-                        {opt.label}
-                      </span>
-                      <span className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">{opt.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
-              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
-                  <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Display Text Size</h2>
-                  <p className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">
-                    Adjust text readability across balances, tables, and account forms.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid gap-2.5 p-5 sm:grid-cols-4 sm:px-6">
-                {CLIENT_FONT_SIZES.map((sz) => {
-                  const meta = CLIENT_FONT_SIZE_META[sz];
-                  const active = clientFontSize === sz;
-                  return (
-                    <button
-                      key={sz}
-                      type="button"
-                      disabled={!features.canEditPreferences}
-                      data-testid={`client-font-size-${sz}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        setClientFontSize(sz);
-                        if (typeof window !== "undefined") {
-                          window.localStorage.setItem("vw-client-font-size", sz);
-                          window.dispatchEvent(new Event("vw-client-font-size-change"));
-                        }
-                      }}
-                      className={cn(
-                        "flex flex-col items-start rounded-md border p-3 text-left transition-colors disabled:opacity-60",
-                        active
-                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
-                          : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
-                      )}
-                    >
-                      <span className="flex w-full items-center justify-between gap-1 text-sm font-semibold text-slate-900 dark:text-foreground">
-                        {meta.label}
-                        {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />}
-                      </span>
-                      <span className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">{meta.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
-              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
-                  <Clock className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                    Automatic Session Lock
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                    Automatically sign out after periods of inactivity (maximum 25 minutes per security policy).
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid gap-2.5 p-5 sm:grid-cols-2 sm:px-6">
-                {TIMEOUT_OPTIONS.map((opt) => {
-                  const active = bankingPrefs.sessionTimeoutMinutes === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`session-timeout-${opt.value}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        setBankingPrefs((v) => ({ ...v, sessionTimeoutMinutes: opt.value }));
-                        setPortalSaved(false);
-                        setPortalError("");
-                      }}
-                      className={cn(
-                        "flex items-center justify-between gap-3 rounded-md border px-3.5 py-3 text-left transition-colors",
-                        active
-                          ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
-                          : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
-                      )}
-                    >
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900 dark:text-foreground">{opt.label}</p>
-                        <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">{opt.note}</p>
-                      </div>
-                      {active && <Check className="h-4 w-4 shrink-0 text-[var(--site-brand)] dark:text-primary" />}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-col gap-3 border-t border-slate-100 dark:border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                <div>
-                  {portalError && (
-                    <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      {portalError}
-                    </p>
-                  )}
-                  {portalSaved && (
-                    <p role="status" className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                      <Check className="h-3.5 w-3.5 shrink-0" />
-                      Portal preferences saved.
-                    </p>
-                  )}
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="button-save-portal-preferences"
-                  className="w-full rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
-                  disabled={savePortalMutation.isPending || !features.canEditPreferences}
-                  title={!features.canEditPreferences ? "Preferences are locked by your administrator" : undefined}
-                  onClick={() => {
-                    setPortalError("");
-                    setPortalSaved(false);
-                    savePortalMutation.mutate({
-                      theme: userPrefs.theme,
-                      banking: bankingPrefs,
-                    });
-                  }}
-                >
-                  {savePortalMutation.isPending ? "Saving…" : !features.canEditPreferences ? "Locked by advisor" : "Save display & session settings"}
-                </Button>
-              </div>
-            </section>
-
-            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card p-5 sm:px-6 shadow-xs">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-3">
+          {features.canEditPreferences && (
+            <TabsContent value="preferences" className="m-0 space-y-5">
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
-                    <Globe className="h-4 w-4" aria-hidden="true" />
+                    <Sun className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                        Institutional Reporting Currency
-                      </h2>
-                      <span className="rounded-md border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:text-foreground">
-                        {currency}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
-                      Your portfolio reporting currency is an institutional designation managed by Private Client Operations.
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Portal Appearance</h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                      Choose your display theme across your accounts and portfolio views.
                     </p>
                   </div>
                 </div>
-                <a
-                  href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`Reporting currency inquiry (${user?.clientRef || name})`)}`}
-                  className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline underline-offset-4"
-                >
-                  Request review <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </a>
-              </div>
-            </section>
-          </TabsContent>
+
+                <div className="grid gap-3 p-5 sm:grid-cols-3 sm:px-6">
+                  {THEME_OPTIONS.map((opt) => {
+                    const Icon = opt.icon;
+                    const active = userPrefs.theme === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`theme-option-${opt.value}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setUserPrefs((v) => ({ ...v, theme: opt.value }));
+                          applyThemeMode(opt.value);
+                          setPortalSaved(false);
+                          setPortalError("");
+                        }}
+                        className={cn(
+                          "flex flex-col items-start rounded-md border p-3.5 text-left transition-colors",
+                          active
+                            ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
+                            : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
+                        )}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <Icon className="h-4 w-4 text-[var(--site-brand)] dark:text-primary" aria-hidden="true" />
+                          {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary" />}
+                        </div>
+                        <span className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-foreground">
+                          {opt.label}
+                        </span>
+                        <span className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">{opt.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                    <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Display Text Size</h2>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">
+                      Adjust text readability across balances, tables, and account forms.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-2.5 p-5 sm:grid-cols-4 sm:px-6">
+                  {CLIENT_FONT_SIZES.map((sz) => {
+                    const meta = CLIENT_FONT_SIZE_META[sz];
+                    const active = clientFontSize === sz;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        data-testid={`client-font-size-${sz}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setClientFontSize(sz);
+                          if (typeof window !== "undefined") {
+                            window.localStorage.setItem("vw-client-font-size", sz);
+                            window.dispatchEvent(new Event("vw-client-font-size-change"));
+                          }
+                        }}
+                        className={cn(
+                          "flex flex-col items-start rounded-md border p-3 text-left transition-colors",
+                          active
+                            ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
+                            : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
+                        )}
+                      >
+                        <span className="flex w-full items-center justify-between gap-1 text-sm font-semibold text-slate-900 dark:text-foreground">
+                          {meta.label}
+                          {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />}
+                        </span>
+                        <span className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">{meta.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                    <Clock className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                      Automatic Session Lock
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                      Automatically sign out after periods of inactivity (maximum 25 minutes per security policy).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-2.5 p-5 sm:grid-cols-2 sm:px-6">
+                  {TIMEOUT_OPTIONS.map((opt) => {
+                    const active = bankingPrefs.sessionTimeoutMinutes === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`session-timeout-${opt.value}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setBankingPrefs((v) => ({ ...v, sessionTimeoutMinutes: opt.value }));
+                          setPortalSaved(false);
+                          setPortalError("");
+                        }}
+                        className={cn(
+                          "flex items-center justify-between gap-3 rounded-md border px-3.5 py-3 text-left transition-colors",
+                          active
+                            ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
+                            : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
+                        )}
+                      >
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900 dark:text-foreground">{opt.label}</p>
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">{opt.note}</p>
+                        </div>
+                        {active && <Check className="h-4 w-4 shrink-0 text-[var(--site-brand)] dark:text-primary" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col gap-3 border-t border-slate-100 dark:border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                  <div>
+                    {portalError && (
+                      <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        {portalError}
+                      </p>
+                    )}
+                    {portalSaved && (
+                      <p role="status" className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                        Portal preferences saved.
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="button-save-portal-preferences"
+                    className="w-full rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white sm:w-auto"
+                    disabled={savePortalMutation.isPending}
+                    onClick={() => {
+                      setPortalError("");
+                      setPortalSaved(false);
+                      savePortalMutation.mutate({
+                        theme: userPrefs.theme,
+                        banking: bankingPrefs,
+                      });
+                    }}
+                  >
+                    {savePortalMutation.isPending ? "Saving…" : "Save display & session settings"}
+                  </Button>
+                </div>
+              </section>
+
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card p-5 sm:px-6 shadow-xs">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                      <Globe className="h-4 w-4" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                          Institutional Reporting Currency
+                        </h2>
+                        <span className="rounded-md border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:text-foreground">
+                          {currency}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
+                        Your portfolio reporting currency is an institutional designation managed by Private Client Operations.
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`Reporting currency inquiry (${user?.clientRef || name})`)}`}
+                    className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline underline-offset-4"
+                  >
+                    Request review <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                </div>
+              </section>
+            </TabsContent>
+          )}
 
           {/* ── 5. Private Advisor ──────────────────────────────────────── */}
           <TabsContent value="support" className="m-0 space-y-5">

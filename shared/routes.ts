@@ -1,9 +1,13 @@
 import { z } from 'zod';
 import { marketUnavailableSchema } from './market';
+import type { KycStatus } from './kyc';
 import { insertUserSchema, insertAccountSchema, insertTransactionSchema, insertInvestmentSchema, users, accounts, transactions, investments } from './schema';
 
 export * from './schema';
-export type PublicUser = Omit<typeof users.$inferSelect, "password">;
+export type PublicUser = Omit<typeof users.$inferSelect, "password"> & {
+  twoFactorEnabled?: boolean;
+  kycStatus?: KycStatus;
+};
 
 export const errorSchemas = {
   validation: z.object({

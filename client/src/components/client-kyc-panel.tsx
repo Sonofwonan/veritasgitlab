@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { useLocation } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  ArrowRight,
   Check,
   CheckCircle2,
   Clock,
@@ -56,6 +58,7 @@ function formatBytes(bytes: number): string {
 
 export function ClientKycPanel() {
   const { user } = useAuth();
+  const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
 
   const kycQuery = useQuery<ClientKycBundle>({
@@ -120,6 +123,7 @@ export function ClientKycPanel() {
           : "KYC draft saved.",
       );
       queryClient.invalidateQueries({ queryKey: ["/api/kyc"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
       queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
     },
     onError: (err: any) => {
@@ -159,6 +163,7 @@ export function ClientKycPanel() {
       setIssuingCountry("");
       setDocExpiry("");
       queryClient.invalidateQueries({ queryKey: ["/api/kyc"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
     },
     onError: (err: any) => {
       setDocSuccess("");
@@ -173,6 +178,7 @@ export function ClientKycPanel() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/kyc"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
     },
     onError: (err: any) => {
       setDocError(err instanceof Error ? err.message.replace(/^\d+:\s*/, "") : "Could not remove document.");
@@ -182,9 +188,69 @@ export function ClientKycPanel() {
   const profile = kycQuery.data?.profile;
   const documents = kycQuery.data?.documents ?? [];
   const status: KycStatus = profile?.status || "unverified";
+  const needsInitialDeposit =
+    user?.initialDepositStatus === "required" || user?.initialDepositStatus === "pending_review";
 
   return (
     <div className="space-y-5" data-testid="client-kyc-panel">
+      {needsInitialDeposit && (
+        <section
+          data-testid="kyc-onboarding-priority-banner"
+          className={cn(
+            "rounded-lg border p-4 sm:px-6 shadow-xs space-y-3",
+            status === "verified"
+              ? "border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30"
+              : "border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30",
+          )}
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                {status === "verified"
+                  ? "Step 1 Complete — Proceed to Initial Deposit"
+                  : "Onboarding Priority: Complete KYC Verification First"}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-muted-foreground">
+                {status === "verified"
+                  ? "Your KYC verification is approved. Submit your initial deposit to unlock full account access."
+                  : "Complete Step 1 (KYC verification) below to unlock your initial funding deposit and full account features."}
+              </p>
+            </div>
+            {status === "verified" && user?.initialDepositStatus === "required" && (
+              <Button
+                type="button"
+                size="sm"
+                data-testid="button-kyc-proceed-deposit"
+                onClick={() => setLocation("/transfers?tab=deposit")}
+                className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
+              >
+                Proceed to Initial Deposit
+                <ArrowRight className="h-3.5 w-3.5 ml-1.5" />
+              </Button>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+            <div className="rounded-md border border-slate-200/80 dark:border-border bg-white/80 dark:bg-card/80 px-3 py-2">
+              <p className="font-semibold text-slate-900 dark:text-foreground">1. KYC Verification</p>
+              <p className="text-[11px] text-slate-500 dark:text-muted-foreground">{KYC_STATUS_LABELS[status]}</p>
+            </div>
+            <div className="rounded-md border border-slate-200/80 dark:border-border bg-white/80 dark:bg-card/80 px-3 py-2">
+              <p className="font-semibold text-slate-900 dark:text-foreground">2. Initial Deposit</p>
+              <p className="text-[11px] text-slate-500 dark:text-muted-foreground">
+                {status !== "verified"
+                  ? "Waiting for KYC"
+                  : user?.initialDepositStatus === "pending_review"
+                    ? "Under review"
+                    : "Ready"}
+              </p>
+            </div>
+            <div className="rounded-md border border-slate-200/80 dark:border-border bg-white/80 dark:bg-card/80 px-3 py-2">
+              <p className="font-semibold text-slate-900 dark:text-foreground">3. Full Access</p>
+              <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Wires &amp; investing</p>
+            </div>
+          </div>
+        </section>
+      )}
       {/* Status Summary Card */}
       <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">

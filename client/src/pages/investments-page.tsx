@@ -11,16 +11,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
-import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { TrendingUp, DollarSign, Lock } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
 import { InfoTip } from "@/components/ui/info-tip";
+import { cn } from "@/lib/utils";
 
 const STOCKS = ["AAPL", "GOOGL", "TSLA", "AMZN", "MSFT"];
 const ETFS = ["SPY", "QQQ", "IVV", "VOO", "VTI"];
@@ -37,6 +37,14 @@ export default function InvestmentsPage() {
   const [, setLocation] = useLocation();
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = user?.initialDepositStatus === "required" || initialDepositPending;
+  const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
+
+  useEffect(() => {
+    if (!features.canViewInvestments) {
+      setLocation("/dashboard");
+    }
+  }, [features.canViewInvestments, setLocation]);
+
   // Stock Trading State
   const [selectedSymbol, setSelectedSymbol] = useState("AAPL");
   const [amount, setAmount] = useState("");
@@ -51,11 +59,8 @@ export default function InvestmentsPage() {
   // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
   const pricingBlocked = !tradingEnabled;
-  const pausedBannerText = !platform.marketTradingEnabled
-    ? (platform.marketPausedMessage || "Trading is currently paused. Please contact your advisor.")
-    : "Trading is disabled on your profile. Please contact your advisor.";
   const rejectUnpricedOrder = () => {
-    toast({ title: "Trading paused", description: pausedBannerText, variant: "destructive" });
+    toast({ title: "Order unavailable", description: "Orders cannot be placed at this time.", variant: "destructive" });
   };
 
   // Trading eligibility is independent of Accounts-page presentation groups:
@@ -138,6 +143,10 @@ export default function InvestmentsPage() {
     );
   };
 
+  if (!features.canViewInvestments) {
+    return null;
+  }
+
   return (
     <LayoutShell>
       <FundsAccessNotice />
@@ -151,16 +160,6 @@ export default function InvestmentsPage() {
           </p>
         </header>
 
-        {pricingBlocked && (
-          <div
-            role="alert"
-            data-testid="market-trading-paused"
-            className="rounded-lg border border-amber-200/90 dark:border-amber-800/50 bg-amber-50/70 dark:bg-amber-950/25 px-5 py-3.5 text-sm text-amber-950 dark:text-amber-200"
-          >
-            {pausedBannerText}
-          </div>
-        )}
-
         {needsInitialDeposit ? (
           <div
             className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-xs"
@@ -169,21 +168,31 @@ export default function InvestmentsPage() {
             <div className="flex items-center gap-3 text-sm text-slate-700 dark:text-foreground">
               <Lock className="w-4 h-4 text-[var(--site-brand)] dark:text-primary shrink-0" />
               <span>
-                {initialDepositPending
-                  ? "Initial deposit pending review — investing unlocks after verification."
-                  : "Complete your initial deposit to unlock portfolio investing."}
+                {kycRequired
+                  ? "Complete KYC verification first before submitting your initial deposit to unlock investing."
+                  : initialDepositPending
+                    ? "Initial deposit pending review — investing unlocks after verification."
+                    : "Complete your initial deposit to unlock portfolio investing."}
               </span>
               <InfoTip
                 label="Investing activation notice"
-                content="Your portfolio investments unlock automatically once an administrator verifies your initial deposit."
+                content={
+                  kycRequired
+                    ? "New enrollments must complete KYC identity verification first, followed by an initial deposit, before unlocking full account features."
+                    : "Your portfolio investments unlock automatically once an administrator verifies your initial deposit."
+                }
               />
             </div>
             <Button
               size="sm"
-              onClick={() => setLocation("/transfers?tab=deposit")}
+              onClick={() => setLocation(kycRequired ? "/settings?tab=kyc" : "/transfers?tab=deposit")}
               className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs whitespace-nowrap shrink-0"
             >
-              {initialDepositPending ? "View Deposit" : "Make Initial Deposit"}
+              {kycRequired
+                ? "Complete KYC Verification"
+                : initialDepositPending
+                  ? "View Deposit"
+                  : "Make Initial Deposit"}
             </Button>
           </div>
         ) : (
@@ -205,8 +214,9 @@ export default function InvestmentsPage() {
 
             {/* Stock Trading */}
             <TabsContent value="stocks" className="space-y-6">
-              <div className="grid lg:grid-cols-3 gap-5 items-start">
-                {/* Order Entry Panel */}
+              <div className={cn("grid gap-5 items-start", tradingEnabled && "lg:grid-cols-3")}>
+                {/* Order Entry Panel (only rendered when trading enabled) */}
+                {tradingEnabled && (
                 <div className="min-w-0 lg:col-span-1">
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <div className="bg-slate-50/75 dark:bg-muted/20 p-5 border-b border-slate-100 dark:border-border">
@@ -295,9 +305,10 @@ export default function InvestmentsPage() {
                     </CardContent>
                   </Card>
                 </div>
+                )}
 
                 {/* Portfolio Table */}
-                <div className="min-w-0 lg:col-span-2">
+                <div className={cn("min-w-0", tradingEnabled && "lg:col-span-2")}>
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                       <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Current Holdings</CardTitle>
@@ -345,7 +356,8 @@ export default function InvestmentsPage() {
 
             {/* ETF/Fractional Trading */}
             <TabsContent value="etfs" className="space-y-6">
-              <div className="grid lg:grid-cols-3 gap-5 items-start">
+              <div className={cn("grid gap-5 items-start", tradingEnabled && "lg:grid-cols-3")}>
+                {tradingEnabled && (
                 <div className="lg:col-span-1">
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <div className="bg-slate-50/75 dark:bg-muted/20 p-5 border-b border-slate-100 dark:border-border">
@@ -405,8 +417,9 @@ export default function InvestmentsPage() {
                     </CardContent>
                   </Card>
                 </div>
+                )}
 
-                <div className="lg:col-span-2">
+                <div className={cn(tradingEnabled && "lg:col-span-2")}>
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                       <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Reference ETFs</CardTitle>

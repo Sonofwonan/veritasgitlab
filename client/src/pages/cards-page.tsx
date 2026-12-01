@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "wouter";
 import { useAccounts } from "@/hooks/use-finances";
 import { useAuth } from "@/hooks/use-auth";
 import { useClientControls } from "@/hooks/use-client-controls";
@@ -13,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { accountLabel } from "@shared/account-display";
 import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { cn } from "@/lib/utils";
 import type { ClientCardRecord } from "@shared/client-controls";
 import { CreditCard, Shield, Lock, Unlock, Globe, ShoppingBag, Plus } from "lucide-react";
 
@@ -20,13 +22,22 @@ export default function CardsPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
+  const [, setLocation] = useLocation();
   const { data: accounts } = useAccounts();
-  const { features, platform } = useClientControls();
+  const { features } = useClientControls();
   const currency = clientBalanceCurrency(user);
+  const needsInitialDeposit = user?.initialDepositStatus === "required" || user?.initialDepositStatus === "pending_review";
+  const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
 
   const [newCardLabel, setNewCardLabel] = useState("");
   const [newCardKind, setNewCardKind] = useState<"virtual" | "one_time" | "business_platinum">("virtual");
   const [newCardAccountId, setNewCardAccountId] = useState<string>("");
+
+  useEffect(() => {
+    if (!features.canAccessCards) {
+      setLocation("/dashboard");
+    }
+  }, [features.canAccessCards, setLocation]);
 
   const { data: cards = [], isLoading } = useQuery<ClientCardRecord[]>({
     queryKey: ["/api/cards"],
@@ -69,19 +80,10 @@ export default function CardsPage() {
   });
 
   if (!features.canAccessCards) {
-    return (
-      <LayoutShell>
-        <div className="bg-white dark:bg-card border border-slate-200 dark:border-border rounded-xl p-8 max-w-xl" data-testid="cards-disabled-notice">
-          <CreditCard className="w-6 h-6 text-slate-400 mb-3" />
-          <h1 className="font-sans text-2xl font-semibold">Cards Unavailable</h1>
-          <p className="text-sm text-muted-foreground mt-2">
-            Wealth card services are currently disabled on your profile. Contact your private advisor at{" "}
-            <span className="underline">{platform.advisorEmail}</span> to enable card access.
-          </p>
-        </div>
-      </LayoutShell>
-    );
+    return null;
   }
+
+  const showIssuanceColumn = features.canRequestNewCards && !needsInitialDeposit;
 
   return (
     <LayoutShell>
@@ -95,7 +97,36 @@ export default function CardsPage() {
           </p>
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        {needsInitialDeposit && (
+          <div
+            className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs"
+            data-testid="cards-activation-notice"
+          >
+            <div className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-foreground">
+              <Lock className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />
+              <span>
+                {kycRequired
+                  ? "Complete KYC verification first before submitting your initial deposit to unlock card issuance."
+                  : user?.initialDepositStatus === "pending_review"
+                    ? "Initial deposit pending review — card issuance unlocks after verification."
+                    : "Complete your initial deposit to unlock card issuance."}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => setLocation(kycRequired ? "/settings?tab=kyc" : "/transfers?tab=deposit")}
+              className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md text-xs whitespace-nowrap shrink-0"
+            >
+              {kycRequired
+                ? "Complete KYC Verification"
+                : user?.initialDepositStatus === "pending_review"
+                  ? "View Deposit"
+                  : "Make Initial Deposit"}
+            </Button>
+          </div>
+        )}
+
+        <div className={cn("grid gap-6", showIssuanceColumn && "lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]")}>
           <div className="space-y-4">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-muted-foreground flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-primary" />
@@ -108,7 +139,7 @@ export default function CardsPage() {
               </div>
             ) : cards.length === 0 ? (
               <div className="border border-dashed border-border rounded-lg p-6 text-sm text-muted-foreground bg-white dark:bg-card">
-                No cards have been issued yet. {features.canRequestNewCards ? "Generate a virtual or one-time card using the issuance panel." : "Contact your advisor to request card issuance."}
+                No cards have been issued yet.{showIssuanceColumn ? " Generate a virtual or one-time card using the issuance panel." : ""}
               </div>
             ) : (
               <div className="space-y-4">
@@ -160,49 +191,49 @@ export default function CardsPage() {
                               </span>
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 text-muted-foreground">
-                                  <Shield className="w-3.5 h-3.5" /> Fraud Protection
-                                </span>
-                                <Switch
-                                  checked={card.fraudProtection}
-                                  disabled={!features.canManageOwnCards || adminLocked || updateCardMutation.isPending}
-                                  onCheckedChange={(val) =>
-                                    updateCardMutation.mutate({ id: card.id, patch: { fraudProtection: val } })
-                                  }
-                                />
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 text-muted-foreground">
-                                  <ShoppingBag className="w-3.5 h-3.5" /> Online Spend
-                                </span>
-                                <Switch
-                                  checked={card.onlinePayments}
-                                  disabled={!features.canManageOwnCards || adminLocked || updateCardMutation.isPending}
-                                  onCheckedChange={(val) =>
-                                    updateCardMutation.mutate({ id: card.id, patch: { onlinePayments: val } })
-                                  }
-                                />
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 text-muted-foreground">
-                                  <Globe className="w-3.5 h-3.5" /> International
-                                </span>
-                                <Switch
-                                  checked={card.internationalSpend}
-                                  disabled={!features.canManageOwnCards || adminLocked || updateCardMutation.isPending}
-                                  onCheckedChange={(val) =>
-                                    updateCardMutation.mutate({ id: card.id, patch: { internationalSpend: val } })
-                                  }
-                                />
-                              </div>
-                              <div className="flex items-center justify-end">
-                                {!adminLocked ? (
+                            {features.canManageOwnCards && !adminLocked && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                                    <Shield className="w-3.5 h-3.5" /> Fraud Protection
+                                  </span>
+                                  <Switch
+                                    checked={card.fraudProtection}
+                                    disabled={updateCardMutation.isPending}
+                                    onCheckedChange={(val) =>
+                                      updateCardMutation.mutate({ id: card.id, patch: { fraudProtection: val } })
+                                    }
+                                  />
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                                    <ShoppingBag className="w-3.5 h-3.5" /> Online Spend
+                                  </span>
+                                  <Switch
+                                    checked={card.onlinePayments}
+                                    disabled={updateCardMutation.isPending}
+                                    onCheckedChange={(val) =>
+                                      updateCardMutation.mutate({ id: card.id, patch: { onlinePayments: val } })
+                                    }
+                                  />
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                                    <Globe className="w-3.5 h-3.5" /> International
+                                  </span>
+                                  <Switch
+                                    checked={card.internationalSpend}
+                                    disabled={updateCardMutation.isPending}
+                                    onCheckedChange={(val) =>
+                                      updateCardMutation.mutate({ id: card.id, patch: { internationalSpend: val } })
+                                    }
+                                  />
+                                </div>
+                                <div className="flex items-center justify-end">
                                   <Button
                                     size="sm"
                                     variant={locked ? "default" : "outline"}
-                                    disabled={!features.canManageOwnCards || updateCardMutation.isPending}
+                                    disabled={updateCardMutation.isPending}
                                     onClick={() =>
                                       updateCardMutation.mutate({
                                         id: card.id,
@@ -214,11 +245,9 @@ export default function CardsPage() {
                                     {locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                                     {locked ? "Unlock Card" : "Instant Lock"}
                                   </Button>
-                                ) : (
-                                  <span className="text-[11px] text-rose-500">Advisor control active</span>
-                                )}
+                                </div>
                               </div>
-                            </div>
+                            )}
                           </div>
                         </div>
                       </CardContent>
@@ -229,80 +258,74 @@ export default function CardsPage() {
             )}
           </div>
 
-          <div className="space-y-4">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-muted-foreground flex items-center gap-2">
-              <Plus className="w-4 h-4 text-primary" />
-              Issue Virtual Card
-            </h2>
-            <Card className="border-slate-200/90 dark:border-border bg-white dark:bg-card">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">Generate Card</CardTitle>
-                <CardDescription className="text-xs">
-                  Create a dedicated virtual, single-use, or corporate platinum card linked to one of your accounts.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {!features.canRequestNewCards ? (
-                  <p className="text-xs text-muted-foreground border border-border rounded-md p-3">
-                    Self-service card issuance is disabled by your administrator. Contact {platform.advisorEmail} to request a new card.
-                  </p>
-                ) : (
-                  <>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-muted-foreground">Card Label</label>
-                      <Input
-                        placeholder="e.g. Executive Travel Virtual"
-                        value={newCardLabel}
-                        onChange={(e) => setNewCardLabel(e.target.value)}
-                        data-testid="input-new-card-label"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-muted-foreground">Card Type</label>
-                      <select
-                        value={newCardKind}
-                        onChange={(e) => setNewCardKind(e.target.value as any)}
-                        className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
-                      >
-                        <option value="virtual">Virtual Wealth Card</option>
-                        <option value="one_time">Virtual One-Time Card</option>
-                        <option value="business_platinum">Business Platinum</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-muted-foreground">Linked Account (Optional)</label>
-                      <select
-                        value={newCardAccountId}
-                        onChange={(e) => setNewCardAccountId(e.target.value)}
-                        className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
-                      >
-                        <option value="">Portfolio Default</option>
-                        {(accounts ?? []).map((acc) => (
-                          <option key={acc.id} value={String(acc.id)}>
-                            {accountLabel(acc)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <Button
-                      className="w-full"
-                      data-funds-action=""
-                      disabled={!newCardLabel.trim() || createCardMutation.isPending}
-                      onClick={() =>
-                        createCardMutation.mutate({
-                          label: newCardLabel.trim(),
-                          cardKind: newCardKind,
-                          accountId: newCardAccountId ? Number(newCardAccountId) : null,
-                        })
-                      }
+          {showIssuanceColumn && (
+            <div className="space-y-4">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-muted-foreground flex items-center gap-2">
+                <Plus className="w-4 h-4 text-primary" />
+                Issue Virtual Card
+              </h2>
+              <Card className="border-slate-200/90 dark:border-border bg-white dark:bg-card">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Generate Card</CardTitle>
+                  <CardDescription className="text-xs">
+                    Create a dedicated virtual, single-use, or corporate platinum card linked to one of your accounts.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground">Card Label</label>
+                    <Input
+                      placeholder="e.g. Executive Travel Virtual"
+                      value={newCardLabel}
+                      onChange={(e) => setNewCardLabel(e.target.value)}
+                      data-testid="input-new-card-label"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground">Card Type</label>
+                    <select
+                      value={newCardKind}
+                      onChange={(e) => setNewCardKind(e.target.value as any)}
+                      className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                     >
-                      {createCardMutation.isPending ? "Generating…" : "Generate Card"}
-                    </Button>
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+                      <option value="virtual">Virtual Wealth Card</option>
+                      <option value="one_time">Virtual One-Time Card</option>
+                      <option value="business_platinum">Business Platinum</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground">Linked Account (Optional)</label>
+                    <select
+                      value={newCardAccountId}
+                      onChange={(e) => setNewCardAccountId(e.target.value)}
+                      className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                    >
+                      <option value="">Portfolio Default</option>
+                      {(accounts ?? []).map((acc) => (
+                        <option key={acc.id} value={String(acc.id)}>
+                          {accountLabel(acc)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <Button
+                    className="w-full"
+                    data-funds-action=""
+                    disabled={!newCardLabel.trim() || createCardMutation.isPending}
+                    onClick={() =>
+                      createCardMutation.mutate({
+                        label: newCardLabel.trim(),
+                        cardKind: newCardKind,
+                        accountId: newCardAccountId ? Number(newCardAccountId) : null,
+                      })
+                    }
+                  >
+                    {createCardMutation.isPending ? "Generating…" : "Generate Card"}
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          )}
         </div>
       </div>
     </LayoutShell>

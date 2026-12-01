@@ -5,6 +5,7 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  FileCheck2,
   Globe2,
   Landmark,
   Loader2,
@@ -65,13 +66,23 @@ const FUNDING_METHODS = [
   "Institutional Rollover",
 ];
 
-function parseTabFromLocation(needsInitialDeposit: boolean): TransferTab {
+function parseTabFromLocation(
+  needsInitialDeposit: boolean,
+  features: {
+    canWireExternal: boolean;
+    canTransferInternal: boolean;
+    canInstitutionalTransfer: boolean;
+  },
+): TransferTab {
   if (needsInitialDeposit) return "deposit";
-  const params = new URLSearchParams(window.location.search);
+  const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
   const tab = params.get("tab");
-  if (tab === "wire" || tab === "internal" || tab === "institutional") {
-    return tab;
-  }
+  if (tab === "wire" && features.canWireExternal) return "wire";
+  if (tab === "internal" && features.canTransferInternal) return "internal";
+  if (tab === "institutional" && features.canInstitutionalTransfer) return "institutional";
+  if (features.canWireExternal) return "wire";
+  if (features.canTransferInternal) return "internal";
+  if (features.canInstitutionalTransfer) return "institutional";
   return "wire";
 }
 
@@ -100,7 +111,7 @@ function StatusLabel({ status }: { status: string }) {
 export default function TransfersPage() {
   const { user } = useAuth();
   const { features } = useClientControls();
-  const [location] = useLocation();
+  const [location, setLocation] = useLocation();
   const { toast } = useToast();
   const access = useFundsAccess();
   const displayCurrency = clientBalanceCurrency(user);
@@ -108,6 +119,9 @@ export default function TransfersPage() {
   const initialDepositRequired = user?.initialDepositStatus === "required";
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
+  const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
+  const hasAnyTransferChannel =
+    features.canWireExternal || features.canTransferInternal || features.canInstitutionalTransfer;
 
   const { data: accounts, isLoading: loadingAccounts } = useAccounts();
   const { data: payees = [], isLoading: loadingPayees } = usePayees();
@@ -120,12 +134,18 @@ export default function TransfersPage() {
   const { transfers: _institutionalTransferRaw, statusUnavailable } = useActiveLiquidation();
   const institutionalTransfersList = _institutionalTransferRaw.filter((t: any) => t.status !== "rejected");
 
-  const [activeTab, setActiveTab] = useState<TransferTab>(() => parseTabFromLocation(needsInitialDeposit));
+  const [activeTab, setActiveTab] = useState<TransferTab>(() => parseTabFromLocation(needsInitialDeposit, features));
   const [showInstTransferModal, setShowInstTransferModal] = useState(false);
 
   useEffect(() => {
-    setActiveTab(parseTabFromLocation(needsInitialDeposit));
-  }, [location, needsInitialDeposit]);
+    if (!needsInitialDeposit && !hasAnyTransferChannel) {
+      setLocation("/dashboard");
+    }
+  }, [needsInitialDeposit, hasAnyTransferChannel, setLocation]);
+
+  useEffect(() => {
+    setActiveTab(parseTabFromLocation(needsInitialDeposit, features));
+  }, [location, needsInitialDeposit, features]);
 
   // Wire & International Transfer form state
   const [wireSourceId, setWireSourceId] = useState<string>("");
@@ -216,8 +236,10 @@ export default function TransfersPage() {
   const selectTab = (tab: TransferTab) => {
     if (needsInitialDeposit && tab !== "deposit") {
       toast({
-        title: "Activation Required",
-        description: "Complete your initial deposit first to unlock transfers.",
+        title: kycRequired ? "Verification Required" : "Activation Required",
+        description: kycRequired
+          ? "Complete KYC verification and your initial deposit first to unlock transfers."
+          : "Complete your initial deposit first to unlock transfers.",
       });
       return;
     }
@@ -399,6 +421,10 @@ export default function TransfersPage() {
     }
   };
 
+  if (!needsInitialDeposit && !hasAnyTransferChannel) {
+    return null;
+  }
+
   if (loadingAccounts) {
     return (
       <LayoutShell>
@@ -438,14 +464,18 @@ export default function TransfersPage() {
               label="Transfer overview"
               content={
                 needsInitialDeposit
-                  ? "Submit your initial funding deposit for administrative verification to unlock wires, additional accounts, and investing."
+                  ? kycRequired
+                    ? "Complete KYC identity verification first, then submit your initial funding deposit to unlock full account access."
+                    : "Submit your initial funding deposit for administrative verification to unlock wires, additional accounts, and investing."
                   : "Initiate domestic or international SWIFT wires, transfer funds between accounts, or request an institutional portfolio transfer."
               }
             />
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
             {needsInitialDeposit
-              ? "Complete your initial funding deposit to unlock external wires and investing"
+              ? kycRequired
+                ? "Step 1: Complete KYC verification · Step 2: Submit your initial funding deposit"
+                : "Complete your initial funding deposit to unlock external wires and investing"
               : "Domestic and SWIFT wire payments, internal transfers, and institutional custody movements"}
           </p>
         </header>
@@ -680,16 +710,18 @@ export default function TransfersPage() {
                       content="Recipients undergo compliance review before outgoing wires can be released."
                     />
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={openAddBeneficiaryModal}
-                    className="rounded-md border-slate-200 dark:border-border bg-white dark:bg-card whitespace-nowrap shrink-0 text-xs gap-1"
-                    data-testid="button-add-beneficiary-card"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add
-                  </Button>
+                  {features.canAddBeneficiaries && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={openAddBeneficiaryModal}
+                      className="rounded-md border-slate-200 dark:border-border bg-white dark:bg-card whitespace-nowrap shrink-0 text-xs gap-1"
+                      data-testid="button-add-beneficiary-card"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add
+                    </Button>
+                  )}
                 </CardHeader>
                 <CardContent className="p-0">
                   {loadingPayees ? (
@@ -798,12 +830,102 @@ export default function TransfersPage() {
                   )}
                 </div>
               </CardHeader>
-              <CardContent className="p-5 sm:p-6">
+              <CardContent className="p-5 sm:p-6 space-y-5">
+                <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-200/80 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                        !kycRequired
+                          ? "bg-emerald-600 text-white"
+                          : "bg-[var(--site-brand)] text-white"
+                      }`}
+                    >
+                      {!kycRequired ? "✓" : "1"}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-foreground truncate">KYC Verification</p>
+                      <p className="text-[11px] text-slate-500 dark:text-muted-foreground truncate">
+                        {!kycRequired
+                          ? "Verified"
+                          : user?.kycStatus === "pending_review"
+                            ? "Pending Review"
+                            : "Required first"}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                        initialDepositPending
+                          ? "bg-amber-600 text-white"
+                          : !kycRequired
+                            ? "bg-[var(--site-brand)] text-white"
+                            : "bg-slate-200 dark:bg-muted text-slate-600 dark:text-muted-foreground"
+                      }`}
+                    >
+                      2
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-foreground truncate">Initial Deposit</p>
+                      <p className="text-[11px] text-slate-500 dark:text-muted-foreground truncate">
+                        {initialDepositPending
+                          ? "Under review"
+                          : kycRequired
+                            ? "Locked until KYC"
+                            : "Ready to submit"}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-200 dark:bg-muted text-slate-600 dark:text-muted-foreground text-[11px] font-semibold">
+                      3
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-foreground truncate">Full Access</p>
+                      <p className="text-[11px] text-slate-500 dark:text-muted-foreground truncate">
+                        Wires &amp; investing
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
                 {initialDepositPending ? (
                   <div className="py-3 space-y-4">
                     <div className="flex items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-300">
                       <Clock className="w-4 h-4 shrink-0" />
                       <span>Pending administrative verification. Your account unlocks automatically once confirmed.</span>
+                    </div>
+                  </div>
+                ) : kycRequired ? (
+                  <div
+                    data-testid="deposit-kyc-gate"
+                    className="rounded-md border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <FileCheck2 className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                          {user?.kycStatus === "pending_review"
+                            ? "KYC Verification Pending Review"
+                            : "Complete KYC Verification Before Depositing"}
+                        </h3>
+                        <p className="text-xs leading-relaxed text-slate-700 dark:text-muted-foreground">
+                          {user?.kycStatus === "pending_review"
+                            ? "Your KYC documents and compliance profile are currently under review. Once verified, you will be able to submit your initial funding deposit here."
+                            : "Identity verification (KYC) is required as Step 1 of onboarding before submitting your initial funding deposit."}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        onClick={() => setLocation("/settings?tab=kyc")}
+                        data-testid="button-deposit-complete-kyc"
+                        className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <FileCheck2 className="w-3.5 h-3.5 mr-1.5" />
+                        {user?.kycStatus === "pending_review" ? "View KYC Verification" : "Complete KYC Verification"}
+                      </Button>
                     </div>
                   </div>
                 ) : (
