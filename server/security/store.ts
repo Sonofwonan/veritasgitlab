@@ -537,10 +537,42 @@ export async function extendClient2faExpiration(
   }
 }
 
+let memoryKycStatusResolver: ((userId: number) => KycStatus) | null = null;
+
+export type KycStatusResolver = (userId: number) => "unverified" | "pending_review" | "action_required" | "verified" | "rejected" | "expired";
+type KycStatus = ReturnType<KycStatusResolver>;
+
+export function registerMemoryKycStatusResolver(resolver: KycStatusResolver) {
+  memoryKycStatusResolver = resolver;
+}
+
+async function resolveUserKycStatus(userId: number): Promise<KycStatus> {
+  if (!hasDatabaseConfig) {
+    return memoryKycStatusResolver ? memoryKycStatusResolver(userId) : "unverified";
+  }
+  try {
+    const { rows: [row] } = await pool.query(
+      `SELECT status, expires_at AS "expiresAt" FROM client_kyc_profiles WHERE user_id = $1 LIMIT 1`,
+      [userId],
+    );
+    if (!row) return "unverified";
+    const raw = (row.status || "unverified") as KycStatus;
+    if (raw === "verified" && row.expiresAt && new Date(row.expiresAt).getTime() <= Date.now()) {
+      return "expired";
+    }
+    return raw;
+  } catch {
+    return "unverified";
+  }
+}
+
 export async function safeUser(user: User) {
   const { password: _password, ...publicUser } = user;
-  const state = await getSecurity(user.id);
-  return { ...publicUser, twoFactorEnabled: state.mfa_enabled };
+  const [state, kycStatus] = await Promise.all([
+    getSecurity(user.id),
+    resolveUserKycStatus(user.id),
+  ]);
+  return { ...publicUser, twoFactorEnabled: state.mfa_enabled, kycStatus };
 }
 
 export async function withSecurity<T>(userId: number, action: (db: PoolClient, state: SecurityState, user: User) => Promise<T>) {

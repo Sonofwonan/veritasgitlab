@@ -856,6 +856,14 @@ export function registerAdminControlRoutes(
         );
 
         await client.query(`INSERT INTO client_security (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, [createdUser.id]);
+        if (input.initialDepositStatus !== "completed") {
+          await client.query(
+            `INSERT INTO client_kyc_profiles (user_id, status, legal_full_name, nationality)
+             VALUES ($1, 'unverified', $2, $3)
+             ON CONFLICT (user_id) DO NOTHING`,
+            [createdUser.id, input.name, input.country || null],
+          );
+        }
         if (setupHash) {
           await client.query(
             `INSERT INTO account_setup_tokens (user_id, token_hash, purpose, expires_at)

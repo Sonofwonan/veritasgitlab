@@ -626,6 +626,7 @@ export function SecuritySettings() {
       </section>
 
       {/* ── Security Audit Log Card ─────────────────────────────────────── */}
+      {features.canViewSecurityActivity && (
       <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
           <div className="flex items-start gap-3">
@@ -641,11 +642,7 @@ export function SecuritySettings() {
           </div>
         </div>
         <div className="divide-y divide-slate-100 dark:divide-border/60">
-          {!features.canViewSecurityActivity ? (
-            <p className="px-5 py-6 text-center text-xs text-slate-600 dark:text-muted-foreground sm:px-6">
-              Security activity visibility is currently managed by your advisor.
-            </p>
-          ) : activityQuery.isLoading ? (
+          {activityQuery.isLoading ? (
             <div className="space-y-3 p-5 sm:px-6">
               <div className="h-4 w-52 animate-pulse rounded-md bg-muted" />
               <div className="h-4 w-44 animate-pulse rounded-md bg-muted" />
@@ -697,6 +694,7 @@ export function SecuritySettings() {
           )}
         </div>
       </section>
+      )}
 
       {/* ── Security Dialogs ────────────────────────────────────────────── */}
       <Dialog

@@ -7,7 +7,7 @@ import { useLocation } from "wouter";
 import { useParams } from "wouter";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ClientFees } from "@/components/fees/client-fees";
 import { transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
@@ -47,6 +47,16 @@ export default function AccountDetailPage() {
   const accountId = parseInt(params.id as string);
   const account = accounts?.find(a => a.id === accountId);
   const { data: transactions, isLoading: transactionsLoading, isError: transactionsError, refetch: refetchTransactions } = useAccountTransactions(accountId);
+
+  useEffect(() => {
+    if (!features.canViewAccounts) {
+      setLocation("/dashboard");
+    }
+  }, [features.canViewAccounts, setLocation]);
+
+  if (!features.canViewAccounts) {
+    return null;
+  }
 
   if (accountsLoading) {
     return (
@@ -167,8 +177,6 @@ export default function AccountDetailPage() {
                 ["Account name", accountLabel(account)],
                 ["Account type", account.accountType],
                 ["Account holder", user?.name || "—"],
-                ...(account.createdAt && Number.isFinite(new Date(account.createdAt).getTime())
-                  ? [["Opened", transactionDate(account.createdAt)]] : []),
               ].map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 py-3 first:pt-0 sm:flex-row sm:justify-between sm:gap-4">
                   <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">{label}</span>
