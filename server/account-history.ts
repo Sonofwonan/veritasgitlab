@@ -13,16 +13,29 @@ export async function initializeAccountHistory(pool: Pool) {
       ALTER TABLE accounts ALTER COLUMN account_number SET DEFAULT
         ('4018' || lpad((abs(('x' || substr(md5(gen_random_uuid()::text), 1, 10))::bit(40)::bigint) % 100000000)::text, 8, '0'));
       CREATE UNIQUE INDEX IF NOT EXISTS accounts_application_number_unique ON accounts(account_number);
-      UPDATE accounts SET account_number=DEFAULT WHERE account_number IS NULL;
-      ALTER TABLE accounts ALTER COLUMN account_number SET NOT NULL;
+      CREATE OR REPLACE FUNCTION protect_application_account_number() RETURNS trigger AS $$
+      BEGIN
+        IF current_setting('veritas.admin_migration', true) = 'on' THEN
+          RETURN NEW;
+        END IF;
+        IF NEW.account_number IS DISTINCT FROM OLD.account_number THEN
+          RAISE EXCEPTION 'Application account numbers are permanent';
+        END IF;
+        RETURN NEW;
+      END; $$ LANGUAGE plpgsql;
+      DROP TRIGGER IF EXISTS application_account_number_permanent ON accounts;
+      CREATE TRIGGER application_account_number_permanent BEFORE UPDATE OF account_number ON accounts
+        FOR EACH ROW EXECUTE FUNCTION protect_application_account_number();
       SET LOCAL veritas.admin_migration = 'on';
+      UPDATE accounts SET account_number=DEFAULT WHERE account_number IS NULL;
       DO $$
       DECLARE
         acc RECORD;
         candidate TEXT;
       BEGIN
+        PERFORM set_config('veritas.admin_migration', 'on', true);
         FOR acc IN
-          SELECT id FROM accounts WHERE account_number !~ '^\\d{10,16}$' ORDER BY id FOR UPDATE
+          SELECT id FROM accounts WHERE account_number !~ '^[0-9]{10,16}$' ORDER BY id FOR UPDATE
         LOOP
           LOOP
             candidate := '4018' || lpad((abs(('x' || substr(md5(gen_random_uuid()::text), 1, 10))::bit(40)::bigint) % 100000000)::text, 8, '0');
@@ -30,7 +43,10 @@ export async function initializeAccountHistory(pool: Pool) {
           END LOOP;
           UPDATE accounts SET account_number = candidate WHERE id = acc.id;
         END LOOP;
+        PERFORM set_config('veritas.admin_migration', 'off', true);
       END $$;
+      SET LOCAL veritas.admin_migration = 'off';
+      ALTER TABLE accounts ALTER COLUMN account_number SET NOT NULL;
       CREATE TABLE IF NOT EXISTS account_cash_changes (
         id BIGSERIAL PRIMARY KEY,
         account_id INTEGER NOT NULL,
@@ -59,19 +75,6 @@ export async function initializeAccountHistory(pool: Pool) {
       DROP TRIGGER IF EXISTS protect_cash_posting_evidence ON account_cash_changes;
       CREATE TRIGGER protect_cash_posting_evidence BEFORE UPDATE OR DELETE ON account_cash_changes
         FOR EACH ROW EXECUTE FUNCTION protect_cash_posting_evidence();
-      CREATE OR REPLACE FUNCTION protect_application_account_number() RETURNS trigger AS $$
-      BEGIN
-        IF current_setting('veritas.admin_migration', true) = 'on' THEN
-          RETURN NEW;
-        END IF;
-        IF NEW.account_number IS DISTINCT FROM OLD.account_number THEN
-          RAISE EXCEPTION 'Application account numbers are permanent';
-        END IF;
-        RETURN NEW;
-      END; $$ LANGUAGE plpgsql;
-      DROP TRIGGER IF EXISTS application_account_number_permanent ON accounts;
-      CREATE TRIGGER application_account_number_permanent BEFORE UPDATE OF account_number ON accounts
-        FOR EACH ROW EXECUTE FUNCTION protect_application_account_number();
       CREATE OR REPLACE FUNCTION capture_account_cash_change() RETURNS trigger AS $$
       BEGIN
         IF NEW.balance IS DISTINCT FROM OLD.balance THEN
