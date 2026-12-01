@@ -1,0 +1,350 @@
+Paste November 26, 2026 - 12:43PM
+Gemini 4 Hydrogen
+Ran for 18s
+
+Action history
+Here is the exact two-step workflow from your earlier sync setup:
+1. Push AI Studio → GitHub first
+Click the GitHub icon in the top-right toolbar of AI Studio.
+Enter a commit message (for example, feat: global wealth landing, company, auth, and admin controls) and click Commit & Push to Sonofwonan/veritasgitlab (github/main).
+2. Sync GitHub → GitLab (~/VeritasOrg-sync)
+Because your GitLab main branch has a separate commit history and rejects force-pushes, run this in your ~/VeritasOrg-sync terminal—it resets the file tree to match github/main cleanly on top of origin/main with zero merge conflicts:
+Bash
+cd ~/VeritasOrg-sync
+git merge --abort 2>/dev/null || true
+git fetch --all
+git checkout -B main origin/main
+git read-tree --reset -u github/main
+git diff --cached --quiet || git commit -m "feat: sync latest updates from GitHub"
+git push origin main
+If AI Studio reports everything is already synced with GitHub, you can run git log -n 2 --oneline github/main right after git fetch --all to confirm the newest commit is on github/main before running git push origin main.
+is it not good for admin to log client device info?
+Gemini 4 Hydrogen
+Ran for 12s
+Yes — logging minimal, security-focused device and session metadata is standard and recommended practice in real banking and wealth management platforms, as long as you avoid invasive tracking.
+What is good to log (and expected in banking)
+Parsed device & browser summary: e.g. Chrome on Windows or Safari on iPhone, plus session status (Active now, Last seen), sign-in timestamp, and MFA verification state.
+Network / region context: IP address (or masked IP + approximate city/country) on sign-in, password resets, wire submissions, and MFA changes so fraud/support teams and clients can spot unrecognized logins and revoke specific sessions.
+What to avoid
+Invasive tracking: Do not collect GPS location, deep browser/hardware fingerprints for tracking, or store raw session tokens/secrets in audit logs.
+Unlimited retention without disclosure: Keep retention bounded (e.g., 90–180 days for IP/user-agent audit records) and disclose security logging in your Privacy Policy / Terms.
+Current status in your app
+Right now, Veritas Wealth logs security event names (such as sign-outs, MFA changes, and password resets) and lets both clients and admins revoke all sessions, but it does not yet capture browser/OS, IP/region, or individual active devices. If you want, I can add privacy-safe session and device tracking so both the Admin Client Profile and the Client Security page show active devices, recent sign-in locations, and one-click per-device sign-out.
+for security and compliance we have to log more than that
+Gemini 4 Hydrogen
+Ran for 8m 14s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+I have upgraded the platform from simple event-name logging to a full security, device, session, and compliance audit system across the backend APIs, the client Security settings, and the Admin Control Plane. Clients can now view active devices, IP locations, and enriched security activity (with per-device sign-out), while administrators get both per-client device/session controls and a platform-wide Security & Audit ledger with filtering and CSV export.
+Key safeguards included in this update:
+Redacted audit metadata & protected session tokens: Sensitive fields (passwords, recovery codes, verification tokens, cookies) are automatically stripped before audit metadata is saved, and active session APIs expose only truncated non-reversible session prefixes rather than raw session identifiers.
+Immutable compliance trail with authenticated access: Failed sign-ins, 2FA verification failures, session revocations, wire/transfer actions, and admin overrides are recorded in a dedicated audit ledger without cascading deletes, behind authenticated client and administrator checks.
+CSV export protection: Spreadsheet formula prefixes in exported audit fields are automatically neutralized before downloading compliance reports.
+now lets push
+Gemini 4 Hydrogen
+Ran for 0s
+Quota limits exceeded
+There was an unexpected error. Finish what you were doing.
+Gemini 4 Hydrogen
+Ran for 12s
+
+Action history
+Because this workspace syncs to GitHub through the AI Studio UI rather than a local .git directory, pushing happens in two steps:
+1. Push from AI Studio to GitHub
+Click the GitHub icon in the top-right toolbar of AI Studio.
+Enter a commit message (for example: feat: security, device session tracking, and compliance audit ledger) and click Commit & Push to update Sonofwonan/veritasgitlab (github/main).
+2. Sync GitHub → GitLab (~/VeritasOrg-sync)
+Once the AI Studio push completes, run this in your ~/VeritasOrg-sync terminal to update GitLab's protected main branch cleanly as a fast-forward commit with zero merge conflicts:
+Bash
+cd ~/VeritasOrg-sync
+git merge --abort 2>/dev/null || true
+git fetch --all
+git checkout -B main origin/main
+git reset --hard origin/main
+git read-tree --reset -u github/main
+git diff --cached --quiet || git commit -m "feat: security, device session tracking, and compliance audit ledger"
+git push origin main
+I made some changes.
+Manual edit
+Edited 27 files
+.env.example
+client/src/components/admin/admin-kyc-panel.tsx
+client/src/components/admin/admin-settings-panel.tsx
+client/src/components/admin/client-detail-view.tsx
+client/src/components/admin/notification-center-panel.tsx
+client/src/components/client-kyc-panel.tsx
+client/src/components/client-notifications-inbox.tsx
+client/src/index.css
+client/src/lib/admin-theme.ts
+client/src/pages/admin-page.tsx
+client/src/pages/company-page.tsx
+client/src/pages/investments-page.tsx
+client/src/pages/settings-page.tsx
+package.json
+public/assets/aistudio/Screenshot_2026-11-26_1.53.58_PM_5b6d72e4.png
+server/admin-auth.ts
+server/admin-controls.ts
+server/index.ts
+server/kyc.ts
+server/notifications.ts
+server/routes.ts
+server/security/routes.ts
+server/security/session.ts
+server/security/store.ts
+shared/admin-settings.ts
+shared/kyc.ts
+shared/notifications.ts
+pulled check for conflict
+Gemini 4 Hydrogen
+Ran for 45s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+No merge conflicts were found after your pull—the codebase is clean and ready.
+Conflict check: Zero conflict markers exist across client, server, shared, script, or configuration files, and both the security/compliance audit system and the newly pulled KYC verification and notification center modules are cleanly wired together.
+Verification: Typechecking (tsc --noEmit), security tests, UI tests (34/34 passing), production build, and live server route checks all passed without errors.
+can we try some other banking colors for the homepage and the UI or the entire project ?
+Gemini 4 Hydrogen
+Ran for 46s
+Action history
+Yes — right now the homepage, client portal, and sidebar hardcode Forest Emerald (#0B2218 / #113221), Cream (#F6F1E8), and Champagne Gold (#C6A15B) across ~24 files, while only the Admin Panel uses switchable CSS themes.
+We can convert those into semantic CSS theme variables across the entire project (homepage, company page, auth, sidebar, and client portal) and apply a new palette — or add a global palette switcher so you can preview and toggle them live.
+Here are 4 institutional banking color directions to choose from:
+Swiss Sovereign Navy & Platinum (Classic Zurich private bank)
+Primary / Sidebar / Hero: Deep Midnight Navy #0A1D37
+Canvas: Cool Alabaster #F7F9FC · Cards: #FFFFFF
+Accent: Burnished Brass #B88E4A · Muted Slate: #5B6B82
+Classical Navy, Limestone & Terracotta (Matches the Classical Heritage palette from your screenshot)
+Primary / Sidebar / Hero: Classical Navy #003B73
+Canvas: Warm Limestone #F6F3EC · Cards: #FFFFFF
+Accent: Terracotta #C24D24 · Highlight: Warm Parchment #F6D59E
+Obsidian Graphite & Champagne (Ultra-high-net-worth family office)
+Primary / Sidebar / Hero: Deep Graphite #141619
+Canvas: Warm Porcelain #F8F7F4 · Cards: #FFFFFF
+Accent: Champagne Gold #C49B54 · Slate: #4B5563
+Meridian Sapphire & Crisp Silver (Modern institutional digital bank)
+Primary / Sidebar / Hero: Deep Sapphire #0F2942
+Canvas: Ice Slate #F4F6F9 · Cards: #FFFFFF
+Accent: Cobalt #1D4ED8 · Metallic Trim: #94A3B8
+Let me know:
+Which palette (1–4, or custom colors) you'd like to try first, and
+Whether you want it applied permanently everywhere or wired as a site-wide theme switcher (controlled in Admin Platform Settings / UI) so you can swap palettes live.
+1,2 and 3
+wired as a site-wide theme switcher (controlled in Admin Platform Settings / UI) so you can swap palettes live.
+admin must be able to adjust 2fa authentication code expiration
+Gemini 4 Hydrogen
+Ran for 12m 53s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+I have implemented the live site-wide banking color palette switcher across the entire application and added full admin controls for two-factor authentication (2FA) code expiration windows.
+In the Admin Console under Platform Controls, you can now live-preview and persist any of the four banking palettes—Swiss Sovereign Navy & Platinum, Classical Navy & Terracotta, Obsidian Graphite & Champagne, and Heritage Emerald & Cream—across all public pages, navigation menus, and the client portal, as well as configure platform-wide 2FA code validity (±30s to ±300s), login challenge expiry, enrollment setup expiry, and verified session lifetimes (with per-client overrides and one-click reset to defaults in each client's Security tab).
+Security Review Summary:
+All theme and 2FA timing updates are strictly bounded on the server via Zod validation (twoFactorCodeToleranceSeconds clamped to 30–300s, login challenges 1–1440m, setup windows 2–10080m, verified sessions 1–720h) and restricted behind fail-closed admin authentication.
+Expanding or tightening TOTP code validity windows preserves single-use replay protection by continuing to enforce monotonically increasing consumed time steps (afterTimeStep).
+Platform-level and per-client 2FA policy changes are recorded to the compliance audit trail and reflected automatically in client security status and active sessions.
+now lets push
+Gemini 4 Hydrogen
+Ran for 10s
+
+Action history
+Because this sandbox workspace does not contain a local .git repository, pushing to GitHub and syncing to GitLab happens in two quick steps:
+1. Push from AI Studio to GitHub
+Click the GitHub icon in the top-right toolbar of AI Studio.
+Enter a commit message (for example, feat: site-wide banking palette switcher and admin 2fa expiration controls) and click Commit & Push to update github/main.
+2. Sync GitHub → GitLab (~/VeritasOrg-sync)
+Run these commands in your ~/VeritasOrg-sync terminal to fast-forward sync all updated files cleanly onto GitLab without merge conflicts or needing --force:
+Bash
+cd ~/VeritasOrg-sync
+git merge --abort 2>/dev/null || true
+git fetch --all
+git checkout -B main origin/main
+git read-tree --reset -u github/main
+git diff --cached --quiet || git commit -m "feat: site-wide banking palette switcher and admin 2fa expiration controls"
+git push origin main
+he entire fonts styling in the client UI must be worked on it must look like real bank fonts what fonst does HSBC use olets discuss first
+Gemini 4 Hydrogen
+Ran for 29s
+
+Action history
+Here is how HSBC handles typography in real life, followed by why our current client UI fonts still feel slightly off and three concrete options we can switch to.
+1. What Fonts HSBC Actually Uses
+HSBC uses a single, disciplined sans-serif family across virtually all of its online banking, mobile banking, and HSBC Premier portals—no decorative serifs inside the banking workspace:
+Primary Brand & Banking UI Font: Univers Next (HSBC's custom corporate/digital standard, specifically Univers Next for HSBC / Univers Next W04). It is a crisp Neo-Grotesque sans-serif (clean, neutral proportions, high legibility at small sizes, zero geometric playfulness).
+Numeral & Ledger Treatment: All balances, dates, exchange rates, and table numbers use same-font tabular lining figures (font-variant-numeric: tabular-nums), never a typewriter monospace font.
+Public Editorial / Private Banking Campaigns: Occasionally pairs a restrained serif purely in marketing headlines, while keeping 100% clean Neo-Grotesque sans-serif inside account dashboards, transfers, cards, and statements.
+Because Univers Next is a commercial licensed typeface, real-world web apps replicate the exact HSBC look using open-source Neo-Grotesque equivalents like Inter, IBM Plex Sans, or Public Sans.
+2. Why Our Current Client UI Doesn't Feel Like a Real Bank Font System Yet
+Right now our app uses Plus Jakarta Sans + Cormorant Garamond + IBM Plex Mono, and four specific things break the real-bank illusion:
+Plus Jakarta Sans is too rounded / startup-like: Its circular letters (o, a, g, 0) feel like a consumer tech/SaaS app rather than a Tier-1 bank like HSBC, UBS, or Morgan Stanley.
+Editorial Serif (Cormorant Garamond) on Portal Headers & Modals: h1 in index.css forces Cormorant Garamond on page titles (Accounts, Transfers, Cards) and several <DialogTitle> modals—real banking portals keep h1 and dialog titles in crisp sans-serif so the workspace reads like financial software, not a magazine.
+Overuse of Monospace (IBM Plex Mono) on Money, Dates, and Counts: Several components (fee-liability.tsx, transfers-page.tsx, accounts-page.tsx, cards-page.tsx) still apply font-mono to dollar totals, timestamps, overdrafts, and item counts (· 3). Real banks render currency, fees, and dates in their primary sans-serif with tabular-nums, reserving monospace strictly for masked account numbers (•••• 4821), SWIFT/routing codes, and reference IDs (WT-104).
+Inconsistent Weight & Tracking Scale: Real banking portals rely on tight, consistent hierarchy (400 regular, 500 medium labels, 600 semibold card/row headers, 700 bold hero balances) with clean spacing rather than italic serifs or overly wide uppercase tracking.
+3. Three Real-Bank Font Directions to Choose From
+HSBC / Tier-1 Global Bank Style (Recommended — Closest Match to HSBC)
+UI, Headings & Tabular Balances: Inter (or Public Sans) — classic Neo-Grotesque structure with razor-sharp legibility at 12px–14px and authoritative tabular-nums currency alignment (font-feature-settings: "tnum", "cv05"). Virtually identical visual rhythm to HSBC's Univers Next.
+Codes & Account Numbers Only: JetBrains Mono or IBM Plex Mono (subtle, used only for •••• 4821, IBAN, SWIFT, TXN IDs).
+Marketing Homepage (/ & /company) Option: Keep clean Neo-Grotesque everywhere, OR keep a restrained serif purely on the homepage hero headline while the entire Client Portal is 100% pure banking sans-serif.
+HSBC Private / Institutional Ledger Style (Ultra-Crisp Financial Precision)
+UI, Headings & Tabular Balances: IBM Plex Sans (400, 500, 600, 700 + tabular-nums) — slightly wider, technical, unmistakable financial-terminal clarity used across institutional custody and wealth platforms.
+Codes & Account Numbers Only: IBM Plex Mono (same family DNA so codes and UI align seamlessly).
+Classic Sovereign Private Bank (Coutts / Julius Baer Feel)
+UI, Headings & Tabular Balances: Inter (clean, authoritative banking sans-serif throughout the portal).
+Brand Wordmark & Homepage Hero Only: Newsreader or Source Serif 4 (heavier, sharper institutional serif than Cormorant Garamond, never used on client portal cards, tables, or modals).
+Before I Edit Anything — Tell Me Your Preference:
+Which font style do you want (1 HSBC Neo-Grotesque with Inter, 2 Institutional IBM Plex Sans, or 3 Inter + Serif wordmark/homepage)?
+Portal vs. Public Pages: Should the Client Portal (Dashboard, Accounts, Transfers, Investments, Cards, Settings) be 100% clean banking sans-serif (removing Cormorant Garamond from portal titles/modals and replacing font-mono on fees/dates with tabular-nums sans-serif), and do you want the same font system applied to /auth and the public pages too?
+2026-11-29T08:19:43.562779735Z npm error
+2026-11-29T08:19:43.562780926Z npm error --allow-file
+2026-11-29T08:19:43.56278215Z npm error Limits the ability for npm to install dependencies from tarball files.
+2026-11-29T08:19:43.562783334Z npm error
+2026-11-29T08:19:43.562784538Z npm error --allow-git
+2026-11-29T08:19:43.562785748Z npm error Limits the ability for npm to fetch dependencies from git references.
+2026-11-29T08:19:43.562787011Z npm error
+2026-11-29T08:19:43.562788177Z npm error --allow-remote
+2026-11-29T08:19:43.562789398Z npm error Limits the ability for npm to fetch dependencies from urls.
+2026-11-29T08:19:43.562790548Z npm error
+2026-11-29T08:19:43.562791798Z npm error --allow-scripts
+2026-11-29T08:19:43.562793031Z npm error Comma-separated list of packages whose install-time lifecycle scripts
+2026-11-29T08:19:43.562794231Z npm error
+2026-11-29T08:19:43.562795486Z npm error --strict-allow-scripts
+2026-11-29T08:19:43.562796801Z npm error If true, turn the install-script policy from a warning into a hard
+2026-11-29T08:19:43.562797959Z npm error
+2026-11-29T08:19:43.562799129Z npm error --dangerously-allow-all-scripts
+2026-11-29T08:19:43.562800373Z npm error If true, bypass the allowScripts policy entirely and run every
+2026-11-29T08:19:43.562801517Z npm error
+2026-11-29T08:19:43.562802655Z npm error --audit
+2026-11-29T08:19:43.56280387Z npm error When "true" submit audit reports alongside the current npm command to the
+2026-11-29T08:19:43.562806929Z npm error
+2026-11-29T08:19:43.562808244Z npm error --bin-links
+2026-11-29T08:19:43.562809434Z npm error Tells npm to create symlinks (or .cmd shims on Windows) for package
+2026-11-29T08:19:43.562810583Z npm error
+2026-11-29T08:19:43.562811818Z npm error --fund
+2026-11-29T08:19:43.562813078Z npm error When "true" displays the message at the end of each npm install
+2026-11-29T08:19:43.562814233Z npm error
+2026-11-29T08:19:43.562815441Z npm error --dry-run
+2026-11-29T08:19:43.562816643Z npm error Indicates that you don't want npm to make any changes and that it should
+2026-11-29T08:19:43.562817791Z npm error
+2026-11-29T08:19:43.562818944Z npm error -w|--workspace
+2026-11-29T08:19:43.562820098Z npm error Enable running a command in the context of the configured workspaces of the
+2026-11-29T08:19:43.562821271Z npm error
+2026-11-29T08:19:43.562822429Z npm error --workspaces
+2026-11-29T08:19:43.562823595Z npm error Set to true to run the command in the context of all configured
+2026-11-29T08:19:43.562824809Z npm error
+2026-11-29T08:19:43.562826051Z npm error --include-workspace-root
+2026-11-29T08:19:43.562827218Z npm error Include the workspace root when workspaces are enabled for a command.
+2026-11-29T08:19:43.56282836Z npm error
+2026-11-29T08:19:43.562829618Z npm error --install-links
+2026-11-29T08:19:43.562830818Z npm error When set file: protocol dependencies will be packed and installed as
+2026-11-29T08:19:43.562832002Z npm error
+2026-11-29T08:19:43.562833148Z npm error
+2026-11-29T08:19:43.562842231Z npm error aliases: clean-install, ic, install-clean, isntall-clean
+2026-11-29T08:19:43.562843463Z npm error
+2026-11-29T08:19:43.562844731Z npm error Run "npm help ci" for more info
+2026-11-29T08:19:43.56377497Z npm error A complete log of this run can be found in: /opt/render/.cache/_logs/2026-11-29T08_19_42_979Z-debug-0.log
+2026-11-29T08:19:43.61400417Z ==> Build failed 😞
+2026-11-29T08:19:43.614012874Z ==> Common ways to troubleshoot your deploy: https://render.com/docs/troubleshooting-deploys
+Gemini 4 Hydrogen
+Ran for 1m 27s
+
+Action history
+Here are key actions taken for the app:
+
+The Render build failed because the Render build command runs npm ci --include=dev && npm run build, and npm ci errors out immediately when no package-lock.json exists in the repository (only bun.lock was present).
+I generated package-lock.json, verified npm ci --dry-run --include=dev and the full production build pass cleanly, and updated the Render configuration to use npm install --include=dev && npm run build so future dependency updates won't fail if lockfiles drift.
+Push these changes to GitHub from the AI Studio toolbar (and sync to GitLab if Render deploys from GitLab), then trigger a new Render deploy—after that, let me know which HSBC-inspired font direction you'd like to apply to the client UI.
+want the same font system applied to /auth and the public pages
+HSBC / Tier-1 Global Bank Style (Recommended — Closest Match to HSBC)
+be 100% clean banking sans-serif (removing Cormorant Garamond from portal titles/modals and replacing font-mono on fees/dates with tabular-nums sans-serif),
+after building add the bush command for me
+Gemini 4 Hydrogen
+Ran for 4m 51s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+The entire client-facing typography (/, /company, /auth, /activate, and the client portal) has been updated to an HSBC-inspired Tier-1 banking font system using Inter (400, 500, 600, 700) with OpenType tabular-nums, removing Cormorant Garamond / font-serif from titles, modals, and public pages, and switching fees, dates, share counts, and numeric summaries from monospace to tabular sans-serif while reserving IBM Plex Mono strictly for masked account numbers, SWIFT/routing codes, reference IDs, IP addresses, and recovery/setup keys.
+All checks passed (npm run check, npm run test:security, 34/34 in npx tsx script/test-fee-ui.ts, production build, and live 200 HTTP checks on /, /auth, /company, /dashboard, and /api/client/controls).
+Push Command
+First click Commit & Push in the AI Studio GitHub toolbar to update github/main.
+Then run this in ~/VeritasOrg-sync to sync cleanly to GitLab (origin/main) without merge conflicts or force-pushing:
+Bash
+cd ~/VeritasOrg-sync
+git merge --abort 2>/dev/null || true
+git fetch --all
+git checkout -B main origin/main
+git read-tree --reset -u github/main
+git diff --cached --quiet || git commit -m "feat: apply HSBC-style Inter banking typography and fix Render build"
+git push origin main
+we must make sure the logo colors matches exactly each theme the color shouldnt be different from the theme whenever a theme is switched for the entire platform and the logo and about or a short discription must appear when the bank link is shared to someone through email or messages
+Gemini 4 Hydrogen
+Ran for 7m 28s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+The Veritas Wealth crest logo now automatically matches the active platform theme (swiss-navy, classical, obsidian-champagne, or emerald) across every surface—including the homepage, company page, sign-in/onboarding, desktop sidebar, mobile drawer, metallic account card, startup loader, browser favicon, and web manifest—updating live whenever an administrator switches palettes.
+When any bank link (/, /company, /auth, or portal routes) is shared in emails or messaging apps, the server now injects full OpenGraph, Twitter/X, and Schema.org metadata with an absolute 1200×630 PNG social preview card showing the theme-matched Veritas Wealth crest logo and a concise institutional description.
+now how to push
+Gemini 4 Hydrogen
+Ran for 15s
+
+Action history
+This workspace does not contain a .git repository, so a git push cannot be run directly from inside this environment.
+You can push these changes in either of two ways:
+Directly from the GitHub integration: Click the GitHub / Push to GitHub icon in the top toolbar to commit and push all updated files (including the pre-generated client/public/og/ share cards and client/public/icons/ assets) to your connected repository.
+From your local machine (after downloading or syncing the updated project into your local repository folder, e.g. ~/VeritasOrg-sync):
+Bash
+git add -A
+git commit -m "Match Veritas logo to active theme and add rich link share previews"
+git push origin main
+(Replace main with your repository's default branch name if different.)
+fontsize and selector controles must be present in admin ui also client us must be more user friendly more visible . the recent security activity is also showing in the client ui with all the admin login logs thta is not good admin must be able to contrloe all that feture .. we msut find real looking account numbers for the project not waht we have there now with alphabest mixed with digits ... we want a real looking bank account numbers ..... we must also make sure phone numbers beneficiary details forms are aware and dont accept just anything but the real formats for the specific detail.. if its phone number it must match the country sekcted and must not be less that the countries real number format or morethan it same with all other details ,,in client ui , pending transfers are showing delete button ... clieunt ui cannot contain transfer delet buttons only admin can .... and admin should have undo deletes for certain censitive infos also should be able to delete bulk in a row like select all at the top ..
+Gemini 4 Hydrogen
+Ran for 16m 43s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+Quota limits exceeded
+did you complete the task
+Gemini 4 Hydrogen
+Ran for 1m 37s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+Yes — all requested updates are complete and verified across the TypeScript check, security tests, UI fee suite, and production build.
+Implemented across the Admin Console, Client Portal, and Backend:
+Admin Font Size & Selector Controls + Client Portal Readability: Added Admin Console font-size (Compact, Standard, Comfortable, Large) and selector/input density (Compact, Standard, Comfortable) controls in both the Admin header and Admin Settings, plus a global Client Portal default font-size control in Platform Settings and a client display text-size preference in Settings.
+Client "Recent Security Activity" Isolation & Admin Control: Excluded all admin login and admin-originated events from client security activity feeds, added platform-wide toggles to enable/disable the feed or hide IP/device metadata, and added a per-client canViewSecurityActivity control.
+Numeric Bank Account Numbers: Standardized generated account numbers to 12-digit numeric bank account numbers (4018XXXXXXXX) across onboarding, approvals, account opening requests, and storage.
+Country-Aware Phone & Strict Beneficiary Validation: Enforced country-specific phone dial-code and digit-length checks alongside strict domestic/international beneficiary validation (IBAN MOD-97, SWIFT/BIC ISO country matching, US ABA checksum, UK Sort Code, and Canadian EFT transit/institution rules) across client, admin, and server routes.
+Admin-Only Transfer Deletion: Removed transfer/wire deletion from the Client UI (retaining only beneficiary removal for clients) so only admins can delete or reverse transfers.
+Admin Undo Delete & Bulk Row Deletion: Added multi-row selection with top "Select all" controls, bulk deletion confirmation dialogs, and an archive restore workflow (Restore Archive and undo actions) across Admin tables.
+now lets push
+Gemini 4 Hydrogen
+Ran for 9s
+
+Action history
+This workspace does not have a .git repository or remote configured, so I cannot push directly to GitHub from here.
+You can push your changes in either of two ways:
+From AI Studio: Use the GitHub / Sync button in the top toolbar to commit and push directly to your connected repository.
+From your local terminal (after syncing/downloading the updated files into your local clone):
+Bash
+git status
+git add .
+git commit -m "Add admin font/selector controls, security activity isolation, numeric account numbers, strict phone/beneficiary validation, admin-only transfer delete, and bulk undo"
+git push origin main
+(Replace main with your active branch name if your repository uses another default branch.)
