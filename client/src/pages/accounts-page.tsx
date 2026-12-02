@@ -669,7 +669,7 @@ export default function AccountsPage() {
         </div>
       )}
 
-      {/* ── Account Groups ─────────────────────────────────────────── */}
+      {/* ── Account Groups (Unified Grouped Banking List) ───────────── */}
       {isLoading ? (
         <div className="space-y-3">
           {[1, 2, 3].map(i => (
@@ -680,22 +680,25 @@ export default function AccountsPage() {
         <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-5 py-4 text-sm text-rose-800">
           Account balances could not be loaded. <button type="button" className="ml-2 font-medium underline" onClick={() => void refetchAccounts()}>Retry</button>
         </p>
+      ) : grouped.length === 0 ? (
+        <div className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg px-5 py-8 text-center text-sm text-slate-500 dark:text-muted-foreground shadow-xs">
+          No accounts to display
+        </div>
       ) : (
-        <div className="space-y-4">
+        <div className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg shadow-xs overflow-hidden divide-y divide-slate-200/80 dark:divide-border">
           {grouped.map(({ cat, items }) => {
             const { label, Icon, color } = CATEGORY_META[cat as keyof typeof CATEGORY_META];
             return (
               <section
                 key={cat}
                 data-testid={`account-group-${cat}`}
-                className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg shadow-xs overflow-hidden"
               >
-                <div className="bg-slate-50/70 dark:bg-muted/20 px-5 py-3 border-b border-slate-100 dark:border-border flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Icon className={cn('w-4 h-4', color)} />
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">{label}</h2>
-                    <span className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">· {items.length}</span>
+                <div className="bg-slate-50/85 dark:bg-muted/25 px-4 sm:px-5 py-2.5 border-b border-slate-100 dark:border-border/60 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Icon className={cn('w-3.5 h-3.5 shrink-0', color)} aria-hidden="true" />
+                    <h2 className="text-xs font-medium text-slate-600 dark:text-muted-foreground">{label}</h2>
                   </div>
+                  <span className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums shrink-0">{items.length}</span>
                 </div>
 
                 <div className="divide-y divide-slate-100 dark:divide-border/50">
@@ -707,7 +710,7 @@ export default function AccountsPage() {
                         key={account.id}
                         role="link"
                         tabIndex={0}
-                        className="grid grid-cols-1 gap-2 items-center py-4 px-5 hover:bg-slate-50/80 dark:hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset transition-colors cursor-pointer group xl:grid-cols-[1fr_auto] xl:gap-4"
+                        className="flex items-center justify-between gap-3 py-3 px-4 sm:px-5 hover:bg-slate-50/80 dark:hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset transition-colors cursor-pointer group"
                         onClick={() => setLocation(`/accounts/${account.id}`)}
                         onKeyDown={event => {
                           if (event.key === "Enter" || event.key === " ") {
@@ -717,9 +720,9 @@ export default function AccountsPage() {
                         }}
                         data-testid={`account-row-${account.id}`}
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{accountLabel(account)}</p>
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-xs text-slate-500 dark:text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
                             <span className="font-mono">{maskAccountNumber(account.accountNumber)}</span>
                             {isPending && (
                               <>
@@ -752,11 +755,11 @@ export default function AccountsPage() {
                           </div>
                         </div>
 
-                        <div className="flex min-w-0 items-center justify-between gap-3 xl:justify-end xl:gap-4 xl:shrink-0">
-                          <div className="min-w-0 text-right xl:min-w-[140px]">
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="text-right">
                             <p
                               className={cn(
-                                "whitespace-nowrap font-sans text-base font-semibold tabular-nums",
+                                "whitespace-nowrap font-sans text-sm sm:text-base font-semibold tabular-nums",
                                 Number(account.balance) < 0 ? "text-rose-700 dark:text-rose-400" : isTransmitting ? "text-violet-700 dark:text-violet-300" : "text-slate-900 dark:text-foreground"
                               )}
                               data-testid={`balance-${account.id}`}
@@ -764,13 +767,13 @@ export default function AccountsPage() {
                               {fmt(Number(account.balance))}
                             </p>
                             {unpaidFees > 0 && (
-                              <p className="mt-1 text-xs text-rose-700 dark:text-rose-300">
+                              <p className="mt-0.5 text-xs text-rose-700 dark:text-rose-300 whitespace-nowrap">
                                 Unpaid fees <span className="font-sans font-medium tabular-nums" data-testid={`account-unpaid-fees-${account.id}`}>{fmt(unpaidFees)}</span>
                               </p>
                             )}
                           </div>
 
-                          <ChevronRight className="w-4 h-4 shrink-0 text-slate-300 dark:text-muted-foreground/40 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
+                          <ChevronRight className="w-4 h-4 shrink-0 text-slate-400 dark:text-muted-foreground/50 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
                         </div>
                       </div>
                     );
