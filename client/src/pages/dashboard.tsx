@@ -524,14 +524,24 @@ export default function DashboardPage() {
           );
         })()}
 
-        {/* ── Your Accounts (Primary Banking Grid) ────────────────────────── */}
+        {/* ── Your Accounts (Grouped Banking List, max 3) ──────────────── */}
         {features.canViewAccounts && (
-        <section aria-label="Your Accounts" className="space-y-2.5">
-          <div className="flex items-center justify-between px-0.5">
-            <h2 className="font-sans text-sm font-semibold text-slate-900 dark:text-foreground">Accounts</h2>
+        <section
+          aria-label="Your Accounts"
+          className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg overflow-hidden shadow-xs"
+        >
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-border flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-sans font-semibold text-sm text-slate-900 dark:text-foreground">Accounts</h2>
+              <p className="text-xs text-slate-500 dark:text-muted-foreground mt-0.5 tabular-nums">
+                {accounts && accounts.length > 3
+                  ? `Showing 3 of ${accounts.length} accounts`
+                  : "Account balances"}
+              </p>
+            </div>
             <button
               type="button"
-              className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline inline-flex items-center gap-0.5"
+              className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
               onClick={() => setLocation('/accounts')}
             >
               View all <ChevronRight className="w-3.5 h-3.5" />
@@ -539,60 +549,87 @@ export default function DashboardPage() {
           </div>
 
           {accountsError ? (
-            <div role="alert" className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg px-4 py-6 text-center text-sm text-destructive">
+            <div role="alert" className="px-4 py-6 text-center text-sm text-destructive">
               <p>Accounts could not be loaded.</p>
               <Button size="sm" variant="outline" className="mt-3" onClick={() => void refetchAccounts()}>Retry accounts</Button>
             </div>
           ) : accounts?.length ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-              {accounts.slice(0, 6).map(acc => {
-                const cat = categoryOf(acc.accountType);
-                const overdrawn = Number(acc.balance) < 0;
-                const typeLabel = acc.accountType === "Trust Account"
-                  ? "Fiduciary & Trust"
-                  : cat === "investment"
-                    ? "Investment Custody"
-                    : "Cash & Banking";
-                return (
-                  <button
-                    type="button"
-                    key={acc.id}
-                    className="w-full text-left bg-white dark:bg-card border border-slate-200/90 dark:border-border hover:border-[var(--site-brand)]/35 dark:hover:border-primary/40 rounded-lg p-5 transition-colors group shadow-xs flex flex-col justify-between gap-4"
-                    onClick={() => setLocation(`/accounts/${acc.id}`)}
-                    data-testid={`dash-account-${acc.id}`}
-                  >
-                    <div className="flex items-start justify-between gap-3 min-w-0">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1">
-                          {typeLabel}
-                        </p>
-                        <p className="text-sm font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]" data-testid={`dash-account-name-${acc.id}`}>
-                          {accountLabel(acc)}
-                        </p>
-                        <p className="text-xs text-slate-600 dark:text-muted-foreground font-mono mt-1">
-                          {maskAccountNumber(acc.accountNumber)}
-                        </p>
+            (() => {
+              const previewAccounts = accounts.slice(0, 3);
+              const groupDefs = [
+                { key: "banking", label: "Cash & Banking" },
+                { key: "investment", label: "Investment Custody" },
+                { key: "trust", label: "Fiduciary & Trust" },
+              ] as const;
+
+              const grouped = groupDefs
+                .map(def => ({
+                  ...def,
+                  items: previewAccounts.filter(acc => {
+                    if (acc.accountType === "Trust Account") return def.key === "trust";
+                    if (categoryOf(acc.accountType) === "investment") return def.key === "investment";
+                    return def.key === "banking";
+                  }),
+                }))
+                .filter(g => g.items.length > 0);
+
+              return (
+                <div className="divide-y divide-slate-200/80 dark:divide-border">
+                  {grouped.map(group => (
+                    <div key={group.key}>
+                      <div className="bg-slate-50/85 dark:bg-muted/25 px-4 sm:px-5 py-2 border-b border-slate-100 dark:border-border/60 flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-600 dark:text-muted-foreground">
+                          {group.label}
+                        </span>
+                        <span className="text-xs font-sans tabular-nums text-slate-500 dark:text-muted-foreground">
+                          {group.items.length}
+                        </span>
                       </div>
-                      <ChevronRight className="w-4 h-4 shrink-0 text-slate-400 dark:text-muted-foreground/60 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground transition-colors mt-0.5" />
+                      <div className="divide-y divide-slate-100 dark:divide-border/50">
+                        {group.items.map(acc => {
+                          const overdrawn = Number(acc.balance) < 0;
+                          return (
+                            <button
+                              type="button"
+                              key={acc.id}
+                              className="w-full text-left px-4 sm:px-5 py-3 hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors group flex items-center justify-between gap-3"
+                              onClick={() => setLocation(`/accounts/${acc.id}`)}
+                              data-testid={`dash-account-${acc.id}`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className="text-sm font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]"
+                                  data-testid={`dash-account-name-${acc.id}`}
+                                >
+                                  {accountLabel(acc)}
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-muted-foreground font-mono mt-0.5">
+                                  {maskAccountNumber(acc.accountNumber)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={cn(
+                                    "font-sans text-sm sm:text-base font-semibold tracking-tight tabular-nums whitespace-nowrap",
+                                    overdrawn ? "text-rose-700 dark:text-rose-400" : "text-slate-900 dark:text-foreground"
+                                  )}
+                                  data-testid={`dash-account-balance-${acc.id}`}
+                                >
+                                  {fmt(acc.balance)}
+                                </span>
+                                <ChevronRight className="w-4 h-4 shrink-0 text-slate-400 dark:text-muted-foreground/60 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="pt-3 border-t border-slate-100 dark:border-border/60 flex items-baseline justify-between gap-3">
-                      <span className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Balance</span>
-                      <span
-                        className={cn(
-                          "font-sans text-base sm:text-lg font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]",
-                          overdrawn ? "text-rose-700 dark:text-rose-400" : "text-slate-900 dark:text-foreground"
-                        )}
-                        data-testid={`dash-account-balance-${acc.id}`}
-                      >
-                        {fmt(acc.balance)}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                  ))}
+                </div>
+              );
+            })()
           ) : (
-            <div className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg px-4 py-8 text-center text-sm text-slate-500 dark:text-muted-foreground">
+            <div className="px-4 py-8 text-center text-sm text-slate-500 dark:text-muted-foreground">
               No accounts to display
             </div>
           )}
