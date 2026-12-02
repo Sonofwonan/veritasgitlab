@@ -34,9 +34,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -71,7 +73,12 @@ import type { ClientKycBundle } from "@shared/kyc";
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
 import { ClientKycReviewWorkspace } from "./admin-kyc-panel";
-import { invalidateAllAdminQueries, notifyAdminDeleteSuccess } from "./admin-bulk-undo";
+import {
+  AdminBulkBar,
+  AdminBulkConfirmDialog,
+  invalidateAllAdminQueries,
+  notifyAdminDeleteSuccess,
+} from "./admin-bulk-undo";
 
 export type ResetLinkResult = {
   userId: number;
@@ -253,6 +260,9 @@ export function ClientDetailView({
     setActiveTab("overview");
     setResetResult(null);
     setCopiedReset(false);
+    setSelectedTxnIds([]);
+    setDeleteTxnTarget(null);
+    setBulkDeleteTxnsOpen(false);
   }, [userId]);
 
   const { data, isLoading, isError, error, refetch } = useQuery<ClientDetailsResponse>({
@@ -753,6 +763,93 @@ export function ClientDetailView({
       });
     },
     onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
+  });
+
+  // ── Client Transactions Delete CRUD ─────────────────────────────────────────
+  const [deleteTxnTarget, setDeleteTxnTarget] = useState<{
+    id: number;
+    description: string;
+    amount: string | number;
+    status: string;
+    transactionType: string;
+  } | null>(null);
+  const [reverseTxnBalance, setReverseTxnBalance] = useState(true);
+  const [selectedTxnIds, setSelectedTxnIds] = useState<number[]>([]);
+  const [bulkDeleteTxnsOpen, setBulkDeleteTxnsOpen] = useState(false);
+  const [bulkReverseTxnBalance, setBulkReverseTxnBalance] = useState(true);
+
+  const deleteTransactionMutation = useMutation({
+    mutationFn: async (target: NonNullable<typeof deleteTxnTarget>) => {
+      const reverseBalance = target.status === "completed" && reverseTxnBalance ? "true" : "false";
+      const res = await adminFetch(
+        `/api/admin/transactions/${target.id}?reverseBalance=${reverseBalance}`,
+        adminKey,
+        { method: "DELETE" },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to delete transaction");
+      return body;
+    },
+    onSuccess: (body, target) => {
+      setSelectedTxnIds((prev) => prev.filter((id) => id !== target.id));
+      setDeleteTxnTarget(null);
+      invalidateAll();
+      invalidateAllAdminQueries(queryClient);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/wire-transfers"] });
+      notifyAdminDeleteSuccess({
+        toast,
+        title: `Transaction #${target.id} deleted`,
+        description: body?.balanceReversed
+          ? "Transaction archived, removed, and account balance impact reversed."
+          : "Transaction archived and removed from client ledger.",
+        adminKey,
+        undoId: body?.undoId,
+        qc: queryClient,
+      });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Delete failed",
+        description: err?.message || "Failed to delete transaction.",
+        variant: "destructive",
+      }),
+  });
+
+  const bulkDeleteTransactionsMutation = useMutation({
+    mutationFn: async (ids: number[]) => {
+      const res = await adminFetch("/api/admin/bulk-delete", adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "transaction",
+          ids,
+          reverseBalance: bulkReverseTxnBalance,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Bulk delete failed");
+      return body;
+    },
+    onSuccess: (body, ids) => {
+      setSelectedTxnIds((prev) => prev.filter((id) => !ids.includes(id)));
+      setBulkDeleteTxnsOpen(false);
+      invalidateAll();
+      invalidateAllAdminQueries(queryClient);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/wire-transfers"] });
+      notifyAdminDeleteSuccess({
+        toast,
+        title: `Deleted ${body?.deletedCount ?? ids.length} transaction(s)`,
+        description: "Selected client transactions archived and removed.",
+        adminKey,
+        batchId: body?.batchId,
+        qc: queryClient,
+      });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Bulk delete failed",
+        description: err?.message || "Could not delete selected transactions.",
+        variant: "destructive",
+      }),
   });
 
   // ── Beneficiary Direct Add ──────────────────────────────────────────────────
@@ -1728,31 +1825,99 @@ export function ClientDetailView({
           </section>
 
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-white">Recent Client Transactions ({transactions.length})</h3>
             </div>
-            <div className="divide-y divide-slate-800/70 text-xs">
-              {transactions.length === 0 ? (
-                <p className="p-6 text-center text-slate-500">No recorded transactions.</p>
-              ) : (
-                transactions.slice(0, 40).map((t) => (
-                  <div key={t.id} className="px-5 py-3 flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <p className="text-white truncate">{t.description || t.transactionType}</p>
-                      <p className="font-mono text-[11px] text-slate-400">
-                        #{t.id} · {t.transactionType} · {new Date(t.createdAt).toLocaleDateString()}
-                      </p>
+            {(() => {
+              const recentTransactions = transactions.slice(0, 40);
+              const recentIds = recentTransactions.map((t) => t.id);
+              const activeSelectedIds = selectedTxnIds.filter((id) => recentIds.includes(id));
+              const allRecentSelected =
+                recentIds.length > 0 && recentIds.every((id) => activeSelectedIds.includes(id));
+
+              return (
+                <>
+                  {recentTransactions.length > 0 && (
+                    <div className="px-5 pt-3">
+                      <AdminBulkBar
+                        totalCount={recentTransactions.length}
+                        selectedCount={activeSelectedIds.length}
+                        allSelected={allRecentSelected}
+                        onToggleAll={() => setSelectedTxnIds(allRecentSelected ? [] : recentIds)}
+                        onClear={() => setSelectedTxnIds([])}
+                        onDeleteSelected={() => {
+                          setBulkReverseTxnBalance(true);
+                          setBulkDeleteTxnsOpen(true);
+                        }}
+                        isDeleting={bulkDeleteTransactionsMutation.isPending}
+                        label="transaction(s)"
+                        testIdPrefix="client-txns"
+                      />
                     </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span className="font-mono tabular-nums font-semibold text-white">{formatCAD(t.amount)}</span>
-                      <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
-                        {t.status}
-                      </StatusLabel>
-                    </div>
+                  )}
+                  <div className="divide-y divide-slate-800/70 text-xs">
+                    {transactions.length === 0 ? (
+                      <p className="p-6 text-center text-slate-500">No recorded transactions.</p>
+                    ) : (
+                      recentTransactions.map((t) => (
+                        <div
+                          key={t.id}
+                          className="px-5 py-3 flex items-center justify-between gap-4"
+                          data-testid={`client-txn-row-${t.id}`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Checkbox
+                              checked={activeSelectedIds.includes(t.id)}
+                              onCheckedChange={(v) =>
+                                setSelectedTxnIds((prev) =>
+                                  v ? Array.from(new Set([...prev, t.id])) : prev.filter((id) => id !== t.id),
+                                )
+                              }
+                              aria-label={`Select transaction #${t.id}`}
+                              data-testid={`checkbox-client-txn-${t.id}`}
+                            />
+                            <div className="min-w-0">
+                              <p className="text-white truncate">{t.description || t.transactionType}</p>
+                              <p className="font-mono text-[11px] text-slate-400">
+                                #{t.id} · {t.transactionType} · {new Date(t.createdAt).toLocaleDateString()}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className="font-mono tabular-nums font-semibold text-white">{formatCAD(t.amount)}</span>
+                            <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
+                              {t.status}
+                            </StatusLabel>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={deleteTransactionMutation.isPending}
+                              onClick={() => {
+                                setReverseTxnBalance(t.status === "completed");
+                                setDeleteTxnTarget({
+                                  id: t.id,
+                                  description: t.description || t.transactionType || `Transaction #${t.id}`,
+                                  amount: t.amount,
+                                  status: t.status,
+                                  transactionType: t.transactionType,
+                                });
+                              }}
+                              data-testid={`button-delete-client-txn-${t.id}`}
+                              aria-label={`Delete transaction #${t.id}`}
+                              className="h-7 px-2 text-[11px] border-rose-500/40 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
-                ))
-              )}
-            </div>
+                </>
+              );
+            })()}
           </section>
 
           {institutionalTransfers.length > 0 && (
@@ -2350,6 +2515,88 @@ export function ClientDetailView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Delete Client Transaction Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deleteTxnTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleteTransactionMutation.isPending) setDeleteTxnTarget(null);
+        }}
+      >
+        <DialogContent className="bg-[#0E1623] border-rose-500/40 text-white sm:max-w-md" data-testid="dialog-delete-client-txn">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold text-rose-300">
+              <Trash2 className="w-4 h-4" />
+              Delete transaction #{deleteTxnTarget?.id}?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400 leading-relaxed">
+              This archives and deletes{" "}
+              <span className="text-white font-medium">{deleteTxnTarget?.description}</span> (
+              <span className="font-mono text-white">
+                {deleteTxnTarget ? formatCAD(deleteTxnTarget.amount) : ""}
+              </span>{" "}
+              · {deleteTxnTarget?.status}) along with linked audit trail and fee assessment links. You can restore it from the Delete Restore Archive if needed.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteTxnTarget?.status === "completed" && (
+            <label
+              htmlFor="delete-client-txn-reverse-balance"
+              className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-slate-200 cursor-pointer"
+            >
+              <input
+                id="delete-client-txn-reverse-balance"
+                name="delete-client-txn-reverse-balance"
+                type="checkbox"
+                checked={reverseTxnBalance}
+                onChange={(e) => setReverseTxnBalance(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Also reverse balance impact on affected client account(s) (recommended so balances match remaining ledger entries).
+              </span>
+            </label>
+          )}
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={deleteTransactionMutation.isPending}
+              onClick={() => setDeleteTxnTarget(null)}
+              className="border-slate-700 text-slate-300"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={deleteTransactionMutation.isPending}
+              onClick={() => deleteTxnTarget && deleteTransactionMutation.mutate(deleteTxnTarget)}
+              data-testid="button-confirm-delete-client-txn"
+              className="bg-rose-600 hover:bg-rose-500 text-white"
+            >
+              {deleteTransactionMutation.isPending ? "Deleting…" : "Delete Transaction"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AdminBulkConfirmDialog
+        open={bulkDeleteTxnsOpen}
+        onOpenChange={(open) => {
+          if (!bulkDeleteTransactionsMutation.isPending) setBulkDeleteTxnsOpen(open);
+        }}
+        count={selectedTxnIds.filter((id) => transactions.slice(0, 40).some((t) => t.id === id)).length}
+        entityLabel="client transaction(s)"
+        showReverseBalanceOption
+        reverseBalance={bulkReverseTxnBalance}
+        onReverseBalanceChange={setBulkReverseTxnBalance}
+        onConfirm={() => {
+          const validIds = selectedTxnIds.filter((id) => transactions.slice(0, 40).some((t) => t.id === id));
+          if (validIds.length > 0) bulkDeleteTransactionsMutation.mutate(validIds);
+        }}
+        isPending={bulkDeleteTransactionsMutation.isPending}
+      />
     </div>
   );
 }
