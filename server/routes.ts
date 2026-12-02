@@ -425,12 +425,26 @@ export async function registerRoutes(
   });
 
   // Account Routes
+  const excludeHiddenManualBalanceAdjustments = sql`NOT (
+    COALESCE(${transactions.adminNotes}, '') ILIKE 'Manual admin balance adjustment%'
+    OR COALESCE(${transactions.description}, '') = 'Manual admin balance adjustment'
+    OR COALESCE(${transactions.auditReason}, '') = 'Manual admin balance adjustment'
+    OR EXISTS (
+      SELECT 1 FROM transaction_audit_trail tat
+      WHERE tat.transaction_id = ${transactions.id}
+        AND tat.action = 'manual_balance_adjusted'
+    )
+  )`;
+
   app.get("/api/transactions", requireAuth, async (req, res) => {
     try {
       const userId = (req.user as User).id;
       const ledger = await db.select().from(transactions)
-        .where(sql`EXISTS (SELECT 1 FROM accounts a WHERE a.user_id=${userId}
-          AND (a.id=${transactions.fromAccountId} OR a.id=${transactions.toAccountId}))`)
+        .where(and(
+          sql`EXISTS (SELECT 1 FROM accounts a WHERE a.user_id=${userId}
+            AND (a.id=${transactions.fromAccountId} OR a.id=${transactions.toAccountId}))`,
+          excludeHiddenManualBalanceAdjustments,
+        ))
         .orderBy(desc(transactions.createdAt),desc(transactions.id));
       res.json(await ownedCashHistory(pool, userId, ledger));
     } catch {
@@ -449,9 +463,12 @@ export async function registerRoutes(
       const allTransactions = await db.select()
         .from(transactions)
         .where(
-          or(
-            eq(transactions.fromAccountId, accountId),
-            eq(transactions.toAccountId, accountId)
+          and(
+            or(
+              eq(transactions.fromAccountId, accountId),
+              eq(transactions.toAccountId, accountId)
+            ),
+            excludeHiddenManualBalanceAdjustments,
           )
         )
         .orderBy(desc(transactions.createdAt), desc(transactions.id));

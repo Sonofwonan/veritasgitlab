@@ -291,6 +291,7 @@ export function ClientDetailView({
     queryClient.invalidateQueries({ queryKey: ["/api/admin/investments"] });
     queryClient.invalidateQueries({ queryKey: ["/api/client/controls"] });
     queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/accounts/snapshot"] });
   };
 
   // ── Profile / Contact / Preferences State ───────────────────────────────────
@@ -588,7 +589,6 @@ export function ClientDetailView({
   const [balanceMode, setBalanceMode] = useState<"set" | "credit" | "debit">("set");
   const [balanceAmountInput, setBalanceAmountInput] = useState("");
   const [balanceReasonInput, setBalanceReasonInput] = useState("");
-  const [balanceRecordLedger, setBalanceRecordLedger] = useState(false);
 
   const openAdjustBalanceModal = (acc: any, initialMode: "set" | "credit" | "debit" = "set") => {
     const rawNum = Number(acc?.balance ?? 0);
@@ -596,7 +596,6 @@ export function ClientDetailView({
     setBalanceMode(initialMode);
     setBalanceAmountInput(initialMode === "set" ? (Number.isFinite(rawNum) ? rawNum.toFixed(2) : "0.00") : "");
     setBalanceReasonInput("");
-    setBalanceRecordLedger(false);
   };
 
   const adjustBalanceMutation = useMutation({
@@ -608,7 +607,6 @@ export function ClientDetailView({
           mode: balanceMode,
           amount: balanceAmountInput.trim(),
           reason: balanceReasonInput.trim() || undefined,
-          recordLedgerEntry: balanceRecordLedger,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -3038,21 +3036,9 @@ export function ClientDetailView({
                   />
                 </div>
 
-                <label
-                  htmlFor="adjust-balance-record-ledger"
-                  className="flex items-start gap-2.5 rounded-md border border-slate-800 bg-slate-950/60 p-3 text-xs text-slate-300 cursor-pointer"
-                >
-                  <Checkbox
-                    id="adjust-balance-record-ledger"
-                    checked={balanceRecordLedger}
-                    onCheckedChange={(v) => setBalanceRecordLedger(v === true)}
-                    data-testid="checkbox-adjust-balance-ledger"
-                    className="mt-0.5"
-                  />
-                  <span>
-                    Record as a completed transaction entry in the client&apos;s ledger and statement history.
-                  </span>
-                </label>
+                <p className="rounded-md border border-slate-800 bg-slate-950/60 p-3 text-[11px] leading-relaxed text-slate-400">
+                  Updates the account balance only. Manual balance adjustments stay hidden from client transaction history and recent transfers, and are logged in the internal admin audit log.
+                </p>
 
                 <DialogFooter className="gap-2">
                   <Button

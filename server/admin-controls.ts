@@ -1587,58 +1587,6 @@ export function registerAdminControlRoutes(
           [accountId, nextBalance],
         );
 
-        let ledgerTransactionId: number | null = null;
-        if (input.recordLedgerEntry && deltaCents !== 0n) {
-          const isCredit = deltaCents > 0n;
-          const absDeltaStr = formatCents(isCredit ? deltaCents : -deltaCents);
-          const staffId = req.adminStaff ? Number(req.adminStaff.id) : null;
-          const { rows: [txnRow] } = await client.query(
-            `INSERT INTO transactions (
-               from_account_id, to_account_id, amount, description, transaction_type, status,
-               entry_origin, created_by_staff_id, created_by_staff_name,
-               approved_by_staff_id, approved_by_staff_name, approved_at,
-               audit_reason, admin_notes, is_demo
-             ) VALUES (
-               $1, $2, $3::numeric, $4, $5, 'completed',
-               'staff', $6, $7,
-               $6, $7, NOW(),
-               $8, $9, false
-             )
-             RETURNING id`,
-            [
-              isCredit ? null : accountId,
-              isCredit ? accountId : null,
-              absDeltaStr,
-              reasonText,
-              isCredit ? "transfer" : "withdrawal",
-              staffId,
-              actor,
-              reasonText,
-              `Manual admin balance adjustment (${previousBalance} -> ${nextBalance})`,
-            ],
-          );
-          ledgerTransactionId = Number(txnRow.id);
-          await client.query(`SELECT record_cash_posting($1, $2)`, [ledgerTransactionId, accountId]);
-          await client.query(
-            `INSERT INTO transaction_audit_trail (
-               transaction_id, entry_origin, action, actor_type, actor_staff_id, actor_name, reason, metadata
-             ) VALUES ($1, 'staff', 'manual_balance_adjusted', 'staff', $2, $3, $4, $5)`,
-            [
-              ledgerTransactionId,
-              staffId,
-              actor,
-              reasonText,
-              JSON.stringify({
-                accountId,
-                mode: input.mode,
-                previousBalance,
-                newBalance: nextBalance,
-                delta: deltaStr,
-              }),
-            ],
-          );
-        }
-
         await client.query("COMMIT");
 
         await recordComplianceAudit({
@@ -1659,8 +1607,6 @@ export function registerAdminControlRoutes(
             newBalance: nextBalance,
             delta: deltaStr,
             reason: reasonText,
-            recordLedgerEntry: input.recordLedgerEntry,
-            ledgerTransactionId,
           },
         });
 
@@ -1670,7 +1616,7 @@ export function registerAdminControlRoutes(
           previousBalance,
           newBalance: nextBalance,
           delta: deltaStr,
-          ledgerTransactionId,
+          ledgerTransactionId: null,
         });
       } catch (txErr) {
         await client.query("ROLLBACK").catch(() => {});
