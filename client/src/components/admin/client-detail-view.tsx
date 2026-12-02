@@ -4,9 +4,11 @@ import {
   ArrowLeft,
   Building2,
   Check,
+  ChevronRight,
   Clock,
   Copy,
   CreditCard,
+  DollarSign,
   FileText,
   Globe,
   KeyRound,
@@ -253,16 +255,19 @@ export function ClientDetailView({
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
   const [resetResult, setResetResult] = useState<ResetLinkResult | null>(null);
   const [copiedReset, setCopiedReset] = useState(false);
 
   useEffect(() => {
     setActiveTab("overview");
+    setSelectedAccountId(null);
     setResetResult(null);
     setCopiedReset(false);
     setSelectedTxnIds([]);
     setDeleteTxnTarget(null);
     setBulkDeleteTxnsOpen(false);
+    setAdjustBalanceAccount(null);
   }, [userId]);
 
   const { data, isLoading, isError, error, refetch } = useQuery<ClientDetailsResponse>({
@@ -278,9 +283,14 @@ export function ClientDetailView({
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
     queryClient.invalidateQueries({ queryKey: ["/api/admin/users", userId, "details"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/accounts"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/audit-trail"] });
     queryClient.invalidateQueries({ queryKey: ["/api/admin/cards"] });
     queryClient.invalidateQueries({ queryKey: ["/api/admin/investments"] });
     queryClient.invalidateQueries({ queryKey: ["/api/client/controls"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
   };
 
   // ── Profile / Contact / Preferences State ───────────────────────────────────
@@ -574,6 +584,55 @@ export function ClientDetailView({
   const [editAccDisplayName, setEditAccDisplayName] = useState("");
   const [editAccDemo, setEditAccDemo] = useState(false);
 
+  const [adjustBalanceAccount, setAdjustBalanceAccount] = useState<any | null>(null);
+  const [balanceMode, setBalanceMode] = useState<"set" | "credit" | "debit">("set");
+  const [balanceAmountInput, setBalanceAmountInput] = useState("");
+  const [balanceReasonInput, setBalanceReasonInput] = useState("");
+  const [balanceRecordLedger, setBalanceRecordLedger] = useState(false);
+
+  const openAdjustBalanceModal = (acc: any, initialMode: "set" | "credit" | "debit" = "set") => {
+    const rawNum = Number(acc?.balance ?? 0);
+    setAdjustBalanceAccount(acc);
+    setBalanceMode(initialMode);
+    setBalanceAmountInput(initialMode === "set" ? (Number.isFinite(rawNum) ? rawNum.toFixed(2) : "0.00") : "");
+    setBalanceReasonInput("");
+    setBalanceRecordLedger(false);
+  };
+
+  const adjustBalanceMutation = useMutation({
+    mutationFn: async () => {
+      if (!adjustBalanceAccount) throw new Error("No account selected");
+      const res = await adminFetch(`/api/admin/accounts/${adjustBalanceAccount.id}/balance`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({
+          mode: balanceMode,
+          amount: balanceAmountInput.trim(),
+          reason: balanceReasonInput.trim() || undefined,
+          recordLedgerEntry: balanceRecordLedger,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to adjust balance");
+      return body;
+    },
+    onSuccess: (body) => {
+      const targetAcc = adjustBalanceAccount;
+      setAdjustBalanceAccount(null);
+      invalidateAll();
+      invalidateAllAdminQueries(queryClient);
+      toast({
+        title: "Account Balance Updated",
+        description: `${accountLabel(targetAcc)}: ${formatBalance(body.previousBalance ?? 0, currency)} → ${formatBalance(body.newBalance ?? 0, currency)}`,
+      });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Balance update failed",
+        description: err?.message || "Could not adjust account balance.",
+        variant: "destructive",
+      }),
+  });
+
   const createAccountMutation = useMutation({
     mutationFn: async () => {
       const res = await adminFetch(`/api/admin/users/${userId}/accounts`, adminKey, {
@@ -626,7 +685,10 @@ export function ClientDetailView({
       if (!res.ok) throw new Error(body?.message || "Failed to delete account");
       return body;
     },
-    onSuccess: (body) => {
+    onSuccess: (body, deletedId) => {
+      if (selectedAccountId === deletedId) {
+        setSelectedAccountId(null);
+      }
       invalidateAll();
       invalidateAllAdminQueries(queryClient);
       notifyAdminDeleteSuccess({
@@ -648,8 +710,8 @@ export function ClientDetailView({
   const [holdingCurPrice, setHoldingCurPrice] = useState("");
 
   const addHoldingMutation = useMutation({
-    mutationFn: async () => {
-      const targetAccId = Number(holdingAccId || data?.accounts?.[0]?.id);
+    mutationFn: async (accountIdOverride?: number) => {
+      const targetAccId = Number(accountIdOverride || holdingAccId || data?.accounts?.[0]?.id);
       if (!targetAccId) throw new Error("Select an account first");
       const res = await adminFetch(`/api/admin/accounts/${targetAccId}/investments`, adminKey, {
         method: "POST",
@@ -1140,7 +1202,10 @@ export function ClientDetailView({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                if (tab.id !== "accounts") setSelectedAccountId(null);
+              }}
               data-testid={`client-detail-tab-${tab.id}`}
               className={`px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 active
@@ -1405,7 +1470,293 @@ export function ClientDetailView({
       )}
 
       {/* ── TAB: ACCOUNTS & HOLDINGS ────────────────────────────────────────── */}
-      {activeTab === "accounts" && (
+      {activeTab === "accounts" && (() => {
+        const openedAccount = selectedAccountId != null
+          ? accounts.find((a) => a.id === selectedAccountId) ?? null
+          : null;
+
+        if (openedAccount) {
+          const accountHoldings = investments.filter((inv) => Number(inv.accountId) === openedAccount.id);
+          const accountHoldingsValue = accountHoldings.reduce(
+            (sum, inv) => sum + Number(inv.shares || 0) * Number(inv.currentPrice || inv.purchasePrice || 0),
+            0,
+          );
+          const accountCash = Number(openedAccount.balance || 0);
+          const accountTransactions = transactions.filter(
+            (t) => Number(t.fromAccountId) === openedAccount.id || Number(t.toAccountId) === openedAccount.id,
+          );
+          const accountEnrollments = fees.enrollments.filter((e) => Number(e.accountId) === openedAccount.id);
+          const accountContracts = fees.contracts.filter((c) => Number(c.accountId) === openedAccount.id);
+          const accountAssessments = fees.assessments.filter((a) => Number(a.accountId) === openedAccount.id);
+
+          return (
+            <div className="space-y-5" data-testid={`admin-account-workspace-${openedAccount.id}`}>
+              {/* Workspace Header */}
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountId(null)}
+                      data-testid="button-back-to-client-accounts"
+                      className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition-colors"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" /> Back to Client Accounts
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="text-lg font-semibold text-white">{accountLabel(openedAccount)}</h3>
+                      <span className="font-mono text-xs text-slate-400">{openedAccount.accountNumber}</span>
+                      <StatusLabel tone={openedAccount.isDemo ? "amber" : "emerald"}>
+                        {openedAccount.isDemo ? "Demo" : openedAccount.accountType}
+                      </StatusLabel>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {user.name} · {openedAccount.accountType} · Currency {currency}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => openAdjustBalanceModal(openedAccount, "set")}
+                      data-testid="button-workspace-adjust-balance"
+                      className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <DollarSign className="w-3.5 h-3.5" /> Change Balance
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingAccount(openedAccount);
+                        setEditAccType(openedAccount.accountType);
+                        setEditAccDisplayName(openedAccount.displayName || "");
+                        setEditAccDemo(Boolean(openedAccount.isDemo));
+                      }}
+                      data-testid="button-workspace-edit-account"
+                      className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <PencilLine className="w-3.5 h-3.5" /> Edit Details
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => deleteAccountMutation.mutate(openedAccount.id)}
+                      data-testid="button-workspace-delete-account"
+                      className="text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 text-xs gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Account Metrics Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-800">
+                  <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
+                    <p className="text-[11px] text-slate-400">Cash Balance</p>
+                    <p
+                      className={`text-base font-semibold font-mono tabular-nums mt-0.5 ${accountCash < 0 ? "text-rose-400" : "text-white"}`}
+                      data-testid={`workspace-account-balance-${openedAccount.id}`}
+                    >
+                      {formatBalance(openedAccount.balance, currency)}
+                    </p>
+                  </div>
+                  <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
+                    <p className="text-[11px] text-slate-400">Holdings Market Value</p>
+                    <p className="text-base font-semibold font-mono tabular-nums text-white mt-0.5">
+                      {formatBalance(accountHoldingsValue, currency)}
+                    </p>
+                  </div>
+                  <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
+                    <p className="text-[11px] text-slate-400">Total Account Value</p>
+                    <p className="text-base font-semibold font-mono tabular-nums text-emerald-300 mt-0.5">
+                      {formatBalance(accountCash + accountHoldingsValue, currency)}
+                    </p>
+                  </div>
+                  <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
+                    <p className="text-[11px] text-slate-400">Account Ledger Entries</p>
+                    <p className="text-base font-semibold font-mono tabular-nums text-white mt-0.5">
+                      {accountTransactions.length}
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              {/* Scoped Holdings for this Account */}
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+                <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-[#C6A15B]" /> Account Holdings ({accountHoldings.length})
+                </h4>
+                <div className="grid gap-2.5 sm:grid-cols-4 items-end bg-slate-950/50 border border-slate-800 p-3 rounded-md">
+                  <Input
+                    placeholder="Symbol (AAPL)"
+                    value={holdingSymbol}
+                    onChange={(e) => setHoldingSymbol(e.target.value)}
+                    className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+                  />
+                  <Input
+                    type="number"
+                    placeholder="Shares"
+                    value={holdingShares}
+                    onChange={(e) => setHoldingShares(e.target.value)}
+                    className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+                  />
+                  <Input
+                    type="number"
+                    placeholder="Cost / Price"
+                    value={holdingBuyPrice}
+                    onChange={(e) => setHoldingBuyPrice(e.target.value)}
+                    className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+                  />
+                  <Button
+                    size="sm"
+                    disabled={!holdingSymbol.trim() || !holdingShares || !holdingBuyPrice || addHoldingMutation.isPending}
+                    onClick={() => addHoldingMutation.mutate(openedAccount.id)}
+                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                  >
+                    Add Holding
+                  </Button>
+                </div>
+                <div className="divide-y divide-slate-800/70 text-xs">
+                  {accountHoldings.length === 0 ? (
+                    <p className="py-4 text-center text-slate-500">No holdings held in this account.</p>
+                  ) : (
+                    accountHoldings.map((inv) => (
+                      <div key={inv.id} className="flex items-center justify-between py-2.5 gap-3">
+                        <div>
+                          <span className="font-mono font-semibold text-white">{inv.symbol}</span>{" "}
+                          <span className="text-slate-400">· {Number(inv.shares).toFixed(4)} shares</span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono tabular-nums text-emerald-300">
+                            {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), currency)}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-rose-400"
+                            onClick={() => deleteHoldingMutation.mutate(inv.id)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              {/* Scoped Transactions for this Account */}
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+                  <h4 className="text-sm font-semibold text-white">Account Transactions ({accountTransactions.length})</h4>
+                </div>
+                <div className="divide-y divide-slate-800/70 text-xs">
+                  {accountTransactions.length === 0 ? (
+                    <p className="p-6 text-center text-slate-500">No transactions recorded for this account.</p>
+                  ) : (
+                    accountTransactions.map((t) => {
+                      const isInbound = Number(t.toAccountId) === openedAccount.id && Number(t.fromAccountId) !== openedAccount.id;
+                      const isOutbound = Number(t.fromAccountId) === openedAccount.id && Number(t.toAccountId) !== openedAccount.id;
+                      return (
+                        <div key={t.id} className="px-5 py-3 flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <p className="text-white truncate">{t.description || t.transactionType}</p>
+                            <p className="font-mono text-[11px] text-slate-400">
+                              #{t.id} · {t.transactionType} · {isInbound ? "Credit" : isOutbound ? "Debit" : "Internal"} ·{" "}
+                              {new Date(t.createdAt).toLocaleDateString()}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className={`font-mono tabular-nums font-semibold ${isInbound ? "text-emerald-300" : isOutbound ? "text-rose-300" : "text-white"}`}>
+                              {isInbound ? "+" : isOutbound ? "-" : ""}
+                              {formatCAD(t.amount)}
+                            </span>
+                            <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
+                              {t.status}
+                            </StatusLabel>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={deleteTransactionMutation.isPending}
+                              onClick={() => {
+                                setReverseTxnBalance(t.status === "completed");
+                                setDeleteTxnTarget({
+                                  id: t.id,
+                                  description: t.description || t.transactionType || `Transaction #${t.id}`,
+                                  amount: t.amount,
+                                  status: t.status,
+                                  transactionType: t.transactionType,
+                                });
+                              }}
+                              data-testid={`button-delete-account-txn-${t.id}`}
+                              aria-label={`Delete transaction #${t.id}`}
+                              className="h-7 px-2 text-[11px] border-rose-500/40 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+
+              {(accountEnrollments.length > 0 || accountContracts.length > 0 || accountAssessments.length > 0) && (
+                <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3 text-xs">
+                  <h4 className="text-sm font-semibold text-white">Account Fee Plans &amp; Assessments</h4>
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <div className="rounded-md border border-slate-800 bg-slate-950/50 p-3 space-y-1.5">
+                      <p className="font-semibold text-slate-300">Fee Enrollments ({accountEnrollments.length})</p>
+                      {accountEnrollments.length === 0 ? (
+                        <p className="text-slate-500">None</p>
+                      ) : (
+                        accountEnrollments.map((e) => (
+                          <div key={e.id} className="text-slate-400">
+                            {e.scheduleName || `Schedule #${e.scheduleId}`} · <span className="text-white">{e.state}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="rounded-md border border-slate-800 bg-slate-950/50 p-3 space-y-1.5">
+                      <p className="font-semibold text-slate-300">Management Contracts ({accountContracts.length})</p>
+                      {accountContracts.length === 0 ? (
+                        <p className="text-slate-500">None</p>
+                      ) : (
+                        accountContracts.map((c) => (
+                          <div key={c.id} className="text-slate-400">
+                            {c.annualRatePercent}% · Min {formatCAD(c.annualMinimum)} · <span className="text-white">{c.state}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="rounded-md border border-slate-800 bg-slate-950/50 p-3 space-y-1.5">
+                      <p className="font-semibold text-slate-300">Fee Assessments ({accountAssessments.length})</p>
+                      {accountAssessments.length === 0 ? (
+                        <p className="text-slate-500">None</p>
+                      ) : (
+                        accountAssessments.slice(0, 8).map((a) => (
+                          <div key={a.id} className="flex justify-between gap-2 text-slate-400">
+                            <span>{a.kind} ({a.period})</span>
+                            <span className="font-mono text-white">{formatCAD(a.total)} · {a.status}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+          );
+        }
+
+        return (
         <div className="space-y-6">
           {/* Open New Account Directly */}
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3">
@@ -1441,29 +1792,57 @@ export function ClientDetailView({
 
           {/* Accounts Table */}
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-white">Client Accounts ({accounts.length})</h3>
+              <span className="text-[11px] text-slate-400">Select any account to open its workspace or adjust balance</span>
             </div>
             <div className="divide-y divide-slate-800/70">
               {accounts.length === 0 ? (
                 <p className="p-6 text-center text-xs text-slate-500">No accounts found.</p>
               ) : (
                 accounts.map((acc) => (
-                  <div key={acc.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 text-xs">
-                    <div>
-                      <div className="font-medium text-white">{accountLabel(acc)}</div>
+                  <div
+                    key={acc.id}
+                    className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 text-xs hover:bg-slate-900/40 transition-colors"
+                    data-testid={`admin-account-row-${acc.id}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountId(acc.id)}
+                      data-testid={`open-account-${acc.id}`}
+                      className="text-left min-w-0 flex-1 group"
+                    >
+                      <div className="font-medium text-white group-hover:text-emerald-300 transition-colors inline-flex items-center gap-1.5">
+                        <span>{accountLabel(acc)}</span>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all" />
+                      </div>
                       <div className="font-mono text-[11px] text-slate-400">
                         {acc.accountNumber} · {acc.accountType} {acc.isDemo ? "· Demo" : ""}
                       </div>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono tabular-nums font-semibold text-white text-sm">
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <span
+                        className={`font-mono tabular-nums font-semibold text-sm mr-1 ${Number(acc.balance || 0) < 0 ? "text-rose-400" : "text-white"}`}
+                        data-testid={`admin-account-balance-${acc.id}`}
+                      >
                         {formatBalance(acc.balance, currency)}
                       </span>
                       <Button
+                        type="button"
                         size="sm"
                         variant="outline"
-                        className="h-7 text-[11px] border-slate-700 text-slate-200"
+                        className="h-7 px-2.5 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                        data-testid={`button-adjust-balance-${acc.id}`}
+                        onClick={() => openAdjustBalanceModal(acc, "set")}
+                      >
+                        Adjust Balance
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-[11px] border-slate-700 text-slate-200 whitespace-nowrap shrink-0"
+                        data-testid={`button-edit-account-${acc.id}`}
                         onClick={() => {
                           setEditingAccount(acc);
                           setEditAccType(acc.accountType);
@@ -1474,9 +1853,11 @@ export function ClientDetailView({
                         Edit
                       </Button>
                       <Button
+                        type="button"
                         size="sm"
                         variant="ghost"
                         className="h-7 px-2 text-rose-400 hover:text-rose-300"
+                        data-testid={`button-delete-account-${acc.id}`}
                         onClick={() => deleteAccountMutation.mutate(acc.id)}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1527,7 +1908,7 @@ export function ClientDetailView({
                 <Button
                   size="sm"
                   disabled={!holdingSymbol.trim() || !holdingShares || !holdingBuyPrice || addHoldingMutation.isPending}
-                  onClick={() => addHoldingMutation.mutate()}
+                  onClick={() => addHoldingMutation.mutate(undefined)}
                   className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
                 >
                   Add Holding
@@ -1577,7 +1958,8 @@ export function ClientDetailView({
             </section>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ── TAB: CARDS & CONTROLS ───────────────────────────────────────────── */}
       {activeTab === "cards" && (
@@ -2507,12 +2889,196 @@ export function ClientDetailView({
               <Switch checked={editAccDemo} onCheckedChange={setEditAccDemo} />
             </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setEditingAccount(null)} className="border-slate-700 text-slate-300">Cancel</Button>
-            <Button size="sm" onClick={() => updateAccountMutation.mutate()} disabled={updateAccountMutation.isPending} className="bg-emerald-600 hover:bg-emerald-500 text-white">
-              Save Account
-            </Button>
+          <DialogFooter className="gap-2 sm:justify-between">
+            {editingAccount ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const target = editingAccount;
+                  setEditingAccount(null);
+                  openAdjustBalanceModal(target, "set");
+                }}
+                className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+              >
+                Change Balance…
+              </Button>
+            ) : <span />}
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setEditingAccount(null)} className="border-slate-700 text-slate-300">Cancel</Button>
+              <Button size="sm" onClick={() => updateAccountMutation.mutate()} disabled={updateAccountMutation.isPending} className="bg-emerald-600 hover:bg-emerald-500 text-white">
+                Save Account
+              </Button>
+            </div>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Manual Account Balance Adjustment Modal */}
+      <Dialog
+        open={Boolean(adjustBalanceAccount)}
+        onOpenChange={(open) => {
+          if (!open && !adjustBalanceMutation.isPending) setAdjustBalanceAccount(null);
+        }}
+      >
+        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-md" data-testid="dialog-adjust-account-balance">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold text-white">
+              <DollarSign className="w-4 h-4 text-emerald-400" />
+              Change Account Balance
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              {adjustBalanceAccount ? `${accountLabel(adjustBalanceAccount)} · ${adjustBalanceAccount.accountNumber}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {adjustBalanceAccount && (() => {
+            const currentBal = Number(adjustBalanceAccount.balance || 0);
+            const cleaned = balanceAmountInput.trim().replace(/[,\s]/g, "");
+            const validNumeric = /^-?\d+(\.\d{1,2})?$/.test(cleaned);
+            const parsedVal = validNumeric ? Number(cleaned) : NaN;
+            const deltaValid =
+              validNumeric &&
+              Number.isFinite(parsedVal) &&
+              ((balanceMode === "set") || parsedVal > 0);
+            const projectedBalance = deltaValid
+              ? balanceMode === "set"
+                ? parsedVal
+                : balanceMode === "credit"
+                  ? currentBal + parsedVal
+                  : currentBal - parsedVal
+              : null;
+            const projectedDelta = projectedBalance !== null ? projectedBalance - currentBal : null;
+
+            return (
+              <div className="space-y-4 py-2 text-xs">
+                <div className="grid grid-cols-3 gap-1.5 rounded-md border border-slate-800 bg-slate-950/60 p-1" role="group" aria-label="Balance adjustment mode">
+                  {(
+                    [
+                      { id: "set", label: "Set Balance" },
+                      { id: "credit", label: "Add (+)" },
+                      { id: "debit", label: "Deduct (-)" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setBalanceMode(opt.id);
+                        if (opt.id === "set") {
+                          setBalanceAmountInput(currentBal.toFixed(2));
+                        } else if (balanceMode === "set") {
+                          setBalanceAmountInput("");
+                        }
+                      }}
+                      data-testid={`button-balance-mode-${opt.id}`}
+                      className={`py-1.5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        balanceMode === opt.id
+                          ? "bg-emerald-600 text-white"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="adjust-balance-amount" className="text-slate-300 font-medium block">
+                    {balanceMode === "set"
+                      ? `New Cash Balance (${currency})`
+                      : balanceMode === "credit"
+                        ? `Amount to Credit (${currency})`
+                        : `Amount to Deduct (${currency})`}
+                  </label>
+                  <Input
+                    id="adjust-balance-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={balanceAmountInput}
+                    onChange={(e) => setBalanceAmountInput(e.target.value)}
+                    placeholder={balanceMode === "set" ? "e.g. 25000.00" : "e.g. 1500.00"}
+                    data-testid="input-adjust-balance-amount"
+                    className="h-9 bg-slate-900 border-slate-700 text-white font-mono tabular-nums"
+                  />
+                </div>
+
+                <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3 space-y-1.5 font-mono text-[11px]">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Current Balance</span>
+                    <span className="tabular-nums text-slate-200">{formatBalance(currentBal, currency)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>Adjustment</span>
+                    <span className={`tabular-nums ${projectedDelta == null ? "text-slate-500" : projectedDelta >= 0 ? "text-emerald-300" : "text-rose-400"}`}>
+                      {projectedDelta == null
+                        ? "—"
+                        : `${projectedDelta >= 0 ? "+" : "-"}${formatBalance(Math.abs(projectedDelta), currency)}`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t border-slate-800 pt-1.5 font-semibold text-xs">
+                    <span className="text-slate-300">Resulting Balance</span>
+                    <span className={`tabular-nums ${projectedBalance == null ? "text-slate-500" : projectedBalance < 0 ? "text-rose-400" : "text-white"}`}>
+                      {projectedBalance == null ? "Invalid input" : formatBalance(projectedBalance, currency)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="adjust-balance-reason" className="text-slate-300 font-medium block">
+                    Audit Reason / Note <span className="text-slate-500 font-normal">(optional)</span>
+                  </label>
+                  <Input
+                    id="adjust-balance-reason"
+                    value={balanceReasonInput}
+                    onChange={(e) => setBalanceReasonInput(e.target.value)}
+                    placeholder="e.g. Initial balance correction or wire settlement"
+                    data-testid="input-adjust-balance-reason"
+                    className="h-9 bg-slate-900 border-slate-700 text-white text-xs"
+                  />
+                </div>
+
+                <label
+                  htmlFor="adjust-balance-record-ledger"
+                  className="flex items-start gap-2.5 rounded-md border border-slate-800 bg-slate-950/60 p-3 text-xs text-slate-300 cursor-pointer"
+                >
+                  <Checkbox
+                    id="adjust-balance-record-ledger"
+                    checked={balanceRecordLedger}
+                    onCheckedChange={(v) => setBalanceRecordLedger(v === true)}
+                    data-testid="checkbox-adjust-balance-ledger"
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Record as a completed transaction entry in the client&apos;s ledger and statement history.
+                  </span>
+                </label>
+
+                <DialogFooter className="gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={adjustBalanceMutation.isPending}
+                    onClick={() => setAdjustBalanceAccount(null)}
+                    className="border-slate-700 text-slate-300"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!deltaValid || adjustBalanceMutation.isPending}
+                    onClick={() => adjustBalanceMutation.mutate()}
+                    data-testid="button-confirm-adjust-balance"
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white"
+                  >
+                    {adjustBalanceMutation.isPending ? "Saving…" : "Save Balance"}
+                  </Button>
+                </DialogFooter>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
