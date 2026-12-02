@@ -1431,6 +1431,261 @@ export function registerAdminControlRoutes(
     }
   });
 
+  app.patch("/api/admin/accounts/:id/balance", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().max(2147483647).safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid account ID" });
+    const accountId = parsedId.data;
+
+    const parseSignedCents = (rawInput: string | number): bigint => {
+      const cleaned = (typeof rawInput === "number" ? String(rawInput) : rawInput).trim().replace(/[,\s]/g, "");
+      const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned);
+      if (!match) {
+        throw new Error("Enter a valid balance amount with up to 2 decimal places");
+      }
+      const negative = Boolean(match[1]);
+      const whole = BigInt(match[2]);
+      const frac = BigInt((match[3] || "").padEnd(2, "0"));
+      const cents = whole * 100n + frac;
+      if (cents > 99_999_999_999_999n) {
+        throw new Error("Amount exceeds permitted maximum");
+      }
+      return negative ? -cents : cents;
+    };
+
+    const formatCents = (cents: bigint): string => {
+      const negative = cents < 0n;
+      const abs = negative ? -cents : cents;
+      const whole = abs / 100n;
+      const frac = (abs % 100n).toString().padStart(2, "0");
+      return `${negative ? "-" : ""}${whole.toString()}.${frac}`;
+    };
+
+    try {
+      const input = z
+        .object({
+          mode: z.enum(["set", "credit", "debit"]).default("set"),
+          amount: z.union([z.number(), z.string()]).transform((val, ctx) => {
+            try {
+              return parseSignedCents(val);
+            } catch (e: any) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: e?.message || "Invalid monetary amount",
+              });
+              return z.NEVER;
+            }
+          }),
+          reason: z.string().trim().max(300).optional(),
+          recordLedgerEntry: z.boolean().optional().default(false),
+        })
+        .strict()
+        .superRefine((data, ctx) => {
+          if ((data.mode === "credit" || data.mode === "debit") && data.amount <= 0n) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["amount"],
+              message: "Adjustment amount must be greater than 0.00",
+            });
+          }
+        })
+        .parse(req.body);
+
+      const reasonText = input.reason?.trim() || "Manual admin balance adjustment";
+      const actor = staffActorLabel(req);
+
+      if (!hasDatabaseConfig) {
+        const existing = memoryAccountsFallback.get(accountId);
+        if (!existing) return res.status(404).json({ message: "Account not found" });
+        const prevCents = parseSignedCents(String(existing.balance ?? "0"));
+        const nextCents =
+          input.mode === "set"
+            ? input.amount
+            : input.mode === "credit"
+              ? prevCents + input.amount
+              : prevCents - input.amount;
+        if (nextCents > 99_999_999_999_999n || nextCents < -99_999_999_999_999n) {
+          return res.status(400).json({ message: "Resulting balance exceeds supported bounds" });
+        }
+        const previousBalance = formatCents(prevCents);
+        const nextBalance = formatCents(nextCents);
+        const deltaStr = formatCents(nextCents - prevCents);
+        const updated = { ...existing, balance: nextBalance };
+        memoryAccountsFallback.set(accountId, updated);
+        await recordComplianceAudit({
+          req,
+          category: "admin_action",
+          action: "admin_manual_balance_adjusted",
+          severity: "warning",
+          actorType: "admin",
+          actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+          actorLabel: actor,
+          targetUserId: Number(existing.userId),
+          metadata: {
+            accountId,
+            mode: input.mode,
+            previousBalance,
+            newBalance: nextBalance,
+            delta: deltaStr,
+            reason: reasonText,
+            recordLedgerEntry: input.recordLedgerEntry,
+          },
+        });
+        return res.json({
+          ok: true,
+          account: updated,
+          previousBalance,
+          newBalance: nextBalance,
+          delta: deltaStr,
+          ledgerTransactionId: null,
+        });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: [acc] } = await client.query(
+          `SELECT a.id, a.user_id AS "userId", a.account_number AS "accountNumber",
+                  a.account_type AS "accountType", a.display_name AS "displayName",
+                  a.balance::text AS balance, a.is_demo AS "isDemo",
+                  u.client_ref AS "clientRef"
+           FROM accounts a
+           LEFT JOIN users u ON u.id = a.user_id
+           WHERE a.id = $1
+           FOR UPDATE OF a`,
+          [accountId],
+        );
+        if (!acc) {
+          await client.query("ROLLBACK");
+          return res.status(404).json({ message: "Account not found" });
+        }
+
+        const prevCents = parseSignedCents(String(acc.balance ?? "0"));
+        const nextCents =
+          input.mode === "set"
+            ? input.amount
+            : input.mode === "credit"
+              ? prevCents + input.amount
+              : prevCents - input.amount;
+
+        if (nextCents > 99_999_999_999_999n || nextCents < -99_999_999_999_999n) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({ message: "Resulting balance exceeds supported numeric bounds" });
+        }
+
+        const previousBalance = formatCents(prevCents);
+        const nextBalance = formatCents(nextCents);
+        const deltaCents = nextCents - prevCents;
+        const deltaStr = formatCents(deltaCents);
+
+        const { rows: [updated] } = await client.query(
+          `UPDATE accounts
+           SET balance = $2::numeric
+           WHERE id = $1
+           RETURNING id, account_number AS "accountNumber", user_id AS "userId",
+                     account_type AS "accountType", display_name AS "displayName",
+                     balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
+          [accountId, nextBalance],
+        );
+
+        let ledgerTransactionId: number | null = null;
+        if (input.recordLedgerEntry && deltaCents !== 0n) {
+          const isCredit = deltaCents > 0n;
+          const absDeltaStr = formatCents(isCredit ? deltaCents : -deltaCents);
+          const staffId = req.adminStaff ? Number(req.adminStaff.id) : null;
+          const { rows: [txnRow] } = await client.query(
+            `INSERT INTO transactions (
+               from_account_id, to_account_id, amount, description, transaction_type, status,
+               entry_origin, created_by_staff_id, created_by_staff_name,
+               approved_by_staff_id, approved_by_staff_name, approved_at,
+               audit_reason, admin_notes, is_demo
+             ) VALUES (
+               $1, $2, $3::numeric, $4, $5, 'completed',
+               'staff', $6, $7,
+               $6, $7, NOW(),
+               $8, $9, false
+             )
+             RETURNING id`,
+            [
+              isCredit ? null : accountId,
+              isCredit ? accountId : null,
+              absDeltaStr,
+              reasonText,
+              isCredit ? "transfer" : "withdrawal",
+              staffId,
+              actor,
+              reasonText,
+              `Manual admin balance adjustment (${previousBalance} -> ${nextBalance})`,
+            ],
+          );
+          ledgerTransactionId = Number(txnRow.id);
+          await client.query(`SELECT record_cash_posting($1, $2)`, [ledgerTransactionId, accountId]);
+          await client.query(
+            `INSERT INTO transaction_audit_trail (
+               transaction_id, entry_origin, action, actor_type, actor_staff_id, actor_name, reason, metadata
+             ) VALUES ($1, 'staff', 'manual_balance_adjusted', 'staff', $2, $3, $4, $5)`,
+            [
+              ledgerTransactionId,
+              staffId,
+              actor,
+              reasonText,
+              JSON.stringify({
+                accountId,
+                mode: input.mode,
+                previousBalance,
+                newBalance: nextBalance,
+                delta: deltaStr,
+              }),
+            ],
+          );
+        }
+
+        await client.query("COMMIT");
+
+        await recordComplianceAudit({
+          req,
+          category: "admin_action",
+          action: "admin_manual_balance_adjusted",
+          severity: "warning",
+          actorType: "admin",
+          actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+          actorLabel: actor,
+          targetUserId: Number(acc.userId),
+          targetClientRef: acc.clientRef || null,
+          metadata: {
+            accountId,
+            accountNumber: acc.accountNumber,
+            mode: input.mode,
+            previousBalance,
+            newBalance: nextBalance,
+            delta: deltaStr,
+            reason: reasonText,
+            recordLedgerEntry: input.recordLedgerEntry,
+            ledgerTransactionId,
+          },
+        });
+
+        return res.json({
+          ok: true,
+          account: updated,
+          previousBalance,
+          newBalance: nextBalance,
+          delta: deltaStr,
+          ledgerTransactionId,
+        });
+      } catch (txErr) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid balance adjustment" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update account balance" });
+    }
+  });
+
   // ─── Admin Investment Holdings CRUD ─────────────────────────────────────────
   app.get("/api/admin/investments", requireAdmin, async (_req, res) => {
     try {
