@@ -21,6 +21,7 @@ import { balanceCurrencyLabel, clientBalanceCurrency, formatBalance, transaction
 import { transactionDate } from "../../shared/account-display";
 import { DEFAULT_CLIENT_FEATURE_FLAGS, DEFAULT_CLIENT_NOTICE, DEFAULT_PLATFORM_SETTINGS, resolveEffectiveFeatures } from "../../shared/client-controls";
 import { DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, MANAGEMENT_TERMS, type ClientFees, type ClientFeeSummary, type FeeOverview, type FeePreview } from "../../shared/fees";
+import { buildOEmbedPayload, injectDynamicBrandAndSeo, resolveRequestOrigin } from "../meta-tags";
 
 const settings = { enabled: false, timeZone: "America/Toronto" };
 const schedule = {
@@ -1067,6 +1068,37 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(dashHtml.includes('data-testid="section-dashboard-live-markets"'));
     assert(dashHtml.includes("S&amp;P 500"));
     assert.equal(displayedValue(dashHtml, "text-investment-value"), "CAD $300.00");
+  });
+
+  it("injects rich bank overview, logo tags, oEmbed link, and shared host origin for messaging & email previews", async () => {
+    const fakeReq = {
+      protocol: "https",
+      originalUrl: "/",
+      path: "/",
+      query: { url: "https://ais-pre-public.example.app/" },
+      get(header: string) {
+        const key = header.toLowerCase();
+        if (key === "x-forwarded-host" || key === "host") return "ais-pre-public.example.app";
+        if (key === "x-forwarded-proto") return "https";
+        return undefined;
+      },
+    } as any;
+
+    assert.equal(resolveRequestOrigin(fakeReq), "https://ais-pre-public.example.app");
+
+    const sampleHtml = `<!DOCTYPE html><html lang="en" data-site-theme="swiss-navy"><head><!-- VERITAS_META_START --><!-- VERITAS_META_END --></head><body></body></html>`;
+    const rendered = await injectDynamicBrandAndSeo(sampleHtml, fakeReq);
+    assert(rendered.includes('property="og:image" content="https://ais-pre-public.example.app/og/veritas-share-'));
+    assert(rendered.includes('property="og:logo" content="https://ais-pre-public.example.app/icons/veritas-512-'));
+    assert(rendered.includes('rel="icon" type="image/png" sizes="192x192" href="https://ais-pre-public.example.app/icons/veritas-192-'));
+    assert(rendered.includes('rel="alternate" type="application/json+oembed"'));
+    assert(rendered.includes("BankOrCreditUnion"));
+    assert(rendered.includes("global private bank offering multi-currency accounts"));
+
+    const oembed = await buildOEmbedPayload(fakeReq);
+    assert.equal(oembed.type, "link");
+    assert(oembed.thumbnail_url.startsWith("https://ais-pre-public.example.app/og/veritas-share-"));
+    assert(oembed.description.includes("global private bank"));
   });
 });
 
