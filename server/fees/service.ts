@@ -1,10 +1,13 @@
 import type { Pool, PoolClient } from "pg";
 import { createHash } from "node:crypto";
 import {
-  BILLING_TIME_ZONE, billingToday, centsToMoney, feeAcceptanceInput, feeOfferInput, feeScheduleInput,
+  BILLING_TIME_ZONE, DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, OVERDRAFT_FEE_TERMS,
+  billingToday, centsToMoney, feeAcceptanceInput, feeOfferInput, feeScheduleInput,
+  feeSettingsUpdateInput, enforceAccountsInput, accountMaintenanceControlInput,
   availableCashCents, firstPeriodOnOrAfter, moneyToCents, periodDate, validateBillingDate,
   annualDate, managementFee, managementOfferInput, managementValuationInput,
-  type ClientFees, type ClientFeeSummary, type ClientAccountSnapshot, type FeeAssessment, type FeeEnrollment, type FeeOverview, type FeePreview,
+  type ClientFees, type ClientFeeSummary, type ClientAccountSnapshot, type EnforceAccountsResult,
+  type FeeAssessment, type FeeEnrollment, type FeeOverview, type FeePreview, type FeeSettings,
   type ManagementContract,
 } from "../../shared/fees";
 
@@ -22,6 +25,15 @@ type EnrollmentRow = {
   first_charge_date: string; next_period: number; accepted_at: Date | null;
 };
 type ContractRow = EnrollmentRow & { opening_date: string; annual_minimum: string; annual_rate_percent: string };
+type FeeSettingsRow = {
+  enabled: boolean;
+  time_zone: string;
+  enforce_all_accounts: boolean;
+  allow_overdraft: boolean;
+  auto_enroll_new_accounts: boolean;
+  charge_on_opening_day: boolean;
+  default_schedule_id: number | null;
+};
 // Preserve fractional-cent ledger precision when reporting current debt.
 function exactAdd(a: string, b: string): string {
   if (![a,b].every(v => /^-?\d+(\.\d+)?$/.test(v))) throw new FeeError("Cash ledger balance is not a finite decimal",409);
@@ -63,6 +75,22 @@ export class FeeService {
     const { rows: [s] } = await c.query("SELECT enabled FROM fee_settings WHERE id=1");
     if (!s?.enabled) throw new FeeError("Fee processing is disabled");
   }
+  private async readSettings(source: Pool | PoolClient = this.pool): Promise<FeeSettingsRow> {
+    const { rows: [s] } = await source.query(
+      `SELECT enabled, time_zone, enforce_all_accounts, allow_overdraft,
+              auto_enroll_new_accounts, charge_on_opening_day, default_schedule_id
+       FROM fee_settings WHERE id=1`,
+    );
+    return s || {
+      enabled: false,
+      time_zone: BILLING_TIME_ZONE,
+      enforce_all_accounts: true,
+      allow_overdraft: true,
+      auto_enroll_new_accounts: true,
+      charge_on_opening_day: true,
+      default_schedule_id: null,
+    };
+  }
   private async enrollments(userId?: number, accountId?: number): Promise<FeeEnrollment[]> {
     const { rows } = await this.pool.query(`SELECT e.*, row_to_json(s.*)::jsonb || jsonb_build_object('total',s.total::text) AS schedule, COALESCE(a.display_name,a.account_type) AS account_name,
       u.name AS user_name FROM fee_enrollments e JOIN fee_schedules s ON s.id=e.schedule_id
@@ -83,18 +111,52 @@ export class FeeService {
   }
   async overview(): Promise<FeeOverview> {
     const [settings, schedules, enrollments, assessments, audit, accounts, contracts, valuations] = await Promise.all([
-      this.pool.query("SELECT enabled,time_zone FROM fee_settings WHERE id=1"),
+      this.readSettings(),
       this.pool.query("SELECT * FROM fee_schedules ORDER BY version DESC"),
       this.enrollments(),
       this.pool.query("SELECT * FROM fee_assessments ORDER BY id DESC LIMIT 500"),
       this.pool.query("SELECT * FROM fee_audit ORDER BY id DESC LIMIT 100"),
-      this.pool.query("SELECT a.*,u.name AS user_name FROM accounts a JOIN users u ON u.id=a.user_id ORDER BY a.id"),
+      this.pool.query(`
+        SELECT a.*, u.name AS user_name,
+          e.id AS enrollment_id,
+          e.state AS enrollment_state,
+          e.schedule_id AS enrollment_schedule_id,
+          e.first_charge_date,
+          e.next_period,
+          s.funding AS enrollment_funding,
+          s.name AS enrollment_schedule_name,
+          s.total::text AS enrollment_total
+        FROM accounts a
+        JOIN users u ON u.id=a.user_id
+        LEFT JOIN LATERAL (
+          SELECT fe.*
+          FROM fee_enrollments fe
+          WHERE fe.account_id=a.id
+          ORDER BY (fe.state <> 'ended') DESC, fe.id DESC
+          LIMIT 1
+        ) e ON TRUE
+        LEFT JOIN fee_schedules s ON s.id=e.schedule_id
+        ORDER BY a.id
+      `),
       this.contracts(),
       this.pool.query("SELECT * FROM management_valuations ORDER BY id DESC"),
     ]);
-    return { settings: camel(settings.rows[0]), schedules: schedules.rows.map(camel),
-      enrollments, assessments: assessments.rows.map(camel), audit: audit.rows.map(camel),
-      accounts: accounts.rows.map(camel), contracts, valuations: valuations.rows.map(camel) } as FeeOverview;
+    return {
+      settings: camel(settings) as unknown as FeeSettings,
+      schedules: schedules.rows.map(camel),
+      enrollments,
+      assessments: assessments.rows.map(camel),
+      audit: audit.rows.map(camel),
+      accounts: accounts.rows.map(row => {
+        const mapped = camel(row) as any;
+        mapped.nextChargeDate = row.enrollment_state === "active" && row.first_charge_date
+          ? periodDate(row.first_charge_date, row.next_period ?? 0)
+          : null;
+        return mapped;
+      }),
+      contracts,
+      valuations: valuations.rows.map(camel),
+    } as FeeOverview;
   }
   async clientView(userId: number, accountId: number): Promise<ClientFees> {
     const { rows } = await this.pool.query("SELECT id,balance FROM accounts WHERE id=$1 AND user_id=$2", [accountId, userId]);
@@ -103,12 +165,12 @@ export class FeeService {
       this.enrollments(userId, accountId),
       this.pool.query(`SELECT f.* FROM fee_assessments f JOIN accounts a ON a.id=f.account_id
         WHERE a.user_id=$1 AND a.id=$2 ORDER BY f.due_date DESC,f.id DESC`, [userId, accountId]),
-      this.pool.query("SELECT enabled,time_zone FROM fee_settings WHERE id=1"),
+      this.readSettings(),
       this.contracts(userId, accountId),
       this.pool.query(`SELECT v.* FROM management_valuations v JOIN management_contracts m ON m.id=v.contract_id
         WHERE m.user_id=$1 AND m.account_id=$2 ORDER BY v.id DESC`, [userId, accountId]),
     ]);
-    return { enrollments, assessments: assessments.rows.map(camel), settings: camel(settings.rows[0]), contracts,
+    return { enrollments, assessments: assessments.rows.map(camel), settings: camel(settings) as unknown as FeeSettings, contracts,
       valuations: valuations.rows.map(camel), balance: rows[0].balance } as ClientFees;
   }
   async clientAccountSnapshot(userId: number): Promise<ClientAccountSnapshot> {
@@ -216,10 +278,44 @@ export class FeeService {
     });
   }
   async settings(enabled: boolean) {
+    return this.settingsUpdate({ enabled, confirmed: true });
+  }
+  async settingsUpdate(input: unknown): Promise<FeeSettings> {
+    const data = feeSettingsUpdateInput.parse(input);
     return this.atomic(async c => {
-      await c.query("UPDATE fee_settings SET enabled=$1 WHERE id=1", [enabled]);
-      await this.audit(c, "admin", "processing_settings", { enabled });
-      return { enabled, timeZone: BILLING_TIME_ZONE };
+      if (data.defaultScheduleId !== undefined && data.defaultScheduleId !== null) {
+        const { rows: [sch] } = await c.query("SELECT id FROM fee_schedules WHERE id=$1", [data.defaultScheduleId]);
+        if (!sch) throw new FeeError("Selected default maintenance schedule not found", 404);
+      }
+      const current = await this.readSettings(c);
+      const next = {
+        enabled: data.enabled ?? current.enabled,
+        enforceAllAccounts: data.enforceAllAccounts ?? current.enforce_all_accounts,
+        allowOverdraft: data.allowOverdraft ?? current.allow_overdraft,
+        autoEnrollNewAccounts: data.autoEnrollNewAccounts ?? current.auto_enroll_new_accounts,
+        chargeOnOpeningDay: data.chargeOnOpeningDay ?? current.charge_on_opening_day,
+        defaultScheduleId: data.defaultScheduleId !== undefined ? data.defaultScheduleId : current.default_schedule_id,
+      };
+      await c.query(
+        `UPDATE fee_settings
+         SET enabled=$1,
+             enforce_all_accounts=$2,
+             allow_overdraft=$3,
+             auto_enroll_new_accounts=$4,
+             charge_on_opening_day=$5,
+             default_schedule_id=$6
+         WHERE id=1`,
+        [
+          next.enabled,
+          next.enforceAllAccounts,
+          next.allowOverdraft,
+          next.autoEnrollNewAccounts,
+          next.chargeOnOpeningDay,
+          next.defaultScheduleId,
+        ],
+      );
+      await this.audit(c, "admin", "processing_settings", next);
+      return { ...next, timeZone: BILLING_TIME_ZONE };
     });
   }
   private async managementContract(c: PoolClient, id: number, userId?: number): Promise<ContractRow> {
@@ -372,9 +468,15 @@ export class FeeService {
       const result = await c.query(`UPDATE accounts SET balance=balance-$2::numeric WHERE id=$1 AND ($3::boolean OR balance >= $2::numeric) RETURNING id`,
         [e.account_id, assessment.total, assessment.funding === "fee_overdraft"]);
       if (result.rows.length) {
-        const { rows: [transaction] } = await c.query(`INSERT INTO transactions(from_account_id,amount,description,transaction_type,status,is_demo)
-          VALUES($1,$2,$3,'fee','completed',false) RETURNING id`,
-          [e.account_id, assessment.total, `CAD ${assessment.kind === "management" ? "annual discretionary-management fee" : "monthly service fee"} · ${assessment.due_date} · Assessment ${assessment.id} · ${assessment.funding === "fee_overdraft" ? "Authorized fee overdraft" : "Available cash"}`]);
+        const isHistoricalPeriod = typeof assessment.due_date === "string" && assessment.due_date < this.today();
+        const txQuery = isHistoricalPeriod
+          ? `INSERT INTO transactions(from_account_id,amount,description,transaction_type,status,is_demo,created_at)
+             VALUES($1,$2,$3,'fee','completed',false,($4::date + time '12:00:00') AT TIME ZONE 'America/Toronto') RETURNING id`
+          : `INSERT INTO transactions(from_account_id,amount,description,transaction_type,status,is_demo,created_at)
+             VALUES($1,$2,$3,'fee','completed',false,$4::timestamptz) RETURNING id`;
+        const txTimestamp = isHistoricalPeriod ? assessment.due_date : this.now().toISOString();
+        const { rows: [transaction] } = await c.query(txQuery,
+          [e.account_id, assessment.total, `CAD ${assessment.kind === "management" ? "annual discretionary-management fee" : "monthly service fee"} · ${assessment.due_date} · Assessment ${assessment.id} · ${assessment.funding === "fee_overdraft" ? "Authorized fee overdraft" : "Available cash"}`, txTimestamp]);
         transactionId = transaction.id; status = "paid"; message = "";
         await c.query("SELECT record_cash_posting($1::integer,$2::integer)", [transaction.id, e.account_id]);
       }
@@ -457,5 +559,507 @@ export class FeeService {
       await this.audit(c, "admin", "assessment_refunded", { reason, refundTransactionId: t.id, originalTransactionId: a.transaction_id, total: a.total }, a.enrollment_id ?? undefined, id, a.contract_id ?? undefined);
       return camel(row);
     });
+  }
+
+  private acceptedAtForFirstCharge(firstChargeDate: string): Date {
+    // 16:00 UTC corresponds to 11:00 EST / 12:00 EDT in America/Toronto, guaranteeing the same Toronto calendar date.
+    const noonUtc = new Date(`${firstChargeDate}T16:00:00.000Z`);
+    return noonUtc.getTime() <= this.now().getTime() ? noonUtc : this.now();
+  }
+
+  private async resolveTargetSchedule(
+    c: PoolClient,
+    settings: FeeSettingsRow,
+    preferredScheduleId?: number,
+    preferredFunding?: "cash_only" | "fee_overdraft",
+  ) {
+    if (preferredScheduleId !== undefined) {
+      const { rows: [explicit] } = await c.query("SELECT * FROM fee_schedules WHERE id=$1", [preferredScheduleId]);
+      if (!explicit) throw new FeeError("Schedule not found", 404);
+      if (!preferredFunding || explicit.funding === preferredFunding) return explicit;
+    }
+    const desiredFunding: "cash_only" | "fee_overdraft" = preferredFunding ?? (settings.allow_overdraft ? "fee_overdraft" : "cash_only");
+    if (settings.default_schedule_id) {
+      const { rows: [def] } = await c.query("SELECT * FROM fee_schedules WHERE id=$1", [settings.default_schedule_id]);
+      if (def && def.funding === desiredFunding) return def;
+    }
+    const { rows: [matching] } = await c.query("SELECT * FROM fee_schedules WHERE funding=$1 ORDER BY version DESC LIMIT 1", [desiredFunding]);
+    if (matching) return matching;
+    const { rows: [latest] } = await c.query("SELECT * FROM fee_schedules ORDER BY version DESC LIMIT 1");
+    const components = latest?.components ?? DEFAULT_FEE_COMPONENTS;
+    const total = latest?.total ?? "363.64";
+    const terms = desiredFunding === "fee_overdraft" ? OVERDRAFT_FEE_TERMS : DEFAULT_FEE_TERMS;
+    const name = desiredFunding === "fee_overdraft" ? "Mandatory account maintenance plan" : "Monthly service plan";
+    const { rows: [created] } = await c.query(
+      `INSERT INTO fee_schedules(name,version,components,total,terms,funding)
+       SELECT $1,COALESCE(MAX(version),0)+1,$2::jsonb,$3,$4,$5 FROM fee_schedules RETURNING *`,
+      [name, JSON.stringify(components), total, terms, desiredFunding],
+    );
+    return created;
+  }
+
+  private async earliestAvailableStart(c: PoolClient, accountId: number): Promise<string> {
+    const { rows: assessedPeriods } = await c.query(
+      `SELECT e.first_charge_date, a.period
+       FROM fee_assessments a
+       JOIN fee_enrollments e ON e.id = a.enrollment_id
+       WHERE a.account_id = $1`,
+      [accountId],
+    );
+    return assessedPeriods.reduce((latest, row) => {
+      const end = periodDate(row.first_charge_date, row.period + 1);
+      return end > latest ? end : latest;
+    }, "");
+  }
+
+  private async settleEnrollmentDuePeriods(c: PoolClient, e: EnrollmentRow, schedule: any, actor: string): Promise<FeeAssessment[]> {
+    const settled: FeeAssessment[] = [];
+    let p = e.next_period;
+    for (let n = 0; n < 120 && periodDate(e.first_charge_date, p) <= this.today(); n++, p++) {
+      const { rows: [assessment] } = await c.query(
+        `INSERT INTO fee_assessments(enrollment_id,account_id,period,due_date,components,total,status,funding)
+         VALUES($1,$2,$3,$4,$5::jsonb,$6,'unpaid',$7) ON CONFLICT(enrollment_id,period) DO NOTHING RETURNING *`,
+        [e.id, e.account_id, p, periodDate(e.first_charge_date, p), JSON.stringify(schedule.components), schedule.total, schedule.funding],
+      );
+      if (assessment) settled.push(await this.settle(c, e, assessment, actor));
+    }
+    if (p !== e.next_period) {
+      await c.query("UPDATE fee_enrollments SET next_period=$2 WHERE id=$1", [e.id, p]);
+    }
+    return settled;
+  }
+
+  async enrollNewAccountIfConfigured(
+    accountId: number,
+    options?: { force?: boolean; scheduleId?: number; firstChargeDate?: string },
+  ): Promise<{ enrollment: FeeEnrollment | null; assessments: FeeAssessment[] }> {
+    return this.atomic(async c => {
+      const settings = await this.readSettings(c);
+      if (!options?.force && !settings.auto_enroll_new_accounts && !settings.enforce_all_accounts) {
+        return { enrollment: null, assessments: [] };
+      }
+      const { rows: [account] } = await c.query("SELECT * FROM accounts WHERE id=$1 FOR UPDATE", [accountId]);
+      if (!account) return { enrollment: null, assessments: [] };
+      if (account.maintenance_fee_exempt && !options?.force) return { enrollment: null, assessments: [] };
+
+      const { rows: existing } = await c.query("SELECT id FROM fee_enrollments WHERE account_id=$1 AND state<>'ended' FOR UPDATE", [accountId]);
+      if (existing.length) return { enrollment: null, assessments: [] };
+
+      const schedule = await this.resolveTargetSchedule(c, settings, options?.scheduleId);
+      let firstChargeDate = options?.firstChargeDate ?? (settings.charge_on_opening_day ? this.today() : periodDate(this.today(), 1));
+      const earliest = await this.earliestAvailableStart(c, accountId);
+      if (earliest && firstChargeDate < earliest) firstChargeDate = earliest;
+      const acceptedAt = this.acceptedAtForFirstCharge(firstChargeDate);
+
+      const { rows: [row] } = await c.query(
+        `INSERT INTO fee_enrollments(account_id,user_id,schedule_id,state,first_charge_date,next_period,accepted_at,accepted_by)
+         VALUES($1,$2,$3,'active',$4,0,$5,$2) RETURNING *`,
+        [account.id, account.user_id, schedule.id, firstChargeDate, acceptedAt],
+      );
+      await this.audit(c, "system", "auto_enrolled_on_opening", {
+        accountId: account.id,
+        scheduleId: schedule.id,
+        funding: schedule.funding,
+        firstChargeDate,
+        chargeOnOpeningDay: settings.charge_on_opening_day,
+      }, row.id);
+
+      let assessments: FeeAssessment[] = [];
+      if (settings.enabled && firstChargeDate <= this.today()) {
+        assessments = await this.settleEnrollmentDuePeriods(c, row, schedule, "system");
+      }
+      return {
+        enrollment: {
+          ...camel(row),
+          schedule: camel(schedule),
+          accountName: account.display_name || account.account_type,
+          nextChargeDate: periodDate(row.first_charge_date, assessments.length),
+        } as FeeEnrollment,
+        assessments,
+      };
+    });
+  }
+
+  async enforceAccounts(actor: string, input: unknown): Promise<EnforceAccountsResult> {
+    const data = enforceAccountsInput.parse(input);
+    return this.atomic(async c => {
+      let settings = await this.readSettings(c);
+      if (data.runImmediately && !settings.enabled && actor !== "system_startup") {
+        await c.query("UPDATE fee_settings SET enabled=TRUE WHERE id=1");
+        settings = await this.readSettings(c);
+        await this.audit(c, actor, "processing_settings", { enabled: true, reason: "Enabled during mandatory maintenance enforcement" });
+      }
+      const schedule = await this.resolveTargetSchedule(c, settings, data.scheduleId, data.funding);
+      const { rows: targetAccounts } = await c.query(
+        `SELECT * FROM accounts
+         WHERE ($1::integer[] IS NULL OR id = ANY($1::integer[]))
+         ORDER BY id FOR UPDATE`,
+        [data.accountIds && data.accountIds.length ? data.accountIds : null],
+      );
+      const { rows: correctedRows } = await c.query(
+        `SELECT DISTINCT (detail->>'trustAccountId')::integer AS id
+         FROM fee_audit
+         WHERE action='fictional_legacy_trust_fees_corrected' AND detail ? 'trustAccountId'`,
+      );
+      const protectedLegacyIds = new Set<number>(correctedRows.map(r => Number(r.id)).filter(Number.isInteger));
+
+      let enrolledCount = 0;
+      let upgradedCount = 0;
+      let retriedUnpaidCount = 0;
+      const results: FeeAssessment[] = [];
+
+      for (const account of targetAccounts) {
+        if (account.maintenance_fee_exempt) continue;
+        if ((!data.accountIds || !data.accountIds.length) && protectedLegacyIds.has(account.id)) continue;
+
+        const { rows: [currentEnrollment] } = await c.query(
+          "SELECT * FROM fee_enrollments WHERE account_id=$1 AND state<>'ended' FOR UPDATE",
+          [account.id],
+        );
+
+        const openingDate = billingToday(account.created_at ? new Date(account.created_at) : this.now());
+        const defaultFirstDate = data.firstChargeDate
+          ? data.firstChargeDate
+          : data.backfillFromOpening
+            ? (settings.charge_on_opening_day ? openingDate : periodDate(openingDate, 1))
+            : (settings.charge_on_opening_day ? this.today() : periodDate(this.today(), 1));
+
+        let activeEnrollment: EnrollmentRow | null = null;
+
+        if (currentEnrollment) {
+          const { rows: [currentSchedule] } = await c.query("SELECT * FROM fee_schedules WHERE id=$1", [currentEnrollment.schedule_id]);
+          if (currentEnrollment.state === "offered") {
+            let safeDate = defaultFirstDate;
+            const earliest = await this.earliestAvailableStart(c, account.id);
+            if (earliest && safeDate < earliest) safeDate = earliest;
+            const acceptedAt = this.acceptedAtForFirstCharge(safeDate);
+            const { rows: [updated] } = await c.query(
+              `UPDATE fee_enrollments
+               SET state='active', schedule_id=$2, first_charge_date=$3, next_period=0, accepted_at=$4, accepted_by=$5
+               WHERE id=$1 RETURNING *`,
+              [currentEnrollment.id, schedule.id, safeDate, acceptedAt, account.user_id],
+            );
+            activeEnrollment = updated;
+            enrolledCount++;
+            await this.audit(c, actor, "mandatory_maintenance_enforced", {
+              accountId: account.id, previousState: "offered", scheduleId: schedule.id, funding: schedule.funding, firstChargeDate: safeDate,
+            }, updated.id);
+          } else if (
+            currentEnrollment.state === "active" &&
+            data.upgradeExistingCashOnly &&
+            currentSchedule &&
+            currentSchedule.id !== schedule.id &&
+            ((currentSchedule.funding !== "fee_overdraft" && schedule.funding === "fee_overdraft") || data.scheduleId !== undefined || data.funding !== undefined)
+          ) {
+            let nextDate = periodDate(currentEnrollment.first_charge_date, currentEnrollment.next_period);
+            const earliest = await this.earliestAvailableStart(c, account.id);
+            if (earliest && nextDate < earliest) nextDate = earliest;
+            await c.query("UPDATE fee_enrollments SET state='ended' WHERE id=$1", [currentEnrollment.id]);
+            const acceptedAt = this.acceptedAtForFirstCharge(nextDate);
+            const { rows: [created] } = await c.query(
+              `INSERT INTO fee_enrollments(account_id,user_id,schedule_id,state,first_charge_date,next_period,accepted_at,accepted_by)
+               VALUES($1,$2,$3,'active',$4,0,$5,$2) RETURNING *`,
+              [account.id, account.user_id, schedule.id, nextDate, acceptedAt],
+            );
+            activeEnrollment = created;
+            upgradedCount++;
+            await this.audit(c, actor, "enrollment_upgraded_to_maintenance", {
+              accountId: account.id, previousEnrollmentId: currentEnrollment.id, previousScheduleId: currentSchedule.id,
+              newScheduleId: schedule.id, funding: schedule.funding, nextChargeDate: nextDate,
+            }, created.id);
+
+            if (schedule.funding === "fee_overdraft" && data.runImmediately && settings.enabled) {
+              const { rows: unpaid } = await c.query(
+                `UPDATE fee_assessments
+                 SET funding='fee_overdraft'
+                 WHERE account_id=$1 AND enrollment_id=$2 AND kind='monthly' AND status='unpaid'
+                 RETURNING *`,
+                [account.id, currentEnrollment.id],
+              );
+              for (const assessment of unpaid) {
+                const settled = await this.settle(c, currentEnrollment, assessment, actor);
+                results.push(settled);
+                if (settled.status === "paid") retriedUnpaidCount++;
+              }
+            }
+          } else if (currentEnrollment.state === "paused" && data.includePausedOrEnded) {
+            const nextPeriod = Math.max(currentEnrollment.next_period, firstPeriodOnOrAfter(currentEnrollment.first_charge_date, this.today()));
+            const { rows: [resumed] } = await c.query(
+              "UPDATE fee_enrollments SET state='active', next_period=$2 WHERE id=$1 RETURNING *",
+              [currentEnrollment.id, nextPeriod],
+            );
+            activeEnrollment = resumed;
+            enrolledCount++;
+            await this.audit(c, actor, "enrollment_active", { previousState: "paused", nextPeriod, enforced: true }, resumed.id);
+          } else if (currentEnrollment.state === "active") {
+            activeEnrollment = currentEnrollment;
+          }
+        } else {
+          const { rows: priorEnded } = await c.query(
+            "SELECT id FROM fee_enrollments WHERE account_id=$1 AND state='ended' LIMIT 1",
+            [account.id],
+          );
+          if (priorEnded.length && !data.includePausedOrEnded) continue;
+          let safeDate = defaultFirstDate;
+          const earliest = await this.earliestAvailableStart(c, account.id);
+          if (earliest && safeDate < earliest) safeDate = earliest;
+          const acceptedAt = this.acceptedAtForFirstCharge(safeDate);
+          const { rows: [created] } = await c.query(
+            `INSERT INTO fee_enrollments(account_id,user_id,schedule_id,state,first_charge_date,next_period,accepted_at,accepted_by)
+             VALUES($1,$2,$3,'active',$4,0,$5,$2) RETURNING *`,
+            [account.id, account.user_id, schedule.id, safeDate, acceptedAt],
+          );
+          activeEnrollment = created;
+          enrolledCount++;
+          await this.audit(c, actor, "mandatory_maintenance_enforced", {
+            accountId: account.id, scheduleId: schedule.id, funding: schedule.funding, firstChargeDate: safeDate,
+            backfillFromOpening: data.backfillFromOpening,
+          }, created.id);
+        }
+
+        if (activeEnrollment && data.runImmediately && settings.enabled) {
+          const { rows: [activeSchedule] } = await c.query("SELECT * FROM fee_schedules WHERE id=$1", [activeEnrollment.schedule_id]);
+          if (activeSchedule) {
+            if (activeSchedule.funding === "fee_overdraft") {
+              const { rows: unpaid } = await c.query(
+                `UPDATE fee_assessments
+                 SET funding='fee_overdraft'
+                 WHERE account_id=$1 AND enrollment_id=$2 AND kind='monthly' AND status='unpaid'
+                 RETURNING *`,
+                [account.id, activeEnrollment.id],
+              );
+              for (const assessment of unpaid) {
+                const settled = await this.settle(c, activeEnrollment, assessment, actor);
+                results.push(settled);
+                if (settled.status === "paid") retriedUnpaidCount++;
+              }
+            }
+            const dueAssessments = await this.settleEnrollmentDuePeriods(c, activeEnrollment, activeSchedule, actor);
+            results.push(...dueAssessments);
+          }
+        }
+      }
+
+      if (enrolledCount || upgradedCount || results.length || actor !== "system_startup") {
+        await this.audit(c, actor, "bulk_maintenance_enforced", {
+          enrolledCount,
+          upgradedCount,
+          retriedUnpaidCount,
+          assessmentsPosted: results.length,
+          scheduleId: schedule.id,
+          funding: schedule.funding,
+          backfillFromOpening: data.backfillFromOpening,
+        });
+      }
+
+      return { enrolledCount, upgradedCount, retriedUnpaidCount, results };
+    });
+  }
+
+  async controlAccountMaintenance(accountId: number, input: unknown) {
+    const data = accountMaintenanceControlInput.parse(input);
+    const reason = data.reason || "Administrator updated account maintenance fee control";
+    return this.atomic(async c => {
+      const { rows: [account] } = await c.query("SELECT * FROM accounts WHERE id=$1 FOR UPDATE", [accountId]);
+      if (!account) throw new FeeError("Account not found", 404);
+      const settings = await this.readSettings(c);
+      const { rows: [currentEnrollment] } = await c.query(
+        "SELECT * FROM fee_enrollments WHERE account_id=$1 AND state<>'ended' FOR UPDATE",
+        [accountId],
+      );
+
+      if (data.action === "exempt") {
+        await c.query("UPDATE accounts SET maintenance_fee_exempt=TRUE WHERE id=$1", [accountId]);
+        if (currentEnrollment) {
+          await c.query("UPDATE fee_enrollments SET state='ended' WHERE id=$1", [currentEnrollment.id]);
+        }
+        await this.audit(c, "admin", "account_maintenance_exempted", { accountId, reason }, currentEnrollment?.id);
+        return { accountId, maintenanceFeeExempt: true, action: "exempt", assessments: [] as FeeAssessment[] };
+      }
+
+      if (data.action === "unexempt") {
+        await c.query("UPDATE accounts SET maintenance_fee_exempt=FALSE WHERE id=$1", [accountId]);
+        await this.audit(c, "admin", "account_maintenance_unexempted", { accountId, reason });
+        if (!currentEnrollment && (settings.enforce_all_accounts || data.scheduleId || data.funding)) {
+          const schedule = await this.resolveTargetSchedule(c, settings, data.scheduleId, data.funding);
+          let firstChargeDate = data.firstChargeDate || (settings.charge_on_opening_day ? this.today() : periodDate(this.today(), 1));
+          const earliest = await this.earliestAvailableStart(c, accountId);
+          if (earliest && firstChargeDate < earliest) firstChargeDate = earliest;
+          const acceptedAt = this.acceptedAtForFirstCharge(firstChargeDate);
+          const { rows: [created] } = await c.query(
+            `INSERT INTO fee_enrollments(account_id,user_id,schedule_id,state,first_charge_date,next_period,accepted_at,accepted_by)
+             VALUES($1,$2,$3,'active',$4,0,$5,$2) RETURNING *`,
+            [account.id, account.user_id, schedule.id, firstChargeDate, acceptedAt],
+          );
+          await this.audit(c, "admin", "mandatory_maintenance_enforced", { accountId, scheduleId: schedule.id, funding: schedule.funding, firstChargeDate }, created.id);
+          const assessments = settings.enabled && firstChargeDate <= this.today()
+            ? await this.settleEnrollmentDuePeriods(c, created, schedule, "admin")
+            : [];
+          return { accountId, maintenanceFeeExempt: false, action: "unexempt", enrollment: camel(created), assessments };
+        }
+        return { accountId, maintenanceFeeExempt: false, action: "unexempt", assessments: [] as FeeAssessment[] };
+      }
+
+      if (data.action === "pause") {
+        if (!currentEnrollment || currentEnrollment.state !== "active") {
+          throw new FeeError("Only an active maintenance enrollment can be paused", 409);
+        }
+        const { rows: [updated] } = await c.query("UPDATE fee_enrollments SET state='paused' WHERE id=$1 RETURNING *", [currentEnrollment.id]);
+        await this.audit(c, "admin", "enrollment_paused", { accountId, previousState: currentEnrollment.state, reason }, updated.id);
+        return { accountId, action: "pause", enrollment: camel(updated), assessments: [] as FeeAssessment[] };
+      }
+
+      if (data.action === "resume") {
+        if (!currentEnrollment || currentEnrollment.state !== "paused") {
+          throw new FeeError("Only a paused maintenance enrollment can be resumed", 409);
+        }
+        const nextPeriod = Math.max(currentEnrollment.next_period, firstPeriodOnOrAfter(currentEnrollment.first_charge_date, this.today()));
+        const { rows: [updated] } = await c.query("UPDATE fee_enrollments SET state='active', next_period=$2 WHERE id=$1 RETURNING *", [currentEnrollment.id, nextPeriod]);
+        await this.audit(c, "admin", "enrollment_active", { accountId, previousState: "paused", nextPeriod, reason }, updated.id);
+        return { accountId, action: "resume", enrollment: camel(updated), assessments: [] as FeeAssessment[] };
+      }
+
+      if (data.action === "enroll_or_update") {
+        await c.query("UPDATE accounts SET maintenance_fee_exempt=FALSE WHERE id=$1", [accountId]);
+        const schedule = await this.resolveTargetSchedule(c, settings, data.scheduleId, data.funding);
+        const openingDate = billingToday(account.created_at ? new Date(account.created_at) : this.now());
+        let firstChargeDate = data.firstChargeDate
+          ? data.firstChargeDate
+          : data.backfillFromOpening
+            ? (settings.charge_on_opening_day ? openingDate : periodDate(openingDate, 1))
+            : currentEnrollment
+              ? periodDate(currentEnrollment.first_charge_date, currentEnrollment.next_period)
+              : (settings.charge_on_opening_day ? this.today() : periodDate(this.today(), 1));
+
+        if (currentEnrollment) {
+          await c.query("UPDATE fee_enrollments SET state='ended' WHERE id=$1", [currentEnrollment.id]);
+        }
+        const earliest = await this.earliestAvailableStart(c, accountId);
+        if (earliest && firstChargeDate < earliest) firstChargeDate = earliest;
+        const acceptedAt = this.acceptedAtForFirstCharge(firstChargeDate);
+        const { rows: [created] } = await c.query(
+          `INSERT INTO fee_enrollments(account_id,user_id,schedule_id,state,first_charge_date,next_period,accepted_at,accepted_by)
+           VALUES($1,$2,$3,'active',$4,0,$5,$2) RETURNING *`,
+          [account.id, account.user_id, schedule.id, firstChargeDate, acceptedAt],
+        );
+        await this.audit(c, "admin", "account_maintenance_configured", {
+          accountId, scheduleId: schedule.id, funding: schedule.funding, firstChargeDate, reason,
+        }, created.id);
+        const assessments = settings.enabled && firstChargeDate <= this.today()
+          ? await this.settleEnrollmentDuePeriods(c, created, schedule, "admin")
+          : [];
+        return { accountId, action: "enroll_or_update", enrollment: camel(created), assessments };
+      }
+
+      // action === "charge_now"
+      if (account.maintenance_fee_exempt) {
+        throw new FeeError("Account is exempt from maintenance fees. Re-enable maintenance before charging.", 409);
+      }
+      if (!settings.enabled) {
+        await c.query("UPDATE fee_settings SET enabled=TRUE WHERE id=1");
+        await this.audit(c, "admin", "processing_settings", { enabled: true, reason: "Enabled for immediate maintenance charge" });
+      }
+      let targetEnrollment = currentEnrollment;
+      let schedule: any = null;
+      if (!targetEnrollment) {
+        schedule = await this.resolveTargetSchedule(c, settings, data.scheduleId, data.funding);
+        let firstChargeDate = this.today();
+        const earliest = await this.earliestAvailableStart(c, accountId);
+        if (earliest && firstChargeDate < earliest) firstChargeDate = earliest;
+        const acceptedAt = this.acceptedAtForFirstCharge(firstChargeDate);
+        const { rows: [created] } = await c.query(
+          `INSERT INTO fee_enrollments(account_id,user_id,schedule_id,state,first_charge_date,next_period,accepted_at,accepted_by)
+           VALUES($1,$2,$3,'active',$4,0,$5,$2) RETURNING *`,
+          [account.id, account.user_id, schedule.id, firstChargeDate, acceptedAt],
+        );
+        targetEnrollment = created;
+        await this.audit(c, "admin", "mandatory_maintenance_enforced", { accountId, scheduleId: schedule.id, funding: schedule.funding, firstChargeDate }, created.id);
+      } else {
+        if (targetEnrollment.state === "offered") {
+          const acceptedAt = this.acceptedAtForFirstCharge(targetEnrollment.first_charge_date);
+          const { rows: [activated] } = await c.query(
+            "UPDATE fee_enrollments SET state='active', accepted_at=$2, accepted_by=$3 WHERE id=$1 RETURNING *",
+            [targetEnrollment.id, acceptedAt, account.user_id],
+          );
+          targetEnrollment = activated;
+        } else if (targetEnrollment.state === "paused") {
+          throw new FeeError("Resume this paused enrollment before charging a fee", 409);
+        }
+        const { rows: [sch] } = await c.query("SELECT * FROM fee_schedules WHERE id=$1", [data.scheduleId ?? targetEnrollment.schedule_id]);
+        schedule = sch;
+      }
+
+      const assessments: FeeAssessment[] = [];
+      if (schedule.funding === "fee_overdraft") {
+        const { rows: unpaid } = await c.query(
+          `UPDATE fee_assessments SET funding='fee_overdraft'
+           WHERE account_id=$1 AND kind='monthly' AND status='unpaid' RETURNING *`,
+          [accountId],
+        );
+        for (const a of unpaid) {
+          assessments.push(await this.settle(c, targetEnrollment!, a, "admin"));
+        }
+      }
+      assessments.push(...await this.settleEnrollmentDuePeriods(c, targetEnrollment!, schedule, "admin"));
+      if (assessments.length === 0) {
+        // Post one immediate cycle for the current date without skipping future period numbering.
+        const { rows: [latestEnrollment] } = await c.query("SELECT * FROM fee_enrollments WHERE id=$1 FOR UPDATE", [targetEnrollment!.id]);
+        const p = latestEnrollment.next_period;
+        const { rows: [assessment] } = await c.query(
+          `INSERT INTO fee_assessments(enrollment_id,account_id,period,due_date,components,total,status,funding)
+           VALUES($1,$2,$3,$4,$5::jsonb,$6,'unpaid',$7) ON CONFLICT(enrollment_id,period) DO NOTHING RETURNING *`,
+          [latestEnrollment.id, accountId, p, this.today(), JSON.stringify(schedule.components), schedule.total, schedule.funding],
+        );
+        if (assessment) {
+          assessments.push(await this.settle(c, latestEnrollment, assessment, "admin"));
+          await c.query("UPDATE fee_enrollments SET next_period=$2 WHERE id=$1", [latestEnrollment.id, p + 1]);
+        }
+      }
+      return { accountId, action: "charge_now", assessments };
+    });
+  }
+
+  async initializeMandatoryMaintenanceOnBoot(): Promise<void> {
+    const shouldEnforce = await this.atomic(async c => {
+      const { rows: initialized } = await c.query(
+        "SELECT id FROM fee_audit WHERE action='mandatory_maintenance_policy_initialized' LIMIT 1",
+      );
+      if (!initialized.length) {
+        const { rows: [overdraftSchedule] } = await c.query(
+          "SELECT id FROM fee_schedules WHERE funding='fee_overdraft' ORDER BY version DESC LIMIT 1",
+        );
+        await c.query(
+          `UPDATE fee_settings
+           SET enabled=TRUE,
+               enforce_all_accounts=TRUE,
+               allow_overdraft=TRUE,
+               auto_enroll_new_accounts=TRUE,
+               charge_on_opening_day=TRUE,
+               default_schedule_id=COALESCE($1, default_schedule_id)
+           WHERE id=1`,
+          [overdraftSchedule?.id ?? null],
+        );
+        await this.audit(c, "system", "mandatory_maintenance_policy_initialized", {
+          enabled: true,
+          enforceAllAccounts: true,
+          allowOverdraft: true,
+          autoEnrollNewAccounts: true,
+          chargeOnOpeningDay: true,
+          defaultScheduleId: overdraftSchedule?.id ?? null,
+        });
+      }
+      const settings = await this.readSettings(c);
+      return settings.enabled && settings.enforce_all_accounts;
+    });
+
+    if (shouldEnforce) {
+      await this.enforceAccounts("system_startup", {
+        backfillFromOpening: true,
+        upgradeExistingCashOnly: true,
+        includePausedOrEnded: false,
+        runImmediately: true,
+        confirmed: true,
+      });
+    }
   }
 }

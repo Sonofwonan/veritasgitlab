@@ -3,13 +3,38 @@ import type { Pool } from "pg";
 import { z, ZodError } from "zod";
 import { FeeError, FeeService } from "./service";
 import { initializeFeeTables } from "./migration";
+import { hasDatabaseConfig } from "../db";
 
 const positiveId = z.coerce.number().int().positive();
 const confirmedAction = z.object({ confirmed: z.literal(true), reason: z.string().trim().min(3).max(1000) }).strict();
 
-export async function registerFeeRoutes(app: Express, pool: Pool, requireAdmin: RequestHandler, requireAccountRead: RequestHandler) {
-  await initializeFeeTables(pool);
+let registeredFeePool: Pool | null = null;
+let registeredFeeService: FeeService | null = null;
+
+export async function enrollAccountMaintenanceIfConfigured(accountId: number) {
+  if (!hasDatabaseConfig || !registeredFeePool || !registeredFeeService) return null;
+  try {
+    return await registeredFeeService.enrollNewAccountIfConfigured(accountId);
+  } catch (error) {
+    console.error("[fees] Auto-enrollment failed for account", accountId, error instanceof Error ? error.message : "Unknown error");
+    return null;
+  }
+}
+
+export async function registerFeeRoutes(
+  app: Express,
+  pool: Pool,
+  requireAdmin: RequestHandler,
+  requireAccountRead: RequestHandler,
+  options?: { enableAutoEnforcement?: boolean; enableScheduler?: boolean },
+) {
+  if (hasDatabaseConfig || options === undefined) {
+    await initializeFeeTables(pool);
+  }
   const service = new FeeService(pool);
+  registeredFeePool = pool;
+  registeredFeeService = service;
+
   const endpoint = (work: (req: any) => Promise<unknown>): RequestHandler => async (req, res) => {
     try { res.json(await work(req)); }
     catch (error) {
@@ -49,10 +74,10 @@ export async function registerFeeRoutes(app: Express, pool: Pool, requireAdmin: 
     const { state } = z.object({state:z.enum(["active","paused","ended"])}).strict().parse(req.body);
     return service.managementState(positiveId.parse(req.params.id),state);
   }));
-  app.post("/api/admin/fees/settings", feeAdmin, endpoint(req => {
-    const data = z.object({ enabled: z.boolean(), confirmed: z.literal(true) }).strict().parse(req.body);
-    return service.settings(data.enabled);
-  }));
+  app.post("/api/admin/fees/settings", feeAdmin, endpoint(req => service.settingsUpdate(req.body)));
+  app.post("/api/admin/fees/enforce-all", feeAdmin, endpoint(req => service.enforceAccounts("admin", req.body)));
+  app.post("/api/admin/fees/accounts/:id/control", feeAdmin, endpoint(req =>
+    service.controlAccountMaintenance(positiveId.parse(req.params.id), req.body)));
   app.post("/api/admin/fees/run", feeAdmin, endpoint(req => {
     const { previewToken } = z.object({ confirmed: z.literal(true), previewToken: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(req.body);
     return service.run("admin", previewToken);
@@ -80,16 +105,34 @@ export async function registerFeeRoutes(app: Express, pool: Pool, requireAdmin: 
   app.post("/api/fees/management/:id/end", feeClient, endpoint(req =>
     service.managementState(positiveId.parse(req.params.id),"ended",req.user.id)));
 
-  // A dev instance can share the external database with production: never run its scheduler.
-  // Production still requires explicit administrator activation of persisted settings.
-  if (process.env.NODE_ENV === "production") {
+  if (options?.enableAutoEnforcement && hasDatabaseConfig) {
+    try {
+      await service.initializeMandatoryMaintenanceOnBoot();
+    } catch (error) {
+      console.error("[fees] Startup maintenance enforcement failed", error instanceof Error ? error.message : "Unknown error");
+    }
+  }
+
+  const runScheduler = options?.enableScheduler ?? process.env.NODE_ENV === "production";
+  if (runScheduler && process.env.DISABLE_FEE_SCHEDULER !== "true") {
     let running = false;
     const timer = setInterval(async () => {
-      if (running) return;
+      if (running || !hasDatabaseConfig) return;
       running = true;
       try {
-        const { rows: [settings] } = await pool.query("SELECT enabled FROM fee_settings WHERE id=1");
-        if (settings?.enabled) await service.run("scheduler");
+        const { rows: [settings] } = await pool.query("SELECT enabled, enforce_all_accounts FROM fee_settings WHERE id=1");
+        if (settings?.enabled) {
+          if (settings.enforce_all_accounts) {
+            await service.enforceAccounts("scheduler", {
+              backfillFromOpening: false,
+              upgradeExistingCashOnly: false,
+              includePausedOrEnded: false,
+              runImmediately: false,
+              confirmed: true,
+            });
+          }
+          await service.run("scheduler");
+        }
       } catch (error) { console.error("[fees] Scheduled processing failed", error instanceof Error ? error.message : "Unknown error"); }
       finally { running = false; }
     }, 60_000);

@@ -100,7 +100,7 @@ export function useFeePreview(adminKey: string) {
     refetchInterval: 30000,
   });
 }
-// POST paths: /schedules, /offers, /settings, /run,
+// POST paths: /schedules, /offers, /settings, /enforce-all, /accounts/:id/control, /run,
 // /enrollments/:id/state, /assessments/:id/retry|waive|refund.
 // DELETE paths: /schedules/:id, /enrollments/:id, /management/:id, /assessments/:id, /audit/:id.
 export function useAdminFeeAction(adminKey: string) {
@@ -113,6 +113,8 @@ export function useAdminFeeAction(adminKey: string) {
       client.invalidateQueries({ queryKey: ["/api/admin/fees/preview"] });
       client.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
       client.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      client.invalidateQueries({ queryKey: ["/api/admin/clients"] });
+      client.invalidateQueries({ queryKey: ["/api/admin/accounts"] });
       client.invalidateQueries({ queryKey: ["/api/admin/stats"] });
       client.invalidateQueries({ queryKey: ["/api/admin/audit-trail"] });
       client.invalidateQueries({ queryKey: ["/api/accounts"] });

@@ -5,6 +5,7 @@ import { hasDatabaseConfig } from "./db";
 import { moneyToCents } from "@shared/fees";
 import { accountLabel } from "@shared/account-display";
 import type { AdminStaffIdentity } from "./admin-auth";
+import { recordComplianceAudit } from "./security/store";
 
 export class AdminLedgerError extends Error {
   constructor(public status: number, message: string) {
@@ -183,6 +184,31 @@ export const approvePostingRequestSchema = z
       errorMap: () => ({ message: "Confirm the before-and-after summary before posting" }),
     }),
     reviewNote: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export const editTransactionSchema = z
+  .object({
+    description: z.string().trim().max(250).nullable().optional(),
+    transactionType: z.enum(["transfer", "buy", "sell", "payment", "withdrawal", "fee", "fee_refund"]).optional(),
+    status: z.enum(["completed", "pending", "failed"]).optional(),
+    amount: z
+      .union([z.number(), z.string()])
+      .transform((v) => (typeof v === "number" ? v.toFixed(2) : v))
+      .pipe(positiveAmountSchema)
+      .optional(),
+    fromAccountId: z.coerce.number().int().positive().max(2147483647).nullable().optional(),
+    toAccountId: z.coerce.number().int().positive().max(2147483647).nullable().optional(),
+    createdAt: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((val) => Number.isFinite(Date.parse(val)), "Enter a valid transaction date")
+      .optional(),
+    evidenceRef: z.string().trim().max(250).nullable().optional(),
+    adminNotes: z.string().trim().max(500).nullable().optional(),
+    editReason: z.string().trim().max(500).optional(),
+    syncBalances: z.boolean().optional().default(true),
   })
   .strict();
 
@@ -1317,6 +1343,317 @@ export function registerAdminLedgerRoutes(
       }
     } catch (err) {
       handleError(res, err, "Failed to reject posting request");
+    }
+  });
+
+  // Edit an existing transaction after posting (with optional automatic balance reconciliation)
+  app.patch("/api/admin/transactions/:id", requireAdmin, async (req, res) => {
+    try {
+      const txnId = z.coerce.number().int().positive().max(2147483647).parse(req.params.id);
+      const input = editTransactionSchema.parse(req.body);
+
+      if (!hasDatabaseConfig) {
+        throw new AdminLedgerError(503, "Database connection is required to edit transactions");
+      }
+
+      const staff = req.adminStaff ?? null;
+      const actorName = staff ? staffLabel(staff) : "Configured administrator";
+      const reasonText = input.editReason?.trim() || "Transaction edited by administrator";
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: [existing] } = await client.query(
+          `SELECT id, from_account_id, to_account_id, payee_id, amount::text AS amount,
+                  description, transaction_type, status, cash_debit_deferred, entry_origin,
+                  evidence_ref, admin_notes, audit_reason, created_at
+           FROM transactions WHERE id = $1 FOR UPDATE`,
+          [txnId],
+        );
+        if (!existing) {
+          throw new AdminLedgerError(404, "Transaction not found");
+        }
+
+        const oldFromId: number | null = existing.from_account_id ?? null;
+        const oldToId: number | null = existing.to_account_id ?? null;
+        const oldAmountStr = addDecimalStrings(String(existing.amount ?? "0"), "0");
+        const oldStatus = existing.status as "completed" | "pending" | "failed";
+        const oldDeferred = Boolean(existing.cash_debit_deferred);
+        const oldType = existing.transaction_type as string;
+        const oldDescription: string | null = existing.description ?? null;
+        const oldEvidenceRef: string | null = existing.evidence_ref ?? null;
+        const oldAdminNotes: string | null = existing.admin_notes ?? null;
+        const oldCreatedAtIso = existing.created_at ? new Date(existing.created_at).toISOString() : null;
+
+        const newFromId = input.fromAccountId !== undefined ? input.fromAccountId : oldFromId;
+        const newToId = input.toAccountId !== undefined ? input.toAccountId : oldToId;
+        if (newFromId == null && newToId == null) {
+          throw new AdminLedgerError(400, "Transaction must keep at least a source or destination account");
+        }
+        if (newFromId != null && newToId != null && newFromId === newToId) {
+          throw new AdminLedgerError(400, "Source and destination accounts must be different");
+        }
+
+        const newAmountStr = input.amount !== undefined ? centsToMoney(moneyToCents(input.amount)) : oldAmountStr;
+        const newStatus = input.status ?? oldStatus;
+        const newType = input.transactionType ?? oldType;
+        const newDescription =
+          input.description !== undefined ? (input.description?.trim() || null) : oldDescription;
+        const newEvidenceRef =
+          input.evidenceRef !== undefined ? (input.evidenceRef?.trim() || null) : oldEvidenceRef;
+        const newAdminNotes =
+          input.adminNotes !== undefined ? (input.adminNotes?.trim() || null) : oldAdminNotes;
+        const newCreatedAtDate = input.createdAt !== undefined ? new Date(input.createdAt) : null;
+        const newCreatedAtIso = newCreatedAtDate ? newCreatedAtDate.toISOString() : oldCreatedAtIso;
+
+        const newDeferred =
+          newStatus === "pending"
+            ? oldStatus === "pending"
+              ? oldDeferred
+              : true
+            : false;
+
+        const financialChanged =
+          compareDecimalStrings(oldAmountStr, newAmountStr) !== 0 ||
+          oldStatus !== newStatus ||
+          oldFromId !== newFromId ||
+          oldToId !== newToId;
+
+        const createdAtChanged =
+          newCreatedAtIso !== null && oldCreatedAtIso !== newCreatedAtIso;
+
+        const allAccountIds = Array.from(
+          new Set([oldFromId, oldToId, newFromId, newToId].filter((id): id is number => id != null)),
+        ).sort((a, b) => a - b);
+
+        const { rows: lockedAccounts } = allAccountIds.length
+          ? await client.query(
+              `SELECT id, user_id, balance::text AS balance
+               FROM accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
+              [allAccountIds],
+            )
+          : { rows: [] as Array<{ id: number; user_id: number; balance: string }> };
+
+        const accountById = new Map<number, { id: number; user_id: number; balance: string }>(
+          lockedAccounts.map((a) => [a.id, a]),
+        );
+
+        if (newFromId != null && !accountById.has(newFromId)) {
+          throw new AdminLedgerError(404, "Selected source account was not found");
+        }
+        if (newToId != null && !accountById.has(newToId)) {
+          throw new AdminLedgerError(404, "Selected destination account was not found");
+        }
+
+        const ownerUserId =
+          accountById.get(newFromId ?? -1)?.user_id ??
+          accountById.get(newToId ?? -1)?.user_id ??
+          accountById.get(oldFromId ?? -1)?.user_id ??
+          accountById.get(oldToId ?? -1)?.user_id ??
+          null;
+
+        const deltaMap = new Map<number, string>();
+        const addDelta = (accId: number | null, delta: string) => {
+          if (accId == null) return;
+          deltaMap.set(accId, addDecimalStrings(deltaMap.get(accId) ?? "0.00", delta));
+        };
+        const subDelta = (accId: number | null, delta: string) => {
+          if (accId == null) return;
+          deltaMap.set(accId, subtractDecimalStrings(deltaMap.get(accId) ?? "0.00", delta));
+        };
+
+        const accountDeltas: Record<string, string> = {};
+        const updatedBalances = new Map<number, string>(
+          lockedAccounts.map((a) => [a.id, addDecimalStrings(a.balance, "0")]),
+        );
+
+        if (input.syncBalances && financialChanged) {
+          // 1) Reverse previous balance impact
+          if (oldStatus === "completed") {
+            if (oldFromId != null && oldFromId !== oldToId) addDelta(oldFromId, oldAmountStr);
+            if (oldToId != null && oldToId !== oldFromId) subDelta(oldToId, oldAmountStr);
+          } else if (oldStatus === "pending" && !oldDeferred && oldFromId != null) {
+            addDelta(oldFromId, oldAmountStr);
+          }
+
+          // 2) Apply new balance impact
+          if (newStatus === "completed") {
+            if (newFromId != null && newFromId !== newToId) subDelta(newFromId, newAmountStr);
+            if (newToId != null && newToId !== newFromId) addDelta(newToId, newAmountStr);
+          } else if (newStatus === "pending" && !newDeferred && newFromId != null) {
+            subDelta(newFromId, newAmountStr);
+          }
+
+          await client.query(`SET LOCAL veritas.admin_delete = 'on'`);
+          await client.query(`DELETE FROM account_cash_changes WHERE transaction_id = $1`, [txnId]);
+
+          for (const accId of allAccountIds) {
+            const netDelta = deltaMap.get(accId);
+            if (!netDelta || compareDecimalStrings(netDelta, "0") === 0) continue;
+            const currentBal = updatedBalances.get(accId) ?? "0.00";
+            const nextBal = addDecimalStrings(currentBal, netDelta);
+            await client.query(
+              `UPDATE accounts SET balance = $2::numeric WHERE id = $1`,
+              [accId, nextBal],
+            );
+            updatedBalances.set(accId, nextBal);
+            accountDeltas[String(accId)] = netDelta;
+          }
+
+          await client.query(
+            `DELETE FROM account_cash_changes WHERE transaction_xid = txid_current() AND transaction_id IS NULL`,
+          );
+
+          if (newStatus === "completed") {
+            if (newFromId != null && newFromId !== newToId) {
+              const afterBal = updatedBalances.get(newFromId) ?? "0.00";
+              const beforeBal = addDecimalStrings(afterBal, newAmountStr);
+              await client.query(
+                `INSERT INTO account_cash_changes (account_id, transaction_xid, balance_before, balance_after, transaction_id)
+                 VALUES ($1, txid_current(), $2::numeric, $3::numeric, $4)`,
+                [newFromId, beforeBal, afterBal, txnId],
+              );
+            }
+            if (newToId != null && newToId !== newFromId) {
+              const afterBal = updatedBalances.get(newToId) ?? "0.00";
+              const beforeBal = subtractDecimalStrings(afterBal, newAmountStr);
+              await client.query(
+                `INSERT INTO account_cash_changes (account_id, transaction_xid, balance_before, balance_after, transaction_id)
+                 VALUES ($1, txid_current(), $2::numeric, $3::numeric, $4)`,
+                [newToId, beforeBal, afterBal, txnId],
+              );
+            }
+          }
+        }
+
+        if (createdAtChanged) {
+          const { rows: [tbl] } = await client.query(
+            `SELECT to_regclass('public.transaction_date_corrections') AS name`,
+          );
+          if (tbl?.name) {
+            await client.query(`SET LOCAL veritas.admin_delete = 'on'`);
+            await client.query(`DELETE FROM transaction_date_corrections WHERE transaction_id = $1`, [txnId]);
+          }
+        }
+
+        const { rows: [updatedTxn] } = await client.query(
+          `UPDATE transactions
+           SET from_account_id = $2,
+               to_account_id = $3,
+               amount = $4::numeric,
+               description = $5,
+               transaction_type = $6,
+               status = $7,
+               cash_debit_deferred = $8,
+               evidence_ref = $9,
+               admin_notes = $10,
+               audit_reason = $11,
+               created_at = COALESCE($12::timestamp, created_at)
+           WHERE id = $1
+           RETURNING id, from_account_id AS "fromAccountId", to_account_id AS "toAccountId",
+                     payee_id AS "payeeId", amount::text AS "amount", description,
+                     transaction_type AS "transactionType", status,
+                     cash_debit_deferred AS "cashDebitDeferred",
+                     entry_origin AS "entryOrigin", evidence_ref AS "evidenceRef",
+                     admin_notes AS "adminNotes", audit_reason AS "auditReason",
+                     created_at AS "createdAt"`,
+          [
+            txnId,
+            newFromId,
+            newToId,
+            newAmountStr,
+            newDescription,
+            newType,
+            newStatus,
+            newDeferred,
+            newEvidenceRef,
+            newAdminNotes,
+            input.editReason?.trim() ? reasonText : existing.audit_reason,
+            newCreatedAtDate,
+          ],
+        );
+
+        if (newStatus === "completed" && newFromId == null && newToId != null) {
+          const destAcc = accountById.get(newToId);
+          if (destAcc?.user_id) {
+            await client.query(
+              `UPDATE users
+               SET initial_deposit_status = 'completed'
+               WHERE id = $1 AND initial_deposit_status IN ('required', 'pending_review')`,
+              [destAcc.user_id],
+            );
+          }
+        }
+
+        await recordTransactionAudit(client, {
+          transactionId: txnId,
+          entryOrigin: "staff",
+          action: "transaction_edited",
+          actorType: "staff",
+          actorStaffId: staff?.id ?? null,
+          actorName,
+          reason: reasonText,
+          evidenceRef: newEvidenceRef,
+          metadata: {
+            syncBalances: input.syncBalances,
+            financialChanged,
+            accountDeltas,
+            before: {
+              fromAccountId: oldFromId,
+              toAccountId: oldToId,
+              amount: oldAmountStr,
+              status: oldStatus,
+              transactionType: oldType,
+              description: oldDescription,
+              createdAt: oldCreatedAtIso,
+            },
+            after: {
+              fromAccountId: newFromId,
+              toAccountId: newToId,
+              amount: newAmountStr,
+              status: newStatus,
+              transactionType: newType,
+              description: newDescription,
+              createdAt: newCreatedAtIso,
+            },
+          },
+        });
+
+        await client.query("COMMIT");
+
+        await recordComplianceAudit({
+          req,
+          category: "admin_action",
+          action: "admin_transaction_edited",
+          severity: financialChanged ? "warning" : "info",
+          actorType: "admin",
+          actorId: staff ? String(staff.id) : null,
+          actorLabel: actorName,
+          targetUserId: ownerUserId,
+          metadata: {
+            transactionId: txnId,
+            syncBalances: input.syncBalances,
+            financialChanged,
+            accountDeltas,
+            reason: reasonText,
+          },
+        });
+
+        return void res.json({
+          ok: true,
+          message: `Transaction TXN-${txnId} updated`,
+          transaction: updatedTxn,
+          balanceSyncApplied: Boolean(input.syncBalances && financialChanged),
+          accountDeltas,
+        });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      handleError(res, err, "Failed to update transaction");
     }
   });
 }

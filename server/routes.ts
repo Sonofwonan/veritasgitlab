@@ -10,13 +10,21 @@ import { db, hasDatabaseConfig, pool } from "./db";
 import { and, eq, or, desc, sql, inArray } from "drizzle-orm";
 import twilio from "twilio";
 import passport from "passport";
-import { registerFeeRoutes } from "./fees/routes";
+import { registerFeeRoutes, enrollAccountMaintenanceIfConfigured } from "./fees/routes";
 import { moneyToCents } from "@shared/fees";
 import { approvePayment, FundsAccessError, fundsAccess, fundsAccessGuard, registerDebtRestrictionNoticeRoutes } from "./funds-access";
 import { accountLabel } from "@shared/account-display";
 import { registerDisplayCurrencyRoutes } from "./display-currency";
 import { BALANCE_CURRENCIES, isBalanceCurrency } from "@shared/balance-currency";
 import { MARKET_UNAVAILABLE } from "@shared/market";
+import {
+  fetchLiveChart,
+  fetchLiveQuote,
+  fetchLiveQuotesBatch,
+  normalizeMarketRange,
+  normalizeMarketSymbol,
+  searchLiveSymbols,
+} from "./market/live-market";
 import { LIQUIDATION_STATUS_UNAVAILABLE } from "@shared/liquidation";
 import { ownedCashHistory } from "./account-history";
 import { registerHistoricalBalanceRoutes } from "./historical-balances-routes";
@@ -266,7 +274,10 @@ export async function registerRoutes(
   const { requireAdmin, requireIdentifiedStaff } = await setupAdminAuth(app, pool);
   registerAdminLedgerRoutes(app, pool, requireAdmin, requireIdentifiedStaff);
 
-  await registerFeeRoutes(app, pool, requireAdmin, requireAuth);
+  await registerFeeRoutes(app, pool, requireAdmin, requireAuth, {
+    enableAutoEnforcement: true,
+    enableScheduler: true,
+  });
   await registerHistoricalBalanceRoutes(app, pool, requireAdmin);
   await registerDisplayCurrencyRoutes(app, pool, requireAdmin);
   registerDebtRestrictionNoticeRoutes(app, pool, requireAdmin);
@@ -800,18 +811,21 @@ export async function registerRoutes(
       if (!controls.effective.canTradeInvestments) {
         return res.status(403).json({ message: "Investment trading is disabled for your profile." });
       }
-      const quote = REFERENCE_MARKET_QUOTES[symbol.trim().toUpperCase()];
-      if (!quote) {
+      const normalizedSymbol = symbol.trim().toUpperCase();
+      const liveQuote = await fetchLiveQuote(normalizedSymbol);
+      const refQuote = REFERENCE_MARKET_QUOTES[normalizedSymbol];
+      const executionPrice = liveQuote?.price ?? refQuote?.price;
+      if (!executionPrice || !Number.isFinite(executionPrice) || executionPrice <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
-      const investment = await storage.buyAsset(accountId, symbol.trim().toUpperCase(), amount, quote.price);
+      const investment = await storage.buyAsset(accountId, normalizedSymbol, amount, executionPrice);
       await audit(pool, userId, "investment_order_executed", {
         req,
         category: "money_movement",
         actorType: "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { side: "buy", symbol: symbol.trim().toUpperCase(), amount, price: quote.price, accountId },
+        metadata: { side: "buy", symbol: normalizedSymbol, amount, price: executionPrice, source: liveQuote ? "yahoo-finance" : "reference", accountId },
       });
       res.status(201).json(investment);
     } catch (err: any) {
@@ -837,10 +851,11 @@ export async function registerRoutes(
         return res.status(403).json({ message: "Investment trading is disabled for your profile." });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
+      const liveQuote = await fetchLiveQuote(normalizedSymbol);
       const quote = REFERENCE_MARKET_QUOTES[normalizedSymbol];
       const existingHoldings = await storage.getInvestments(accountId);
       const existing = existingHoldings.find((h) => h.symbol.toUpperCase() === normalizedSymbol);
-      const price = quote?.price ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
+      const price = liveQuote?.price ?? quote?.price ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
       if (!Number.isFinite(price) || price <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
@@ -1488,7 +1503,7 @@ export async function registerRoutes(
       const unavailablePasswordHash = await hashPassword(randomBytes(48).toString("base64url"));
       let assignedClientRef = "";
 
-      const user = await db.transaction(async (tx) => {
+      const { newUser: user, accountId: createdAccountId } = await db.transaction(async (tx) => {
         for (let attempt = 0; attempt < 10; attempt++) {
           const candidate = `VW-${randomBytes(5).toString("hex").toUpperCase()}`;
           const [existingRef] = await tx.select({ id: users.id })
@@ -1521,13 +1536,13 @@ export async function registerRoutes(
           if (!dup) break;
           brokerageAccountNumber = generateNumericAccountNumber();
         }
-        await tx.insert(accounts).values({
+        const [newBrokerageAccount] = await tx.insert(accounts).values({
           userId: newUser.id,
           accountNumber: brokerageAccountNumber,
           accountType: "Brokerage Account",
           balance: "0.00",
           isDemo: false,
-        });
+        }).returning({ id: accounts.id });
 
         await tx.insert(accountSetupTokens).values({
           userId: newUser.id,
@@ -1544,8 +1559,10 @@ export async function registerRoutes(
         await tx.update(applications)
         .set({ status: "approved", notes: req.body.notes || null })
           .where(eq(applications.id, id));
-        return newUser;
+        return { newUser, accountId: newBrokerageAccount.id };
       });
+
+      await enrollAccountMaintenanceIfConfigured(createdAccountId);
 
       res.json({
         ok: true,
@@ -1736,11 +1753,19 @@ export async function registerRoutes(
       );
 
       await client.query("COMMIT");
+      await enrollAccountMaintenanceIfConfigured(newAccount.id);
+      const { rows: [refreshedAccount] } = await pool.query(
+        `SELECT id, account_number AS "accountNumber", user_id AS "userId",
+                account_type AS "accountType", display_name AS "displayName",
+                balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"
+         FROM accounts WHERE id = $1`,
+        [newAccount.id],
+      );
       return res.json({
         ok: true,
         message: "Account opening request approved and account opened",
         request: updatedRequest,
-        account: newAccount,
+        account: refreshedAccount || newAccount,
       });
     } catch (err: any) {
       if (client) await client.query("ROLLBACK").catch(() => {});
@@ -1905,6 +1930,7 @@ export async function registerRoutes(
         managementContractRows,
         feeAssessmentsRows,
         accountRequestRows,
+        accountExemptRows,
       ] = await Promise.all([
         safeQuery(
           `SELECT residential_address AS "residentialAddress", mailing_address AS "mailingAddress", updated_at AS "updatedAt"
@@ -1999,7 +2025,8 @@ export async function registerRoutes(
                   e.first_charge_date AS "firstChargeDate", e.next_period AS "nextPeriod",
                   e.accepted_at AS "acceptedAt", e.created_at AS "createdAt",
                   s.name AS "scheduleName", s.version AS "scheduleVersion",
-                  s.total::text AS "scheduleTotal", s.currency AS "scheduleCurrency"
+                  s.total::text AS "scheduleTotal", s.currency AS "scheduleCurrency",
+                  s.funding AS "scheduleFunding"
            FROM fee_enrollments e
            LEFT JOIN fee_schedules s ON s.id = e.schedule_id
            WHERE e.user_id = $1
@@ -2038,7 +2065,20 @@ export async function registerRoutes(
            ORDER BY r.id DESC`,
           [userId],
         ),
+        accountIds.length > 0
+          ? safeQuery<{ id: number; maintenanceFeeExempt: boolean }>(
+              `SELECT id, COALESCE(maintenance_fee_exempt, FALSE) AS "maintenanceFeeExempt"
+               FROM accounts WHERE user_id = $1`,
+              [userId],
+            )
+          : Promise.resolve([]),
       ]);
+
+      const exemptByAccountId = new Map(accountExemptRows.map(r => [Number(r.id), Boolean(r.maintenanceFeeExempt)]));
+      const enrichedAccounts = userAccounts.map(acc => ({
+        ...acc,
+        maintenanceFeeExempt: exemptByAccountId.get(acc.id) ?? false,
+      }));
 
       const totalBalance = userAccounts.reduce((sum, acc) => sum + Number(acc.balance || 0), 0);
       const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy] = await Promise.all([
@@ -2080,7 +2120,7 @@ export async function registerRoutes(
           setupTokens,
         },
         application: applicationRows[0] ?? null,
-        accounts: userAccounts,
+        accounts: enrichedAccounts,
         accountRequests: accountRequestRows,
         investments: userInvestments,
         transactions: clientTransactions,
@@ -2547,6 +2587,56 @@ export async function registerRoutes(
   // ─── Market Routes ────────────────────────────────────────────────────────────
   app.get(api.market.quote.path, requireAuth, (_req, res) => {
     res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
+  });
+
+  app.get("/api/market/live/quotes", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const raw = typeof req.query.symbols === "string" ? req.query.symbols : "";
+    const symbols = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (symbols.length === 0) {
+      return res.json({ quotes: [], fetchedAt: new Date().toISOString() });
+    }
+    try {
+      const quotes = await fetchLiveQuotesBatch(symbols);
+      res.json({ quotes, fetchedAt: new Date().toISOString() });
+    } catch {
+      res.status(503).json({ message: "Live market feed temporarily unavailable" });
+    }
+  });
+
+  app.get("/api/market/live/chart/:symbol", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const symbol = normalizeMarketSymbol(String(req.params.symbol || ""));
+    if (!symbol) {
+      return res.status(400).json({ message: "Invalid ticker symbol" });
+    }
+    const range = normalizeMarketRange(typeof req.query.range === "string" ? req.query.range : "1d");
+    try {
+      const chart = await fetchLiveChart(symbol, range);
+      if (!chart) {
+        return res.status(404).json({ message: `No live quote available for ${symbol}` });
+      }
+      res.json(chart);
+    } catch {
+      res.status(503).json({ message: "Live market chart temporarily unavailable" });
+    }
+  });
+
+  app.get("/api/market/live/search", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (q.length < 1 || q.length > 40) {
+      return res.json({ results: [] });
+    }
+    try {
+      const results = await searchLiveSymbols(q);
+      res.json({ results });
+    } catch {
+      res.json({ results: [] });
+    }
   });
 
   return httpServer;

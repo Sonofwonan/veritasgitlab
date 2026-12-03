@@ -51,6 +51,34 @@ export const feeAcceptanceInput = z.object({
   scheduleId: z.number().int().positive(),
   accepted: z.literal(true),
 }).strict();
+export const feeSettingsUpdateInput = z.object({
+  enabled: z.boolean().optional(),
+  enforceAllAccounts: z.boolean().optional(),
+  allowOverdraft: z.boolean().optional(),
+  autoEnrollNewAccounts: z.boolean().optional(),
+  chargeOnOpeningDay: z.boolean().optional(),
+  defaultScheduleId: z.number().int().positive().nullable().optional(),
+  confirmed: z.literal(true),
+}).strict();
+export const enforceAccountsInput = z.object({
+  scheduleId: z.number().int().positive().optional(),
+  accountIds: z.array(z.number().int().positive()).max(5000).optional(),
+  funding: z.enum(["cash_only", "fee_overdraft"]).optional(),
+  firstChargeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  backfillFromOpening: z.boolean().default(false),
+  upgradeExistingCashOnly: z.boolean().default(true),
+  includePausedOrEnded: z.boolean().default(false),
+  runImmediately: z.boolean().default(true),
+  confirmed: z.literal(true),
+}).strict();
+export const accountMaintenanceControlInput = z.object({
+  action: z.enum(["enroll_or_update", "pause", "resume", "exempt", "unexempt", "charge_now"]),
+  scheduleId: z.number().int().positive().optional(),
+  funding: z.enum(["cash_only", "fee_overdraft"]).optional(),
+  firstChargeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  backfillFromOpening: z.boolean().optional(),
+  reason: z.string().trim().min(3).max(1000).optional(),
+}).strict();
 
 export interface FeeComponent { name: string; amount: string; serviceDescription: string }
 export interface FeeSchedule {
@@ -75,11 +103,37 @@ export interface FeeAudit {
   id: number; enrollmentId: number | null; assessmentId: number | null; actor: string;
   action: string; detail: Record<string, unknown>; createdAt: string;
 }
-export interface FeeSettings { enabled: boolean; timeZone: string }
+export interface FeeSettings {
+  enabled: boolean;
+  timeZone: string;
+  enforceAllAccounts?: boolean;
+  allowOverdraft?: boolean;
+  autoEnrollNewAccounts?: boolean;
+  chargeOnOpeningDay?: boolean;
+  defaultScheduleId?: number | null;
+}
+export interface FeeOverviewAccount {
+  id: number;
+  userId: number;
+  accountType: string;
+  displayName?: string | null;
+  accountNumber?: string | null;
+  balance: string;
+  userName: string;
+  createdAt?: string;
+  maintenanceFeeExempt?: boolean;
+  enrollmentId?: number | null;
+  enrollmentState?: "offered" | "active" | "paused" | "ended" | null;
+  enrollmentFunding?: "cash_only" | "fee_overdraft" | null;
+  enrollmentScheduleId?: number | null;
+  enrollmentScheduleName?: string | null;
+  enrollmentTotal?: string | null;
+  nextChargeDate?: string | null;
+}
 export interface FeeOverview {
   settings: FeeSettings; schedules: FeeSchedule[]; enrollments: FeeEnrollment[];
   assessments: FeeAssessment[]; audit: FeeAudit[];
-  accounts: { id: number; userId: number; accountType: string; displayName?: string | null; balance: string; userName: string }[];
+  accounts: FeeOverviewAccount[];
   contracts?: ManagementContract[];
   valuations?: ManagementValuation[];
 }
@@ -112,6 +166,12 @@ export interface FeePreview {
     outcome: "payable" | "unpaid" | "skipped"; reason: string | null }[];
 }
 export interface FeeRunResult { results: FeeAssessment[] }
+export interface EnforceAccountsResult {
+  enrolledCount: number;
+  upgradedCount: number;
+  retriedUnpaidCount: number;
+  results: FeeAssessment[];
+}
 
 export function moneyToCents(value: string): bigint {
   if (!/^-?\d+(\.\d{1,2})?$/.test(value)) throw new Error("Invalid monetary precision");

@@ -22,6 +22,7 @@ import {
   resolveEffectiveFeatures,
 } from "@shared/client-controls";
 import { BALANCE_CURRENCIES } from "@shared/balance-currency";
+import { enrollAccountMaintenanceIfConfigured } from "./fees/routes";
 import {
   addressSchema,
   bankingPreferencesSchema,
@@ -881,10 +882,18 @@ export function registerAdminControlRoutes(
         });
 
         await client.query("COMMIT");
+        await enrollAccountMaintenanceIfConfigured(createdAccount.id);
+        const { rows: [refreshedAccount] } = await pool.query(
+          `SELECT id, account_number AS "accountNumber", user_id AS "userId",
+                  account_type AS "accountType", display_name AS "displayName",
+                  balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"
+           FROM accounts WHERE id = $1`,
+          [createdAccount.id],
+        );
         return res.status(201).json({
           ok: true,
           user: createdUser,
-          account: createdAccount,
+          account: refreshedAccount || createdAccount,
           setupPath: setupToken ? `/activate#token=${setupToken}` : null,
         });
       } catch (err) {
@@ -1384,7 +1393,15 @@ export function registerAdminControlRoutes(
                    balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
         [userId, acctNum, input.accountType, input.displayName || null, input.isDemo],
       );
-      return res.status(201).json({ ok: true, account });
+      await enrollAccountMaintenanceIfConfigured(account.id);
+      const { rows: [refreshedAccount] } = await pool.query(
+        `SELECT id, account_number AS "accountNumber", user_id AS "userId",
+                account_type AS "accountType", display_name AS "displayName",
+                balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"
+         FROM accounts WHERE id = $1`,
+        [account.id],
+      );
+      return res.status(201).json({ ok: true, account: refreshedAccount || account });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0]?.message || "Invalid account parameters" });

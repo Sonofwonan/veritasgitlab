@@ -9,6 +9,7 @@ import {
   type InstitutionalTransfer, type InsertInstitutionalTransfer
 } from "@shared/schema";
 import { generateNumericAccountNumber } from "@shared/banking-validation";
+import { enrollAccountMaintenanceIfConfigured } from "./fees/routes";
 
 export interface IStorage {
   // Users
@@ -112,7 +113,9 @@ export class DatabaseStorage implements IStorage {
       balance: String(insertAccount.balance || "0"),
       isDemo: insertAccount.isDemo ?? true,
     }).returning();
-    return account;
+    await enrollAccountMaintenanceIfConfigured(account.id);
+    const refreshed = await this.getAccount(account.id);
+    return refreshed ?? account;
   }
 
   async deleteAccount(id: number, userId: number): Promise<void> {

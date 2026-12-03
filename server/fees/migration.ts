@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS } from "../../shared/fees";
+import { DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, OVERDRAFT_FEE_TERMS } from "../../shared/fees";
 import { initializeAccountHistory } from "../account-history";
 
 export async function initializeFeeTables(pool: Pool) {
@@ -11,6 +11,7 @@ export async function initializeFeeTables(pool: Pool) {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(7429, 1)");
     await client.query("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS display_name TEXT");
+    await client.query("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS maintenance_fee_exempt BOOLEAN NOT NULL DEFAULT FALSE");
     await client.query(`
       CREATE TABLE IF NOT EXISTS fee_schedules (
         id SERIAL PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL UNIQUE,
@@ -51,6 +52,11 @@ export async function initializeFeeTables(pool: Pool) {
         time_zone TEXT NOT NULL DEFAULT 'America/Toronto' CHECK (time_zone = 'America/Toronto')
       );
       INSERT INTO fee_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
+      ALTER TABLE fee_settings ADD COLUMN IF NOT EXISTS enforce_all_accounts BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE fee_settings ADD COLUMN IF NOT EXISTS allow_overdraft BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE fee_settings ADD COLUMN IF NOT EXISTS auto_enroll_new_accounts BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE fee_settings ADD COLUMN IF NOT EXISTS charge_on_opening_day BOOLEAN NOT NULL DEFAULT TRUE;
+      ALTER TABLE fee_settings ADD COLUMN IF NOT EXISTS default_schedule_id INTEGER REFERENCES fee_schedules(id);
       ALTER TABLE fee_schedules ADD COLUMN IF NOT EXISTS funding TEXT NOT NULL DEFAULT 'cash_only'
         CHECK(funding IN ('cash_only','fee_overdraft'));
       CREATE TABLE IF NOT EXISTS management_contracts (
@@ -123,6 +129,19 @@ export async function initializeFeeTables(pool: Pool) {
     await client.query(`INSERT INTO fee_schedules (name,version,components,total,terms)
       SELECT $1,1,$2::jsonb,'363.64',$3 WHERE NOT EXISTS (SELECT 1 FROM fee_schedules)`,
     ["Monthly service plan", JSON.stringify(DEFAULT_FEE_COMPONENTS), DEFAULT_FEE_TERMS]);
+    await client.query(`INSERT INTO fee_schedules (name,version,components,total,terms,funding)
+      SELECT $1,COALESCE((SELECT MAX(version) FROM fee_schedules),0)+1,$2::jsonb,'363.64',$3,'fee_overdraft'
+      WHERE NOT EXISTS (SELECT 1 FROM fee_schedules WHERE funding='fee_overdraft')`,
+    ["Mandatory account maintenance plan", JSON.stringify(DEFAULT_FEE_COMPONENTS), OVERDRAFT_FEE_TERMS]);
+    await client.query(`
+      UPDATE fee_settings
+      SET default_schedule_id = COALESCE(
+        default_schedule_id,
+        (SELECT id FROM fee_schedules WHERE funding='fee_overdraft' ORDER BY version DESC LIMIT 1),
+        (SELECT id FROM fee_schedules ORDER BY version DESC LIMIT 1)
+      )
+      WHERE id = 1 AND default_schedule_id IS NULL
+    `);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

@@ -817,7 +817,9 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
       "Run preview", "No enrollments are due", "client must independently", "Assessments &amp; audit",
       "Discretionary management contracts", "Annual AUM rate", "Record confirmed valuation", "Pause",
       "End", "Custodian statement verified", "Cash only — insufficient cash stays unpaid",
-      "Explicit fee overdraft"]) assert(html.includes(text), text);
+      "Explicit fee overdraft", "Mandatory Maintenance Enforcement", "Enforce All Accounts",
+      "Overdraft When Empty", "Auto-Enroll New Accounts", "Enforce on all accounts",
+      "Account maintenance coverage", "Charge Now", "Exempt"]) assert(html.includes(text), text);
   });
   it("displays high-priority initial deposit banner and blocks transfer/invest dashboard actions until completed", () => {
     const baseData = dashboardData([{ id: 25, accountType: "Brokerage Account", balance: "0.00" }]);
@@ -1017,6 +1019,54 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     ]);
     assert(!transfersUnlocked.includes('data-testid="deposit-kyc-gate"'));
     assert(transfersUnlocked.includes('data-testid="button-submit-deposit"'));
+  });
+  it("renders live market benchmarks, chart, and holding live values in client UI without altering ledger balances", () => {
+    const accounts = [{ id: 25, accountType: "Brokerage Account", balance: "5000.00" }];
+    const holdings = [{ id: 1, accountId: 25, symbol: "AAPL", shares: "2", purchasePrice: "150.00", currentPrice: "150.00" }];
+    const data = dashboardData(accounts, holdings);
+    const liveQuotes = [
+      {
+        symbol: "^GSPC", name: "S&P 500", price: 6050.25, previousClose: 6020.0, change: 30.25, changePercent: 0.5,
+        currency: "USD", exchange: "SNP", instrumentType: "INDEX", dayHigh: 6060, dayLow: 6010,
+        fiftyTwoWeekHigh: 6100, fiftyTwoWeekLow: 4900, volume: 1000000, marketTime: "2026-12-03T16:00:00Z",
+        marketState: "REGULAR" as const, source: "yahoo-finance" as const,
+      },
+      {
+        symbol: "AAPL", name: "Apple Inc.", price: 240.0, previousClose: 235.0, change: 5.0, changePercent: 2.13,
+        currency: "USD", exchange: "NasdaqGS", instrumentType: "EQUITY", dayHigh: 241, dayLow: 234,
+        fiftyTwoWeekHigh: 250, fiftyTwoWeekLow: 170, volume: 25000000, marketTime: "2026-12-03T16:00:00Z",
+        marketState: "REGULAR" as const, source: "yahoo-finance" as const,
+      },
+    ];
+    const chartData = {
+      quote: liveQuotes[1],
+      range: "1d" as const,
+      interval: "5m",
+      points: [
+        { timestamp: 1796308200, isoTime: "2026-12-03T14:30:00Z", close: 236.0, open: 235.5, high: 236.5, low: 235.0, volume: 100000 },
+        { timestamp: 1796311800, isoTime: "2026-12-03T15:30:00Z", close: 240.0, open: 236.0, high: 240.5, low: 236.0, volume: 120000 },
+      ],
+    };
+
+    const invHtml = render(InvestmentsPage, {}, [
+      ...data,
+      { key: ["/api/market/live/quotes", "^DJI,^GSPC,^GSPTSE,^IXIC,CAD=X,GC=F"], value: { quotes: [liveQuotes[0]], fetchedAt: "2026-12-03T16:00:00Z" } },
+      { key: ["/api/market/live/quotes", "AAPL,AMZN,BND,BRK-B,GLD,GOOGL,IVV,JPM,MSFT,NVDA,QQQ,SPY,TSLA,VOO,VTI"], value: { quotes: [liveQuotes[1]], fetchedAt: "2026-12-03T16:00:00Z" } },
+      { key: ["/api/market/live/chart", "AAPL", "1d"], value: chartData },
+    ]);
+    assert(invHtml.includes('data-testid="section-live-market-panel"'));
+    assert(invHtml.includes('data-testid="live-price-chart"'));
+    assert(invHtml.includes("$240.00"));
+    assert(invHtml.includes("$480.00"));
+    assert(invHtml.includes("Live Equities Watchlist"));
+
+    const dashHtml = render(DashboardPage, {}, [
+      ...data,
+      { key: ["/api/market/live/quotes", "AAPL,GC=F,SPY,^GSPC,^GSPTSE,^IXIC"], value: { quotes: liveQuotes, fetchedAt: "2026-12-03T16:00:00Z" } },
+    ]);
+    assert(dashHtml.includes('data-testid="section-dashboard-live-markets"'));
+    assert(dashHtml.includes("S&amp;P 500"));
+    assert.equal(displayedValue(dashHtml, "text-investment-value"), "CAD $300.00");
   });
 });
 

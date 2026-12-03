@@ -21,6 +21,7 @@ import { accountLabel, transactionDate, maskAccountNumber, TOTAL_OWED_LABEL, typ
 import { TransactionAmountBalance } from "@/components/transaction-amount-balance";
 import { InitialDepositBanner } from "@/components/initial-deposit-banner";
 import { useClientControls } from "@/hooks/use-client-controls";
+import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 
 const QUICK_ACTIONS = [
   { label: 'Transfer', icon: ArrowLeftRight, href: '/transfers' },
@@ -74,6 +75,18 @@ export default function DashboardPage() {
   const primaryAccount = accounts?.find(a => a.accountType === 'Brokerage Account') || accounts?.[0];
   const { data: primaryTransactions } = useAccountTransactions(primaryAccount?.id || 0);
   const { data: transactions, isLoading: txnLoading, isError: txnError } = usePortfolioTransactions();
+  const liveMarketSymbols = Array.from(
+    new Set([
+      "^GSPC",
+      "^IXIC",
+      "^GSPTSE",
+      "GC=F",
+      "AAPL",
+      "SPY",
+      ...(investments ?? []).map((inv: any) => String(inv.symbol || "").toUpperCase()),
+    ].filter(Boolean)),
+  ).slice(0, 12);
+  const liveMarketQuery = useLiveMarketQuotes(liveMarketSymbols, Boolean(user && features.canViewInvestments));
 
   const fmt = (n: number | string) => formatBalance(n, currency);
   const investValue    = investments?.reduce((s, i) => s + Number(i.shares) * Number(i.currentPrice ?? i.purchasePrice), 0) ?? 0;
@@ -837,6 +850,54 @@ export default function DashboardPage() {
           </div>
           )}
         </div>
+
+        {/* ── Live Market Watch (shown when public feed quotes load) ────── */}
+        {features.canViewInvestments && (liveMarketQuery.data?.quotes?.length ?? 0) > 0 && (
+          <section
+            aria-label="Live Market Watch"
+            data-testid="section-dashboard-live-markets"
+            className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg overflow-hidden shadow-xs"
+          >
+            <div className="px-4 sm:px-6 py-3.5 border-b border-slate-100 dark:border-border flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-sans font-semibold text-sm text-slate-900 dark:text-foreground">Live Market Watch</h2>
+                <p className="text-xs text-slate-500 dark:text-muted-foreground mt-0.5">Public exchange quotes · refreshes every 20s</p>
+              </div>
+              <button
+                type="button"
+                className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+                onClick={() => setLocation("/investments")}
+              >
+                Explore markets <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-border/60">
+              {liveMarketQuery.data!.quotes.slice(0, 6).map((q) => {
+                const up = (q.changePercent ?? 0) >= 0;
+                return (
+                  <button
+                    key={q.symbol}
+                    type="button"
+                    onClick={() => setLocation(`/investments?symbol=${encodeURIComponent(q.symbol)}`)}
+                    className="text-left px-4 py-3 hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors min-w-0"
+                  >
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground truncate">
+                      {formatBenchmarkLabel(q.symbol, q.name)}
+                    </p>
+                    <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground truncate">
+                      {formatMarketPrice(q.price, q.currency)}
+                    </p>
+                    {q.changePercent !== null && (
+                      <p className={cn("mt-0.5 font-mono text-[11px] font-medium tabular-nums", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                        {up ? "+" : ""}{q.changePercent.toFixed(2)}%
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Footer */}
         <div className="pt-2 pb-1 text-xs text-slate-400 dark:text-muted-foreground/60">
