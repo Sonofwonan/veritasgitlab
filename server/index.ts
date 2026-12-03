@@ -5,7 +5,7 @@ import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
 import { isTrustedOrigin } from "./security/origins";
-import { buildDynamicWebManifest } from "./meta-tags";
+import { buildDynamicWebManifest, buildOEmbedPayload } from "./meta-tags";
 
 const app = express();
 const httpServer = createServer(app);
@@ -108,6 +108,17 @@ app.use((req, res, next) => {
   await verifyDatabaseConnection();
   await registerRoutes(httpServer, app);
 
+  app.get("/api/oembed", async (req, res, next) => {
+    try {
+      const payload = await buildOEmbedPayload(req);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.json(payload);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use("/api", (_req, res) => {
     res.status(404).json({ message: "API endpoint not found." });
   });
@@ -127,6 +138,11 @@ app.use((req, res, next) => {
     if (!res.headersSent) {
       res.status(status).json({ message });
     }
+  });
+
+  app.get(["/og/*", "/icons/*", "/robots.txt"], (_req, res, next) => {
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    next();
   });
 
   app.get("/site.webmanifest", async (req, res, next) => {

@@ -14,7 +14,16 @@ export function serveStatic(app: Express) {
   const indexPath = path.resolve(distPath, "index.html");
   const indexTemplate = fs.readFileSync(indexPath, "utf-8");
 
-  app.use(express.static(distPath, { index: false }));
+  app.use(
+    express.static(distPath, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}og${path.sep}`) || filePath.includes(`${path.sep}icons${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=3600");
+        }
+      },
+    }),
+  );
 
   // fall through to dynamically enriched index.html so shared links always get live theme & OG metadata
   app.use("*", async (req, res, next) => {
