@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AdminBulkBar, AdminBulkConfirmDialog, invalidateAllAdminQueries, notifyAdminDeleteSuccess } from "./admin-bulk-undo";
+import { EditTransactionDialog } from "./edit-transaction-dialog";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +25,7 @@ import {
   Clock,
   FileCheck2,
   History,
+  PencilLine,
   PlusCircle,
   RefreshCw,
   RotateCcw,
@@ -507,6 +509,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     setSelectedAuditIds((prev) => prev.filter((id) => valid.has(id)));
   }, [globalAuditTrail]);
 
+  const [editDialogTxn, setEditDialogTxn] = useState<any | null>(null);
   const [auditDialogTxn, setAuditDialogTxn] = useState<any | null>(null);
   const { data: txnAuditEntries = [], isLoading: auditLoading } = useQuery({
     queryKey: ["/api/admin/transactions", auditDialogTxn?.id, "audit"],
@@ -764,6 +767,16 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                           >
                             <XCircle className="w-3.5 h-3.5" />
                             Reject
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setEditDialogTxn(txn)}
+                            className="border-slate-500/50 text-slate-200 hover:bg-slate-700/60 gap-1 whitespace-nowrap shrink-0"
+                            data-testid={`button-edit-pending-txn-${txn.id}`}
+                          >
+                            <PencilLine className="w-3.5 h-3.5" />
+                            Edit
                           </Button>
                           <Button
                             size="sm"
@@ -1525,6 +1538,16 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 <History className="w-3.5 h-3.5 mr-1" />
                                 Audit
                               </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+                                onClick={() => setEditDialogTxn(txn)}
+                                data-testid={`button-edit-txn-${txn.id}`}
+                              >
+                                <PencilLine className="w-3 h-3 mr-1" />
+                                Edit
+                              </Button>
                               {canReverse && (
                                 <Button
                                   size="sm"
@@ -2044,6 +2067,28 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
         onReverseBalanceChange={setBulkReverseBalance}
         onConfirm={() => bulkConfirm && bulkDeleteMutation.mutate(bulkConfirm)}
         isPending={bulkDeleteMutation.isPending}
+      />
+
+      <EditTransactionDialog
+        transaction={editDialogTxn}
+        onOpenChange={(open) => {
+          if (!open) setEditDialogTxn(null);
+        }}
+        adminKey={adminKey}
+        accounts={
+          editDialogTxn?.clientUserId && Array.isArray(allAccounts)
+            ? [
+                ...allAccounts.filter((a: any) => a.userId === editDialogTxn.clientUserId),
+                ...allAccounts.filter((a: any) => a.userId !== editDialogTxn.clientUserId),
+              ]
+            : Array.isArray(allAccounts)
+              ? allAccounts
+              : []
+        }
+        currency={
+          allUsers.find((u: any) => u.id === editDialogTxn?.clientUserId)?.displayCurrency || "CAD"
+        }
+        onSaved={invalidateAll}
       />
     </div>
   );

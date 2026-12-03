@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronUp, CircleDollarSign, Clock3, FilePlus2, Loader2, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckSquare, ChevronDown, ChevronUp, CircleDollarSign, Clock3, FilePlus2, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useAdminFees, useAdminFeeAction, useFeePreview } from "@/hooks/use-fees";
-import { BILLING_TIME_ZONE, DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, OVERDRAFT_FEE_TERMS, MANAGEMENT_TERMS, annualDate, validateBillingDate, billingToday, formatCAD, type FeeAssessment, type FeeEnrollment, type ManagementContract } from "@shared/fees";
+import { BILLING_TIME_ZONE, DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, OVERDRAFT_FEE_TERMS, MANAGEMENT_TERMS, annualDate, validateBillingDate, billingToday, formatCAD, type EnforceAccountsResult, type FeeAssessment, type FeeEnrollment, type FeeOverviewAccount, type ManagementContract } from "@shared/fees";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -43,6 +43,12 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
   const [managementTerms, setManagementTerms] = useState(MANAGEMENT_TERMS);
   const [managementEligibility, setManagementEligibility] = useState(false);
   const [valuationInputs, setValuationInputs] = useState<Record<number, { aum: string; evidence: string; period: string }>>({});
+  const [enforceResult, setEnforceResult] = useState<EnforceAccountsResult | null>(null);
+  const [upgradeExistingCashOnly, setUpgradeExistingCashOnly] = useState(true);
+  const [backfillFromOpening, setBackfillFromOpening] = useState(true);
+  const [includePausedOrEnded, setIncludePausedOrEnded] = useState(false);
+  const [coverageFilter, setCoverageFilter] = useState<"all" | "active" | "unenrolled" | "overdraft" | "exempt">("all");
+  const [coverageSearch, setCoverageSearch] = useState("");
 
   const total = useMemo(() => schedule.components.reduce((sum, item) => sum + (Number(item.amount) || 0), 0), [schedule.components]);
   const overview = fees.data;
@@ -84,6 +90,9 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
         const maybeResults = (result as { results?: FeeAssessment[] })?.results;
         setRunResults(Array.isArray(maybeResults) ? maybeResults : []);
       }
+      if (confirmAction.path === "/enforce-all") {
+        setEnforceResult(result as EnforceAccountsResult);
+      }
       if (confirmAction.method === "DELETE" && confirmAction.path.startsWith("/schedules/") && confirmAction.path.endsWith(`/${selectedSchedule}`)) {
         setSelectedSchedule("");
       }
@@ -121,7 +130,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
           <div>
             <p className="label-caps text-slate-400">Monthly service-fee processing</p>
             <h2 className="mt-1 font-serif text-2xl text-white">Fee controls</h2>
-            <p className="mt-1 text-sm text-slate-400">New schedules are immutable versions. Existing clients are never enrolled automatically.</p>
+            <p className="mt-1 text-sm text-slate-400">New schedules are immutable versions. Manage mandatory enforcement across all accounts, overdraft rules, and per-account controls below.</p>
           </div>
           <div className="flex items-center gap-3 border border-slate-700 px-4 py-3">
             <span className={`h-2.5 w-2.5 rounded-full ${overview.settings.enabled ? "bg-emerald-400" : "bg-slate-500"}`} />
@@ -134,10 +143,175 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
                 path: "/settings",
                 body: { enabled: !overview.settings.enabled, confirmed: true },
                 title: overview.settings.enabled ? "Disable fee processing?" : "Enable fee processing?",
-                consequence: overview.settings.enabled ? "No scheduled fee runs will process while disabled. Existing assessments remain recorded." : "Scheduled fee processing will be enabled for eligible active enrollments. No client is enrolled by this action.",
+                consequence: overview.settings.enabled ? "No scheduled fee runs will process while disabled. Existing assessments remain recorded." : "Scheduled fee processing will be enabled for eligible active enrollments.",
               })}>
               {overview.settings.enabled ? "Disable" : "Enable"}
             </Button>
+          </div>
+        </div>
+
+        <div className="border-b border-slate-700 bg-slate-900/35 p-5 space-y-5" data-testid="section-maintenance-policy">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <p className="label-caps text-amber-300">Mandatory Maintenance Enforcement</p>
+              <h3 className="mt-1 font-semibold text-white">Global account enforcement & overdraft policy</h3>
+              <p className="mt-1 text-xs text-slate-400">
+                When enabled, monthly maintenance fees apply to all non-exempt new and existing accounts. Empty accounts post into overdraft and every charge is recorded in transaction history.
+              </p>
+            </div>
+            <div className="w-full lg:w-80 shrink-0">
+              <label className="label-caps text-slate-400" htmlFor="default-mandatory-schedule">Default mandatory schedule</label>
+              <select
+                id="default-mandatory-schedule"
+                data-testid="select-default-mandatory-schedule"
+                disabled={mutationBusy}
+                value={overview.settings.defaultScheduleId ?? ""}
+                onChange={(e) => {
+                  const nextId = e.target.value ? Number(e.target.value) : null;
+                  void submitAction("/settings", { defaultScheduleId: nextId, confirmed: true });
+                }}
+                className="mt-1 w-full border-b border-slate-600 bg-slate-900 py-2 text-xs text-white"
+              >
+                <option value="">Automatic (latest overdraft schedule)</option>
+                {overview.schedules.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · v{s.version} · {formatCAD(s.total)} · {s.funding === "fee_overdraft" ? "Overdraft" : "Cash-only"}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {([
+              {
+                key: "enforceAllAccounts" as const,
+                label: "Enforce All Accounts",
+                desc: "Keep every non-exempt account enrolled",
+                value: Boolean(overview.settings.enforceAllAccounts),
+                testId: "toggle-enforce-all-accounts",
+              },
+              {
+                key: "allowOverdraft" as const,
+                label: "Overdraft When Empty",
+                desc: "Post negative balance if cash is $0.00",
+                value: overview.settings.allowOverdraft !== false,
+                testId: "toggle-allow-overdraft",
+              },
+              {
+                key: "autoEnrollNewAccounts" as const,
+                label: "Auto-Enroll New Accounts",
+                desc: "Enroll immediately upon account opening",
+                value: overview.settings.autoEnrollNewAccounts !== false,
+                testId: "toggle-auto-enroll-new",
+              },
+              {
+                key: "chargeOnOpeningDay" as const,
+                label: "Charge Month 1 on Opening",
+                desc: "Assess first fee on opening day vs +1 month",
+                value: overview.settings.chargeOnOpeningDay !== false,
+                testId: "toggle-charge-opening-day",
+              },
+            ]).map((policy) => (
+              <div key={policy.key} className="flex items-start justify-between gap-3 border border-slate-700 bg-slate-900/50 p-3.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white">{policy.label}</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-slate-400">{policy.desc}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={mutationBusy}
+                  data-testid={policy.testId}
+                  onClick={() => void submitAction("/settings", { [policy.key]: !policy.value, confirmed: true })}
+                  className={`h-7 px-2.5 text-[11px] whitespace-nowrap shrink-0 ${policy.value ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20" : "border-slate-600 text-slate-300 hover:bg-slate-800"}`}
+                >
+                  {policy.value ? "On" : "Off"}
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <div className="border border-slate-700 bg-slate-950/50 p-4 space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 border-b border-slate-800 pb-3.5 text-xs">
+              <div>
+                <p className="label-caps text-slate-500">Total accounts</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-white">{overview.accounts.length}</p>
+              </div>
+              <div>
+                <p className="label-caps text-slate-500">Active overdraft</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-emerald-300">
+                  {overview.accounts.filter(a => a.enrollmentState === "active" && a.enrollmentFunding === "fee_overdraft").length}
+                </p>
+              </div>
+              <div>
+                <p className="label-caps text-slate-500">Pending / Cash-only</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-amber-300">
+                  {overview.accounts.filter(a => !a.maintenanceFeeExempt && (a.enrollmentState !== "active" || a.enrollmentFunding !== "fee_overdraft")).length}
+                </p>
+              </div>
+              <div>
+                <p className="label-caps text-slate-500">Overdrawn</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-rose-300">
+                  {overview.accounts.filter(a => Number(a.balance || 0) < 0).length}
+                </p>
+              </div>
+              <div>
+                <p className="label-caps text-slate-500">Exempt</p>
+                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-300">
+                  {overview.accounts.filter(a => Boolean(a.maintenanceFeeExempt)).length}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-300">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={upgradeExistingCashOnly} onChange={(e) => setUpgradeExistingCashOnly(e.target.checked)} className="accent-amber-500" />
+                  Upgrade cash-only accounts to overdraft
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={backfillFromOpening} onChange={(e) => setBackfillFromOpening(e.target.checked)} className="accent-amber-500" />
+                  Backfill missed monthly charges from opening
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={includePausedOrEnded} onChange={(e) => setIncludePausedOrEnded(e.target.checked)} className="accent-amber-500" />
+                  Include paused/ended enrollments
+                </label>
+              </div>
+              <Button
+                type="button"
+                disabled={mutationBusy}
+                data-testid="button-enforce-all-accounts"
+                className="bg-amber-500 text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+                onClick={() => askConfirm({
+                  path: "/enforce-all",
+                  body: {
+                    scheduleId: overview.settings.defaultScheduleId ?? undefined,
+                    funding: overview.settings.allowOverdraft === false ? "cash_only" : "fee_overdraft",
+                    backfillFromOpening,
+                    upgradeExistingCashOnly,
+                    includePausedOrEnded,
+                    runImmediately: true,
+                    confirmed: true,
+                  },
+                  title: "Enforce monthly maintenance on all accounts?",
+                  consequence: "This enrolls all unenrolled non-exempt accounts, applies the selected funding mode, optionally backfills missed monthly periods, and posts all due fees (into overdraft if cash is insufficient) with ledger transactions.",
+                })}
+              >
+                <CheckSquare className="mr-2 h-4 w-4" /> Enforce on all accounts & post due fees
+              </Button>
+            </div>
+
+            {enforceResult && (
+              <div className="border border-emerald-700/50 bg-emerald-950/25 p-3 text-xs text-emerald-100" aria-live="polite" data-testid="enforce-all-result">
+                <span className="font-semibold">Enforcement completed:</span>{" "}
+                <span className="font-mono tabular-nums">
+                  {enforceResult.enrolledCount} enrolled · {enforceResult.upgradedCount} upgraded · {enforceResult.retriedUnpaidCount} unpaid retried · {enforceResult.results.length} assessments processed
+                </span>
+              </div>
+            )}
           </div>
         </div>
         <div className="grid gap-5 p-5 md:grid-cols-[1.1fr_.9fr]">
@@ -237,6 +411,18 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
           </div>
         </div>
       </section>
+
+      <AccountMaintenanceCoverageSection
+        accounts={overview.accounts}
+        schedules={overview.schedules}
+        defaultScheduleId={overview.settings.defaultScheduleId ?? null}
+        filter={coverageFilter}
+        setFilter={setCoverageFilter}
+        search={coverageSearch}
+        setSearch={setCoverageSearch}
+        busy={mutationBusy}
+        onConfirmAction={askConfirm}
+      />
 
       <section className="border border-slate-700 bg-slate-800/30">
         <div className="border-b border-slate-700 p-5"><p className="label-caps text-slate-400">Separate mandate · additive pricing</p><h2 className="mt-1 font-serif text-2xl text-white">Discretionary management contracts</h2><p className="mt-1 max-w-3xl text-sm leading-relaxed text-slate-400">Offer an account-specific annual contract only after eligibility confirmation. Monthly service pricing is unaffected; client acceptance is independent.</p></div>
@@ -437,4 +623,267 @@ function AssessmentRow({ assessment, accountName, pending, onAction, onDelete }:
     </div>}
     {assessment.status === "paid" && <div className="mt-3"><Button size="sm" variant="outline" disabled={pending || assessment.refundTransactionId !== null} className="border-slate-600 text-white" onClick={() => onAction("refund")}>{assessment.refundTransactionId !== null ? "Refund recorded" : "Refund once"}</Button></div>}
   </div>;
+}
+
+function AccountMaintenanceCoverageSection({
+  accounts,
+  defaultScheduleId,
+  filter,
+  setFilter,
+  search,
+  setSearch,
+  busy,
+  onConfirmAction,
+}: {
+  accounts: FeeOverviewAccount[];
+  schedules: unknown[];
+  defaultScheduleId: number | null;
+  filter: "all" | "active" | "unenrolled" | "overdraft" | "exempt";
+  setFilter: (next: "all" | "active" | "unenrolled" | "overdraft" | "exempt") => void;
+  search: string;
+  setSearch: (next: string) => void;
+  busy: boolean;
+  onConfirmAction: (next: NonNullable<ConfirmAction>) => void;
+}) {
+  const filteredAccounts = accounts.filter((account) => {
+    const isExempt = Boolean(account.maintenanceFeeExempt);
+    const isActive = account.enrollmentState === "active";
+    const isOverdrawn = Number(account.balance || 0) < 0;
+    if (filter === "active" && (!isActive || isExempt)) return false;
+    if (filter === "unenrolled" && (isExempt || isActive)) return false;
+    if (filter === "overdraft" && !isOverdrawn) return false;
+    if (filter === "exempt" && !isExempt) return false;
+    const query = search.trim().toLowerCase();
+    if (!query) return true;
+    return [account.userName, accountLabel(account), account.accountNumber || "", String(account.id)]
+      .some((part) => part.toLowerCase().includes(query));
+  });
+
+  const statusText = (account: FeeOverviewAccount) => {
+    if (account.maintenanceFeeExempt) return "Exempt";
+    if (!account.enrollmentState) return "Unenrolled";
+    const fundingText = account.enrollmentFunding === "fee_overdraft" ? "Fee overdraft" : "Cash only";
+    const stateLabel = `${account.enrollmentState[0].toUpperCase()}${account.enrollmentState.slice(1)}`;
+    return `${stateLabel} · ${fundingText}`;
+  };
+
+  return (
+    <section className="border border-slate-700 bg-slate-800/30" data-testid="section-account-maintenance-coverage">
+      <div className="flex flex-col gap-3 border-b border-slate-700 p-5 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <p className="label-caps text-slate-400">All client accounts</p>
+          <h2 className="mt-1 font-serif text-2xl text-white">Account maintenance coverage</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Inspect maintenance enrollment status, overdraft balance exposure, and enforce, pause, charge, or exempt individual accounts.
+          </p>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search client or account..."
+            data-testid="input-fee-coverage-search"
+            className="h-8 w-full sm:w-56 border-slate-600 bg-slate-900 text-xs text-white placeholder:text-slate-500"
+          />
+          <div className="flex flex-wrap border border-slate-700 divide-x divide-slate-700 text-[11px]">
+            {(["all", "active", "unenrolled", "overdraft", "exempt"] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setFilter(tab)}
+                className={`px-2.5 py-1.5 uppercase tracking-wider transition-colors ${filter === tab ? "bg-amber-500 text-slate-950 font-semibold" : "bg-slate-900/60 text-slate-300 hover:bg-slate-800"}`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {filteredAccounts.length === 0 ? (
+        <div className="p-6 text-center text-sm text-slate-400">
+          <ShieldAlert className="mx-auto mb-2 h-5 w-5 text-slate-500" />
+          No accounts match the current maintenance filter.
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-700 max-h-[34rem] overflow-y-auto">
+          {filteredAccounts.map((account) => {
+            const isExempt = Boolean(account.maintenanceFeeExempt);
+            const isOverdrawn = Number(account.balance || 0) < 0;
+            const isActiveOverdraft = account.enrollmentState === "active" && account.enrollmentFunding === "fee_overdraft";
+            return (
+              <div
+                key={account.id}
+                data-testid={`account-maintenance-row-${account.id}`}
+                className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <span className="text-sm font-semibold text-white">{account.userName}</span>
+                    <span className="text-xs text-slate-300">{accountLabel(account)}</span>
+                    {account.accountNumber && (
+                      <span className="font-mono text-[11px] text-slate-500">{account.accountNumber}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+                    <span className={isExempt ? "text-slate-400" : isActiveOverdraft ? "text-emerald-300 font-medium" : "text-amber-300 font-medium"}>
+                      {statusText(account)}
+                    </span>
+                    {account.enrollmentScheduleName && (
+                      <span>
+                        {account.enrollmentScheduleName} ({formatCAD(account.enrollmentTotal || "0")}/mo)
+                      </span>
+                    )}
+                    {account.nextChargeDate && !isExempt && (
+                      <span>Next due: {dateLabel(account.nextChargeDate)}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className={`font-mono text-sm tabular-nums mr-2 ${isOverdrawn ? "text-rose-300 font-semibold" : "text-white"}`}>
+                    {formatCAD(account.balance)}{isOverdrawn ? " · Overdraft" : ""}
+                  </span>
+
+                  {!isExempt ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy || account.enrollmentState === "paused"}
+                        data-testid={`button-charge-now-${account.id}`}
+                        className="h-7 px-2.5 text-[11px] border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0"
+                        onClick={() => onConfirmAction({
+                          path: `/accounts/${account.id}/control`,
+                          body: {
+                            action: "charge_now",
+                            scheduleId: account.enrollmentScheduleId ?? defaultScheduleId ?? undefined,
+                            funding: "fee_overdraft",
+                          },
+                          title: `Charge monthly maintenance fee now for ${accountLabel(account)}?`,
+                          consequence: "This enrolls the account if needed, retries any unpaid assessment, or assesses the current period immediately into the ledger (posting into overdraft if cash is insufficient).",
+                        })}
+                      >
+                        Charge Now
+                      </Button>
+                      {!isActiveOverdraft ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          data-testid={`button-enforce-overdraft-${account.id}`}
+                          className="h-7 px-2.5 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                          onClick={() => onConfirmAction({
+                            path: `/accounts/${account.id}/control`,
+                            body: {
+                              action: "enroll_or_update",
+                              scheduleId: defaultScheduleId ?? undefined,
+                              funding: "fee_overdraft",
+                              backfillFromOpening: true,
+                            },
+                            title: `Enforce overdraft maintenance on ${accountLabel(account)}?`,
+                            consequence: "Enrolls or updates this account under the fee-overdraft schedule and settles any due/missed monthly maintenance fees in transaction history.",
+                          })}
+                        >
+                          Enforce Overdraft
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          className="h-7 px-2.5 text-[11px] border-slate-600 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                          onClick={() => onConfirmAction({
+                            path: `/accounts/${account.id}/control`,
+                            body: {
+                              action: "enroll_or_update",
+                              funding: "cash_only",
+                            },
+                            title: `Switch ${accountLabel(account)} to cash-only maintenance?`,
+                            consequence: "Future monthly maintenance charges will only debit available cash and will not create an overdraft.",
+                          })}
+                        >
+                          Cash Only
+                        </Button>
+                      )}
+                      {account.enrollmentState === "active" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          className="h-7 px-2.5 text-[11px] border-slate-600 text-slate-200 whitespace-nowrap shrink-0"
+                          onClick={() => onConfirmAction({
+                            path: `/accounts/${account.id}/control`,
+                            body: { action: "pause" },
+                            title: `Pause maintenance fees for ${accountLabel(account)}?`,
+                            consequence: "Future monthly charges stop until resumed. Already posted fees remain in ledger history.",
+                          })}
+                        >
+                          Pause
+                        </Button>
+                      )}
+                      {account.enrollmentState === "paused" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          className="h-7 px-2.5 text-[11px] border-slate-600 text-emerald-300 whitespace-nowrap shrink-0"
+                          onClick={() => onConfirmAction({
+                            path: `/accounts/${account.id}/control`,
+                            body: { action: "resume" },
+                            title: `Resume maintenance fees for ${accountLabel(account)}?`,
+                            consequence: "Future monthly maintenance charges will resume on the next scheduled billing date.",
+                          })}
+                        >
+                          Resume
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        data-testid={`button-toggle-exempt-${account.id}`}
+                        className="h-7 px-2.5 text-[11px] border-rose-900 text-rose-200 hover:bg-rose-950/30 whitespace-nowrap shrink-0"
+                        onClick={() => onConfirmAction({
+                          path: `/accounts/${account.id}/control`,
+                          body: { action: "exempt" },
+                          title: `Exempt ${accountLabel(account)} from maintenance fees?`,
+                          consequence: "Marks this account exempt from automatic monthly maintenance fees and ends its active maintenance enrollment.",
+                        })}
+                      >
+                        Exempt
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      data-testid={`button-toggle-exempt-${account.id}`}
+                      className="h-7 px-2.5 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                      onClick={() => onConfirmAction({
+                        path: `/accounts/${account.id}/control`,
+                        body: { action: "unexempt" },
+                        title: `Re-enable maintenance fees for ${accountLabel(account)}?`,
+                        consequence: "Removes the maintenance fee exemption and re-enrolls this account if global mandatory enforcement is active.",
+                      })}
+                    >
+                      Re-enable
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }

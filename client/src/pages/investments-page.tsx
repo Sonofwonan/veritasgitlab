@@ -1,5 +1,5 @@
 import { useInvestments, useAccounts, useBuyInvestment, useSellInvestment } from "@/hooks/use-finances";
-import { MARKET_TRADING_ENABLED } from "@shared/market";
+import { DEFAULT_ETF_SYMBOLS, DEFAULT_STOCK_SYMBOLS } from "@shared/market";
 import { accountLabel } from "@shared/account-display";
 import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { LayoutShell } from "@/components/layout-shell";
@@ -10,8 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
@@ -21,9 +20,30 @@ import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
 import { InfoTip } from "@/components/ui/info-tip";
 import { cn } from "@/lib/utils";
+import { LiveMarketPanel } from "@/components/market/live-market-panel";
+import { formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 
-const STOCKS = ["AAPL", "GOOGL", "TSLA", "AMZN", "MSFT"];
-const ETFS = ["SPY", "QQQ", "IVV", "VOO", "VTI"];
+const STOCKS = [...DEFAULT_STOCK_SYMBOLS];
+const ETFS = [...DEFAULT_ETF_SYMBOLS];
+const ETF_DESCRIPTIONS: Record<string, string> = {
+  SPY: "S&P 500 ETF",
+  QQQ: "Nasdaq-100 ETF",
+  IVV: "Core S&P 500 ETF",
+  VOO: "Vanguard S&P 500",
+  VTI: "Total Stock Market",
+  GLD: "SPDR Gold Shares",
+  BND: "Vanguard Total Bond Market",
+};
+const STOCK_DESCRIPTIONS: Record<string, string> = {
+  AAPL: "Apple Inc.",
+  MSFT: "Microsoft Corp.",
+  NVDA: "NVIDIA Corp.",
+  GOOGL: "Alphabet Inc.",
+  AMZN: "Amazon.com Inc.",
+  TSLA: "Tesla, Inc.",
+  JPM: "JPMorgan Chase & Co.",
+  "BRK-B": "Berkshire Hathaway",
+};
 
 export default function InvestmentsPage() {
   const access = useFundsAccess();
@@ -45,6 +65,13 @@ export default function InvestmentsPage() {
     }
   }, [features.canViewInvestments, setLocation]);
 
+  const initialSymbol = useMemo(() => {
+    if (typeof window === "undefined") return "AAPL";
+    const param = new URLSearchParams(window.location.search).get("symbol")?.trim().toUpperCase();
+    return param || "AAPL";
+  }, []);
+  const [chartSymbol, setChartSymbol] = useState(initialSymbol);
+
   // Stock Trading State
   const [selectedSymbol, setSelectedSymbol] = useState("AAPL");
   const [amount, setAmount] = useState("");
@@ -55,6 +82,24 @@ export default function InvestmentsPage() {
   const [selectedETF, setSelectedETF] = useState("SPY");
   const [etfAmount, setEtfAmount] = useState("");
   const [etfAccount, setEtfAccount] = useState<string>("");
+
+  const watchlistSymbols = useMemo(() => {
+    const held = (investments ?? []).map((inv) => inv.symbol.toUpperCase());
+    return Array.from(new Set([...STOCKS, ...ETFS, ...held]));
+  }, [investments]);
+
+  const liveQuotesQuery = useLiveMarketQuotes(
+    watchlistSymbols,
+    Boolean(user && features.canViewInvestments && !needsInitialDeposit),
+  );
+
+  const liveQuoteMap = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof liveQuotesQuery.data>["quotes"][number]>();
+    for (const q of liveQuotesQuery.data?.quotes ?? []) {
+      map.set(q.symbol.toUpperCase(), q);
+    }
+    return map;
+  }, [liveQuotesQuery.data]);
 
   // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
@@ -156,7 +201,7 @@ export default function InvestmentsPage() {
             Wealth &amp; Custody
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-            Review your recorded holdings and cash positions
+            Live exchange quotes, market charts, and recorded custody positions
           </p>
         </header>
 
@@ -196,6 +241,17 @@ export default function InvestmentsPage() {
             </Button>
           </div>
         ) : (
+          <div className="space-y-6">
+            <LiveMarketPanel
+              activeSymbol={chartSymbol}
+              onSelectSymbol={(sym) => {
+                setChartSymbol(sym);
+                if (STOCKS.includes(sym as (typeof STOCKS)[number])) setSelectedSymbol(sym);
+                if (ETFS.includes(sym as (typeof ETFS)[number])) setSelectedETF(sym);
+              }}
+              enabled={Boolean(user && features.canViewInvestments && !needsInitialDeposit)}
+            />
+
           <Tabs defaultValue="stocks" className="w-full">
             <TabsList className="grid w-full sm:w-auto sm:inline-grid grid-cols-3 mb-5 bg-slate-200/60 dark:bg-muted/40 p-1 rounded-lg">
               <TabsTrigger value="stocks" aria-label="Stocks" className="gap-2 text-xs sm:text-sm rounded-md whitespace-nowrap">
@@ -225,9 +281,26 @@ export default function InvestmentsPage() {
                           <p className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground">Equity Custody</p>
                           <h2 className="text-xl font-semibold text-slate-900 dark:text-foreground mt-0.5">{selectedSymbol}</h2>
                         </div>
+                        {(() => {
+                          const q = liveQuoteMap.get(selectedSymbol);
+                          if (!q) return null;
+                          const up = (q.changePercent ?? 0) >= 0;
+                          return (
+                            <div className="text-right">
+                              <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                                {formatMarketPrice(q.price, q.currency)}
+                              </p>
+                              {q.changePercent !== null && (
+                                <p className={cn("font-mono text-[11px] tabular-nums", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                  {up ? "+" : ""}{q.changePercent.toFixed(2)}%
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
-                      <Select value={selectedSymbol} onValueChange={setSelectedSymbol}>
+                      <Select value={selectedSymbol} onValueChange={(val) => { setSelectedSymbol(val); setChartSymbol(val); }}>
                         <SelectTrigger className="bg-white dark:bg-background h-10 rounded-md border-slate-200 dark:border-border">
                           <SelectValue placeholder="Select Stock" />
                         </SelectTrigger>
@@ -307,14 +380,14 @@ export default function InvestmentsPage() {
                 </div>
                 )}
 
-                {/* Portfolio Table */}
-                <div className={cn("min-w-0", tradingEnabled && "lg:col-span-2")}>
+                {/* Portfolio Table & Live Equities */}
+                <div className={cn("min-w-0 space-y-5", tradingEnabled && "lg:col-span-2")}>
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                       <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Current Holdings</CardTitle>
-                      <CardDescription className="text-xs">Your recorded investments</CardDescription>
+                      <CardDescription className="text-xs">Recorded custody positions alongside live exchange quotes</CardDescription>
                     </CardHeader>
-                    <CardContent className="p-0">
+                    <CardContent className="p-0 overflow-x-auto">
                       {loadingInv ? (
                         <p className="text-center py-10 text-xs text-slate-500 dark:text-muted-foreground">Loading portfolio...</p>
                       ) : investments && investments.length > 0 ? (
@@ -326,19 +399,43 @@ export default function InvestmentsPage() {
                               <TableHead className="text-xs text-right">Avg Price</TableHead>
                               <TableHead className="text-xs text-right">Stored Price</TableHead>
                               <TableHead className="text-xs text-right">Stored Value</TableHead>
+                              <TableHead className="text-xs text-right">Live Quote</TableHead>
+                              <TableHead className="text-xs text-right">Live Value</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
                             {investments.map((inv) => {
                               const marketValue = Number(inv.shares) * Number(inv.currentPrice ?? inv.purchasePrice);
+                              const liveQuote = liveQuoteMap.get(inv.symbol.toUpperCase());
+                              const liveValue = liveQuote ? Number(inv.shares) * liveQuote.price : null;
+                              const up = (liveQuote?.changePercent ?? 0) >= 0;
                               return (
-                                <TableRow key={inv.id} className="border-slate-100 dark:border-border/50">
+                                <TableRow
+                                  key={inv.id}
+                                  className="border-slate-100 dark:border-border/50 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-muted/30"
+                                  onClick={() => setChartSymbol(inv.symbol.toUpperCase())}
+                                >
                                   <TableCell className="font-semibold text-slate-900 dark:text-foreground">{inv.symbol}</TableCell>
                                   <TableCell className="text-right font-sans text-xs tabular-nums">{Number(inv.shares).toFixed(4)}</TableCell>
                                   <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice,clientBalanceCurrency(user))}</TableCell>
                                   <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.currentPrice ?? inv.purchasePrice,clientBalanceCurrency(user))}</TableCell>
                                   <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
                                     {formatBalance(marketValue,clientBalanceCurrency(user))}
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                                    {liveQuote ? (
+                                      <div className="inline-flex flex-col items-end">
+                                        <span className="text-slate-900 dark:text-foreground">{formatMarketPrice(liveQuote.price, liveQuote.currency)}</span>
+                                        {liveQuote.changePercent !== null && (
+                                          <span className={cn("text-[11px]", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                            {up ? "+" : ""}{liveQuote.changePercent.toFixed(2)}%
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : "—"}
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
+                                    {liveValue !== null && liveQuote ? formatMarketPrice(liveValue, liveQuote.currency) : "—"}
                                   </TableCell>
                                 </TableRow>
                               );
@@ -348,6 +445,47 @@ export default function InvestmentsPage() {
                       ) : (
                         <p className="text-center py-12 text-xs text-slate-500 dark:text-muted-foreground">No holdings yet</p>
                       )}
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
+                    <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
+                      <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Live Equities Watchlist</CardTitle>
+                      <CardDescription className="text-xs">Select any equity to inspect its intraday and historical chart</CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-0 divide-y divide-slate-100 dark:divide-border/50">
+                      {STOCKS.map((sym) => {
+                        const q = liveQuoteMap.get(sym);
+                        const up = (q?.changePercent ?? 0) >= 0;
+                        return (
+                          <button
+                            key={sym}
+                            type="button"
+                            onClick={() => {
+                              setChartSymbol(sym);
+                              setSelectedSymbol(sym);
+                            }}
+                            className="w-full text-left flex items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-mono font-semibold text-sm text-slate-900 dark:text-foreground">{sym}</p>
+                              <p className="text-xs text-slate-500 dark:text-muted-foreground truncate">
+                                {q?.name || STOCK_DESCRIPTIONS[sym] || sym}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                                {q ? formatMarketPrice(q.price, q.currency) : "Loading..."}
+                              </p>
+                              {q && q.changePercent !== null && (
+                                <p className={cn("font-mono text-xs tabular-nums", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                  {up ? "+" : ""}{q.changePercent.toFixed(2)}%
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </CardContent>
                   </Card>
                 </div>
@@ -368,7 +506,7 @@ export default function InvestmentsPage() {
                         </div>
                       </div>
 
-                      <Select value={selectedETF} onValueChange={setSelectedETF}>
+                      <Select value={selectedETF} onValueChange={(val) => { setSelectedETF(val); setChartSymbol(val); }}>
                         <SelectTrigger className="bg-white dark:bg-background h-10 rounded-md border-slate-200 dark:border-border">
                           <SelectValue placeholder="Select ETF" />
                         </SelectTrigger>
@@ -422,32 +560,47 @@ export default function InvestmentsPage() {
                 <div className={cn(tradingEnabled && "lg:col-span-2")}>
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
-                      <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Reference ETFs</CardTitle>
-                      <CardDescription className="text-xs">Eligible index funds for reference</CardDescription>
+                      <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Live ETF Quotes</CardTitle>
+                      <CardDescription className="text-xs">Index and fixed-income ETFs with live market pricing</CardDescription>
                     </CardHeader>
                     <CardContent className="p-0 divide-y divide-slate-100 dark:divide-border/50">
-                      {[
-                        { symbol: "SPY", name: "S&P 500 ETF" },
-                        { symbol: "QQQ", name: "Nasdaq-100 ETF" },
-                        { symbol: "IVV", name: "Core S&P 500 ETF" },
-                        { symbol: "VOO", name: "Vanguard S&P 500" },
-                        { symbol: "VTI", name: "Total Stock Market" },
-                      ].map(etf => (
-                        <button
-                          key={etf.symbol}
-                          type="button"
-                          onClick={() => setSelectedETF(etf.symbol)}
-                          className="w-full text-left flex items-center justify-between px-5 py-3.5 hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors"
-                        >
-                          <div>
-                            <p className="font-semibold text-sm text-slate-900 dark:text-foreground">{etf.symbol}</p>
-                            <p className="text-xs text-slate-500 dark:text-muted-foreground">{etf.name}</p>
-                          </div>
-                          {selectedETF === etf.symbol && (
-                            <span className="text-xs font-medium text-[var(--site-brand)] dark:text-primary">Selected</span>
-                          )}
-                        </button>
-                      ))}
+                      {ETFS.map(sym => {
+                        const q = liveQuoteMap.get(sym);
+                        const up = (q?.changePercent ?? 0) >= 0;
+                        return (
+                          <button
+                            key={sym}
+                            type="button"
+                            onClick={() => {
+                              setSelectedETF(sym);
+                              setChartSymbol(sym);
+                            }}
+                            className="w-full text-left flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-mono font-semibold text-sm text-slate-900 dark:text-foreground">{sym}</p>
+                              <p className="text-xs text-slate-500 dark:text-muted-foreground truncate">
+                                {q?.name || ETF_DESCRIPTIONS[sym] || sym}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-4 shrink-0">
+                              <div className="text-right">
+                                <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                                  {q ? formatMarketPrice(q.price, q.currency) : "Loading..."}
+                                </p>
+                                {q && q.changePercent !== null && (
+                                  <p className={cn("font-mono text-xs tabular-nums", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                    {up ? "+" : ""}{q.changePercent.toFixed(2)}%
+                                  </p>
+                                )}
+                              </div>
+                              {chartSymbol === sym && (
+                                <span className="text-xs font-medium text-[var(--site-brand)] dark:text-primary">Selected</span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </CardContent>
                   </Card>
                 </div>
@@ -485,6 +638,7 @@ export default function InvestmentsPage() {
               </Card>
             </TabsContent>
           </Tabs>
+          </div>
         )}
       </div>
     </LayoutShell>

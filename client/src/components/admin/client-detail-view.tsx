@@ -58,6 +58,7 @@ import {
   validateBeneficiaryDetails,
   validatePhoneForCountry,
 } from "@shared/banking-validation";
+import { EditTransactionDialog } from "./edit-transaction-dialog";
 import {
   DEFAULT_CLIENT_FEATURE_FLAGS,
   DEFAULT_CLIENT_NOTICE,
@@ -268,6 +269,7 @@ export function ClientDetailView({
     setDeleteTxnTarget(null);
     setBulkDeleteTxnsOpen(false);
     setAdjustBalanceAccount(null);
+    setEditingTxn(null);
   }, [userId]);
 
   const { data, isLoading, isError, error, refetch } = useQuery<ClientDetailsResponse>({
@@ -289,9 +291,12 @@ export function ClientDetailView({
     queryClient.invalidateQueries({ queryKey: ["/api/admin/audit-trail"] });
     queryClient.invalidateQueries({ queryKey: ["/api/admin/cards"] });
     queryClient.invalidateQueries({ queryKey: ["/api/admin/investments"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/fees"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/admin/fees/preview"] });
     queryClient.invalidateQueries({ queryKey: ["/api/client/controls"] });
     queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
     queryClient.invalidateQueries({ queryKey: ["/api/accounts/snapshot"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/fees"] });
   };
 
   // ── Profile / Contact / Preferences State ───────────────────────────────────
@@ -586,6 +591,7 @@ export function ClientDetailView({
   const [editAccDemo, setEditAccDemo] = useState(false);
 
   const [adjustBalanceAccount, setAdjustBalanceAccount] = useState<any | null>(null);
+  const [editingTxn, setEditingTxn] = useState<any | null>(null);
   const [balanceMode, setBalanceMode] = useState<"set" | "credit" | "debit">("set");
   const [balanceAmountInput, setBalanceAmountInput] = useState("");
   const [balanceReasonInput, setBalanceReasonInput] = useState("");
@@ -627,6 +633,41 @@ export function ClientDetailView({
       toast({
         title: "Balance update failed",
         description: err?.message || "Could not adjust account balance.",
+        variant: "destructive",
+      }),
+  });
+
+  const accountMaintenanceMutation = useMutation({
+    mutationFn: async (payload: {
+      accountId: number;
+      action: "enroll_or_update" | "pause" | "resume" | "exempt" | "unexempt" | "charge_now";
+      funding?: "cash_only" | "fee_overdraft";
+      backfillFromOpening?: boolean;
+    }) => {
+      const { accountId: targetAccountId, ...bodyPayload } = payload;
+      const res = await adminFetch(`/api/admin/fees/accounts/${targetAccountId}/control`, adminKey, {
+        method: "POST",
+        body: JSON.stringify(bodyPayload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Maintenance fee update failed");
+      return body;
+    },
+    onSuccess: (body) => {
+      invalidateAll();
+      invalidateAllAdminQueries(queryClient);
+      const assessedCount = Array.isArray(body?.assessments) ? body.assessments.length : 0;
+      toast({
+        title: "Account Maintenance Updated",
+        description: assessedCount > 0
+          ? `Action "${body.action}" completed and ${assessedCount} maintenance assessment${assessedCount === 1 ? "" : "s"} processed.`
+          : `Action "${body.action || "update"}" completed.`,
+      });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Maintenance Update Failed",
+        description: err.message,
         variant: "destructive",
       }),
   });
@@ -1583,6 +1624,157 @@ export function ClientDetailView({
                 </div>
               </section>
 
+              {/* Monthly Maintenance Fee Control */}
+              {(() => {
+                const activeAccEnrollment =
+                  accountEnrollments.find((e) => e.state !== "ended") || accountEnrollments[0] || null;
+                const isExempt = Boolean(openedAccount.maintenanceFeeExempt);
+                const isActiveOverdraft =
+                  activeAccEnrollment?.state === "active" && activeAccEnrollment?.scheduleFunding === "fee_overdraft";
+                const statusDescription = isExempt
+                  ? "Exempt from automatic monthly maintenance fees"
+                  : !activeAccEnrollment
+                    ? "Unenrolled — no monthly maintenance plan active"
+                    : `${activeAccEnrollment.state[0].toUpperCase()}${activeAccEnrollment.state.slice(1)} · ${activeAccEnrollment.scheduleFunding === "fee_overdraft" ? "Overdraft authorized" : "Cash-only"}`;
+
+                return (
+                  <section
+                    className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3"
+                    data-testid={`workspace-maintenance-control-${openedAccount.id}`}
+                  >
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="space-y-1">
+                        <h4 className="text-sm font-semibold text-white">Monthly Maintenance Fee Control</h4>
+                        <p className="text-xs text-slate-400">
+                          <span className={isExempt ? "text-slate-400" : isActiveOverdraft ? "text-emerald-300 font-medium" : "text-amber-300 font-medium"}>
+                            {statusDescription}
+                          </span>
+                          {activeAccEnrollment?.scheduleName && (
+                            <> · {activeAccEnrollment.scheduleName} ({formatCAD(activeAccEnrollment.scheduleTotal || "0")}/mo)</>
+                          )}
+                          {accountCash < 0 && (
+                            <> · <span className="text-rose-300 font-mono">Overdrawn {formatBalance(accountCash, currency)}</span></>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {!isExempt ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={accountMaintenanceMutation.isPending || activeAccEnrollment?.state === "paused"}
+                              data-testid="button-workspace-charge-maintenance"
+                              onClick={() => accountMaintenanceMutation.mutate({
+                                accountId: openedAccount.id,
+                                action: "charge_now",
+                                funding: "fee_overdraft",
+                              })}
+                              className="h-8 px-3 text-xs border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0"
+                            >
+                              Charge Monthly Fee Now
+                            </Button>
+                            {!isActiveOverdraft ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={accountMaintenanceMutation.isPending}
+                                data-testid="button-workspace-enforce-overdraft"
+                                onClick={() => accountMaintenanceMutation.mutate({
+                                  accountId: openedAccount.id,
+                                  action: "enroll_or_update",
+                                  funding: "fee_overdraft",
+                                  backfillFromOpening: true,
+                                })}
+                                className="h-8 px-3 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                              >
+                                Enforce Overdraft
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={accountMaintenanceMutation.isPending}
+                                onClick={() => accountMaintenanceMutation.mutate({
+                                  accountId: openedAccount.id,
+                                  action: "enroll_or_update",
+                                  funding: "cash_only",
+                                })}
+                                className="h-8 px-3 text-xs border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                              >
+                                Switch to Cash-Only
+                              </Button>
+                            )}
+                            {activeAccEnrollment?.state === "active" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={accountMaintenanceMutation.isPending}
+                                onClick={() => accountMaintenanceMutation.mutate({
+                                  accountId: openedAccount.id,
+                                  action: "pause",
+                                })}
+                                className="h-8 px-3 text-xs border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                              >
+                                Pause
+                              </Button>
+                            )}
+                            {activeAccEnrollment?.state === "paused" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={accountMaintenanceMutation.isPending}
+                                onClick={() => accountMaintenanceMutation.mutate({
+                                  accountId: openedAccount.id,
+                                  action: "resume",
+                                })}
+                                className="h-8 px-3 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                              >
+                                Resume
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={accountMaintenanceMutation.isPending}
+                              data-testid="button-workspace-exempt-maintenance"
+                              onClick={() => accountMaintenanceMutation.mutate({
+                                accountId: openedAccount.id,
+                                action: "exempt",
+                              })}
+                              className="h-8 px-3 text-xs border-rose-900 text-rose-200 hover:bg-rose-950/30 whitespace-nowrap shrink-0"
+                            >
+                              Exempt
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={accountMaintenanceMutation.isPending}
+                            data-testid="button-workspace-unexempt-maintenance"
+                            onClick={() => accountMaintenanceMutation.mutate({
+                              accountId: openedAccount.id,
+                              action: "unexempt",
+                            })}
+                            className="h-8 px-3 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
+                          >
+                            Re-enable Maintenance
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                );
+              })()}
+
               {/* Scoped Holdings for this Account */}
               <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
                 <h4 className="text-sm font-semibold text-white flex items-center gap-2">
@@ -1676,6 +1868,18 @@ export function ClientDetailView({
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setEditingTxn({ ...t, userName: user.name })}
+                              data-testid={`button-edit-account-txn-${t.id}`}
+                              aria-label={`Edit transaction #${t.id}`}
+                              className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <PencilLine className="w-3 h-3" />
+                              Edit
+                            </Button>
                             <Button
                               type="button"
                               size="sm"
@@ -1798,7 +2002,16 @@ export function ClientDetailView({
               {accounts.length === 0 ? (
                 <p className="p-6 text-center text-xs text-slate-500">No accounts found.</p>
               ) : (
-                accounts.map((acc) => (
+                accounts.map((acc) => {
+                  const accEnrollment =
+                    fees.enrollments.find((e) => Number(e.accountId) === acc.id && e.state !== "ended") ||
+                    fees.enrollments.find((e) => Number(e.accountId) === acc.id);
+                  const maintLabel = acc.maintenanceFeeExempt
+                    ? "Maintenance: Exempt"
+                    : !accEnrollment
+                      ? "Maintenance: Unenrolled"
+                      : `Maintenance: ${accEnrollment.state} · ${accEnrollment.scheduleFunding === "fee_overdraft" ? "Overdraft" : "Cash-only"}`;
+                  return (
                   <div
                     key={acc.id}
                     className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 text-xs hover:bg-slate-900/40 transition-colors"
@@ -1815,7 +2028,7 @@ export function ClientDetailView({
                         <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all" />
                       </div>
                       <div className="font-mono text-[11px] text-slate-400">
-                        {acc.accountNumber} · {acc.accountType} {acc.isDemo ? "· Demo" : ""}
+                        {acc.accountNumber} · {acc.accountType} {acc.isDemo ? "· Demo" : ""} · <span className="font-sans text-slate-400">{maintLabel}</span>
                       </div>
                     </button>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1862,7 +2075,8 @@ export function ClientDetailView({
                       </Button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </section>
@@ -2268,6 +2482,18 @@ export function ClientDetailView({
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setEditingTxn({ ...t, userName: user.name })}
+                              data-testid={`button-edit-client-txn-${t.id}`}
+                              aria-label={`Edit transaction #${t.id}`}
+                              className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <PencilLine className="w-3 h-3" />
+                              Edit
+                            </Button>
                             <Button
                               type="button"
                               size="sm"
@@ -3148,6 +3374,17 @@ export function ClientDetailView({
           if (validIds.length > 0) bulkDeleteTransactionsMutation.mutate(validIds);
         }}
         isPending={bulkDeleteTransactionsMutation.isPending}
+      />
+
+      <EditTransactionDialog
+        transaction={editingTxn}
+        onOpenChange={(open) => {
+          if (!open) setEditingTxn(null);
+        }}
+        adminKey={adminKey}
+        accounts={accounts}
+        currency={currency}
+        onSaved={invalidateAll}
       />
     </div>
   );
