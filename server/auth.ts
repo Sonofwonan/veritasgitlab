@@ -57,9 +57,13 @@ export function setupAuth(app: Express) {
     },
   };
 
-  app.use(session(sessionSettings));
-  app.use(passport.initialize());
-  app.use(passport.session());
+  const sessionMiddleware = session(sessionSettings);
+  const passportInitialize = passport.initialize();
+  const passportSession = passport.session();
+
+  app.use(sessionMiddleware);
+  app.use(passportInitialize);
+  app.use(passportSession);
 
   // Every client route, including independently registered fee/funds routes,
   // must reject revoked sessions and sessions missing a verified second factor.
@@ -147,5 +151,45 @@ export function setupAuth(app: Express) {
     }
   });
 
-  return { hashPassword };
+  const runMiddleware = (mw: any, req: any, res: any) =>
+    new Promise<void>((resolve, reject) => {
+      mw(req, res, (err?: any) => (err ? reject(err) : resolve()));
+    });
+
+  const authenticateWsClient = async (req: Request): Promise<User | null> => {
+    try {
+      const dummyRes = {
+        getHeader: () => undefined,
+        setHeader: () => undefined,
+        removeHeader: () => undefined,
+        end: () => undefined,
+      };
+      await runMiddleware(sessionMiddleware, req, dummyRes);
+      await runMiddleware(passportInitialize, req, dummyRes);
+      await runMiddleware(passportSession, req, dummyRes);
+      if (!req.isAuthenticated?.() || !req.user) return null;
+      const user = req.user as User;
+      if ((user as any).accountFrozen) return null;
+      const [security, sessionRevoked] = await Promise.all([
+        getSecurity(user.id),
+        isClientSessionRevoked(req.sessionID),
+      ]);
+      const expired =
+        Boolean(req.session?.lastActivity) &&
+        Date.now() - (req.session.lastActivity || 0) > INACTIVITY_LIMIT_MS;
+      if (
+        sessionRevoked ||
+        (req.session?.authVersion ?? 0) !== security.version ||
+        (security.mfa_enabled && req.session?.mfaVerified !== true) ||
+        expired
+      ) {
+        return null;
+      }
+      return user;
+    } catch {
+      return null;
+    }
+  };
+
+  return { hashPassword, authenticateWsClient };
 }

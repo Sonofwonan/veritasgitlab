@@ -83,6 +83,7 @@ import {
 } from "./admin-controls";
 import { ensureNotificationTables, getTransportStatus, registerNotificationRoutes } from "./notifications";
 import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
+import { ensureChatTables, registerChatRoutes, setupChatWebSocket } from "./chat";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -130,7 +131,7 @@ export async function registerRoutes(
   await initializeSecurity();
   console.log(encryptionConfigured() ? "Authenticator encryption is configured." :
     "Authenticator setup is disabled until MFA_ENCRYPTION_KEY is configured.");
-  const { hashPassword } = setupAuth(app);
+  const { hashPassword, authenticateWsClient } = setupAuth(app);
 
   // Ensure new columns exist (safe on every startup)
   try {
@@ -320,6 +321,9 @@ export async function registerRoutes(
   });
   await ensureNotificationTables(pool);
   registerNotificationRoutes(app, pool, requireAdmin, requireAuth);
+  await ensureChatTables(pool);
+  registerChatRoutes(app, pool, requireAdmin, requireAuth);
+  setupChatWebSocket(httpServer, authenticateWsClient);
   await ensureKycTables(pool);
   registerKycRoutes(app, pool, requireAdmin, requireAuth);
   app.post(api.auth.register.path, (_req, res) => {
@@ -1988,12 +1992,13 @@ export async function registerRoutes(
         newAccountNumber = generateNumericAccountNumber();
       }
       const { rows: [newAccount] } = await client.query(
-        `INSERT INTO accounts (user_id, account_number, account_type, display_name, balance, is_demo)
-         VALUES ($1, $2, $3, $4, '0.00', FALSE)
+        `INSERT INTO accounts (user_id, account_number, account_type, ownership_structure, display_name, balance, is_demo)
+         VALUES ($1, $2, $3, $4, $5, '0.00', FALSE)
          RETURNING id, account_number AS "accountNumber", user_id AS "userId",
-                   account_type AS "accountType", display_name AS "displayName",
+                   account_type AS "accountType", ownership_structure AS "ownershipStructure",
+                   display_name AS "displayName",
                    balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
-        [reqRow.user_id, newAccountNumber, reqRow.account_type, finalDisplayName],
+        [reqRow.user_id, newAccountNumber, reqRow.account_type, reqRow.ownership_structure || null, finalDisplayName],
       );
 
       const notesValue = parsedBody.data.adminNotes?.trim() || null;

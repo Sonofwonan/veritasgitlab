@@ -66,14 +66,25 @@ export async function registerFeeRoutes(
   app.get("/api/admin/fees", feeAdmin, endpoint(() => service.overview()));
   app.get("/api/admin/fees/preview", feeAdmin, endpoint(() => service.preview()));
   app.post("/api/admin/fees/schedules", feeAdmin, endpoint(req => service.createSchedule(req.body)));
+  app.patch("/api/admin/fees/schedules/:id", feeAdmin, endpoint(req => service.updateSchedule(positiveId.parse(req.params.id), req.body)));
   app.post("/api/admin/fees/offers", feeAdmin, endpoint(req => service.offer(req.body)));
+  app.post("/api/admin/fees/structure-rules", feeAdmin, endpoint(req => service.createStructureRule(req.body)));
+  app.patch("/api/admin/fees/structure-rules/:id", feeAdmin, endpoint(req => service.updateStructureRule(positiveId.parse(req.params.id), req.body)));
+  app.delete("/api/admin/fees/structure-rules/:id", feeAdmin, endpoint(req => service.deleteStructureRule(positiveId.parse(req.params.id))));
+  app.post("/api/admin/fees/structure-rules/:id/apply", feeAdmin, endpoint(req => service.applyStructureRule("admin", positiveId.parse(req.params.id), req.body)));
+  app.post("/api/admin/fees/structure-rules/apply-all", feeAdmin, endpoint(req => service.applyStructureRule("admin", undefined, req.body)));
+  app.post("/api/admin/fees/management/templates", feeAdmin, endpoint(req => service.createManagementTemplate(req.body)));
+  app.patch("/api/admin/fees/management/templates/:id", feeAdmin, endpoint(req => service.updateManagementTemplate(positiveId.parse(req.params.id), req.body)));
+  app.delete("/api/admin/fees/management/templates/:id", feeAdmin, endpoint(req => service.deleteManagementTemplate(positiveId.parse(req.params.id))));
   app.post("/api/admin/fees/management/offers", feeAdmin, endpoint(req => service.offerManagement(req.body)));
+  app.patch("/api/admin/fees/management/:id", feeAdmin, endpoint(req => service.updateManagementContract(positiveId.parse(req.params.id), req.body)));
   app.post("/api/admin/fees/management/:id/valuations", feeAdmin, endpoint(req =>
-    service.recordValuation(positiveId.parse(req.params.id),req.body)));
+    service.recordValuation(positiveId.parse(req.params.id), req.body)));
   app.post("/api/admin/fees/management/:id/state", feeAdmin, endpoint(req => {
-    const { state } = z.object({state:z.enum(["active","paused","ended"])}).strict().parse(req.body);
-    return service.managementState(positiveId.parse(req.params.id),state);
+    const { state } = z.object({ state: z.enum(["active", "paused", "ended"]) }).strict().parse(req.body);
+    return service.managementState(positiveId.parse(req.params.id), state);
   }));
+  app.post("/api/admin/fees/custom-charge", feeAdmin, endpoint(req => service.assessCustomFee("admin", req.body)));
   app.post("/api/admin/fees/settings", feeAdmin, endpoint(req => service.settingsUpdate(req.body)));
   app.post("/api/admin/fees/enforce-all", feeAdmin, endpoint(req => service.enforceAccounts("admin", req.body)));
   app.post("/api/admin/fees/accounts/:id/control", feeAdmin, endpoint(req =>

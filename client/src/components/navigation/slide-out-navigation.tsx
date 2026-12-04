@@ -1,9 +1,11 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
-  ArrowLeftRight, ChartNoAxesCombined, ChevronRight, CircleHelp, Clock3, CreditCard,
+  ArrowLeftRight, Bell, ChartNoAxesCombined, ChevronRight, CircleHelp, Clock3, CreditCard,
   LayoutDashboard, LogOut, Mail, Menu, Settings, Wallet, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
+import { useAuth } from "@/hooks/use-auth";
+import { useClientUnreadCounts } from "@/hooks/use-chat";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { VeritasLogo } from "@/components/veritas-logo";
 import "./slide-out-navigation.css";
@@ -147,7 +149,11 @@ export function DesktopSidebar({
 
 export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, onLogout, userName }: Props) {
   const previousLocation = useRef(location);
+  const { user } = useAuth();
+  const { features } = useClientControls();
   const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard, showQuickMoveFunds } = useVisibleRoutes();
+  const canOpenAlertsInbox = features.canViewInboxTab || features.canEditPreferences;
+  const { totalUnread } = useClientUnreadCounts(Boolean(user && canOpenAlertsInbox));
 
   useEffect(() => {
     if (previousLocation.current !== location) {
@@ -200,6 +206,23 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
             >
               <ArrowLeftRight size={13} aria-hidden="true" />
               <span>Move funds</span>
+            </button>
+          )}
+          {canOpenAlertsInbox && (
+            <button
+              type="button"
+              onClick={() => navigate("/settings?tab=notifications")}
+              data-testid="topbar-notifications-button"
+              aria-label={totalUnread > 0 ? `Alerts and inbox (${totalUnread} unread)` : "Alerts and inbox"}
+              title="Alerts & Inbox"
+              className="relative inline-flex items-center justify-center h-9 w-9 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted text-slate-700 dark:text-foreground transition-colors shrink-0"
+            >
+              <Bell size={16} aria-hidden="true" />
+              {totalUnread > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--site-brand)] dark:bg-primary text-white text-[10px] font-semibold tabular-nums grid place-items-center border border-white dark:border-card">
+                  {totalUnread > 99 ? "99+" : totalUnread}
+                </span>
+              )}
             </button>
           )}
           <button

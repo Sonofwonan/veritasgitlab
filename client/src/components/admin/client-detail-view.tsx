@@ -16,6 +16,7 @@ import {
   Lock,
   MapPin,
   Megaphone,
+  MessageSquare,
   PencilLine,
   Plus,
   RefreshCw,
@@ -193,6 +194,7 @@ type ClientDetailViewProps = {
   onOpenCurrency: (user: any) => void;
   onOpenDebtNotice: (user: any) => void;
   onNotifyClient?: (userId: number) => void;
+  onChatClient?: (userId: number) => void;
   onFreeze: (user: any) => void;
   onUnfreeze: (user: any) => void;
   onRestrict: (user: any) => void;
@@ -316,6 +318,7 @@ export function ClientDetailView({
   onOpenCurrency,
   onOpenDebtNotice,
   onNotifyClient,
+  onChatClient,
   onFreeze,
   onUnfreeze,
   onRestrict,
@@ -1423,6 +1426,17 @@ export function ClientDetailView({
                 className="border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40 text-xs gap-1.5"
               >
                 <Send className="w-3.5 h-3.5" /> Notify Client
+              </Button>
+            )}
+            {onChatClient && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onChatClient(user.id)}
+                data-testid="button-chat-client"
+                className="border-sky-500/40 bg-sky-950/30 text-sky-200 hover:bg-sky-900/40 text-xs gap-1.5"
+              >
+                <MessageSquare className="w-3.5 h-3.5" /> Live Chat
               </Button>
             )}
             {(user.initialDepositStatus === "required" || user.initialDepositStatus === "pending_review") && (() => {

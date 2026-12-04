@@ -88,7 +88,8 @@ import { PlatformControlsPanel } from "@/components/admin/platform-controls";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { HoldingsAndCardsPanel } from "@/components/admin/holdings-cards-panel";
 import { AdminKycPanel } from "@/components/admin/admin-kyc-panel";
-import { NotificationCenterPanel } from "@/components/admin/notification-center-panel";
+import { NotificationCenterPanel, type NotificationSubTab } from "@/components/admin/notification-center-panel";
+import { useAdminChatSocket, useAdminChatThreads } from "@/hooks/use-chat";
 import {
   AdminBulkBar,
   AdminBulkConfirmDialog,
@@ -626,6 +627,10 @@ function AdminDashboard({
   );
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
   const [notifyTargetUserId, setNotifyTargetUserId] = useState<number | null>(null);
+  const [notifyDefaultTab, setNotifyDefaultTab] = useState<NotificationSubTab>("compose");
+  const adminChatThreadsQuery = useAdminChatThreads(adminKey, Boolean(adminKey));
+  useAdminChatSocket(adminKey, Boolean(adminKey && activeSection !== "notifications"), null);
+  const adminChatUnread = adminChatThreadsQuery.data?.totalUnread ?? 0;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const refreshIntervalMs =
     preferences.refreshIntervalSeconds > 0 ? preferences.refreshIntervalSeconds * 1000 : false;
@@ -1426,7 +1431,13 @@ function AdminDashboard({
     {
       title: "System Controls",
       items: [
-        { id: "notifications", label: "Email & SMS Center", icon: Mail, testId: "tab-admin-notifications" },
+        {
+          id: "notifications",
+          label: "Messaging & Live Chat",
+          icon: Mail,
+          badge: adminChatUnread > 0 ? adminChatUnread : undefined,
+          testId: "tab-admin-notifications",
+        },
         { id: "platform", label: "Platform & UI Controls", icon: Sliders, testId: "tab-admin-platform" },
         { id: "admin-settings", label: "Admin Settings", icon: Settings, testId: "tab-admin-settings" },
       ],
@@ -1446,7 +1457,7 @@ function AdminDashboard({
     fees: "Service & Management Fees",
     "historical-balances": "Historical Balances",
     security: "Security, Compliance Audit & 2FA Recovery",
-    notifications: "Email, SMS & In-App Notification Center",
+    notifications: "Messaging, Live Client Chat & Notifications",
     platform: "Platform & Client UI Controls",
     "admin-settings": "Administrator Settings & Themes",
   };
@@ -2517,6 +2528,13 @@ function AdminDashboard({
               onOpenDebtNotice={u => setDebtNoticeClient(u)}
               onNotifyClient={uid => {
                 setNotifyTargetUserId(uid);
+                setNotifyDefaultTab("compose");
+                setSelectedClientId(null);
+                setActiveSection("notifications");
+              }}
+              onChatClient={uid => {
+                setNotifyTargetUserId(uid);
+                setNotifyDefaultTab("chat");
                 setSelectedClientId(null);
                 setActiveSection("notifications");
               }}
@@ -4121,6 +4139,7 @@ function AdminDashboard({
                 clientRef: user.clientRef ?? null,
               }))}
               defaultUserId={notifyTargetUserId}
+              defaultSubTab={notifyDefaultTab}
             />
           )}
 

@@ -16,6 +16,8 @@ import SettingsPage from "../../client/src/pages/settings-page";
 import TransfersPage from "../../client/src/pages/transfers-page";
 import InvestmentsPage from "../../client/src/pages/investments-page";
 import CardsPage from "../../client/src/pages/cards-page";
+import { ClientAdvisorChat } from "../../client/src/components/client-advisor-chat";
+import { NotificationCenterPanel } from "../../client/src/components/admin/notification-center-panel";
 import { accountStatementCsv } from "../../client/src/lib/account-statement";
 import { balanceCurrencyLabel, clientBalanceCurrency, formatBalance, transactionDescription } from "../../shared/balance-currency";
 import { transactionDate } from "../../shared/account-display";
@@ -1127,6 +1129,148 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(oembed.thumbnail_url.startsWith("https://ais-pre-public.example.app/og/veritas-share-"));
     assert(oembed.thumbnail_url.endsWith(".jpg"));
     assert(oembed.description.includes("global private bank"));
+  });
+
+  it("renders dashboard Alerts & Inbox button with combined unread count and hides it when inbox access is disabled", () => {
+    const accounts = [{ id: 51, accountType: "Brokerage Account", balance: "12000.00" }];
+    const base = [
+      ...dashboardData(accounts),
+      {
+        key: ["/api/notifications"],
+        value: {
+          unreadCount: 2,
+          items: [
+            { id: 1, subject: "Notice 1", category: "advisory", priority: "normal", body: "Body 1", readAt: null, createdAt: "2026-12-04T01:00:00Z" },
+            { id: 2, subject: "Notice 2", category: "security", priority: "high", body: "Body 2", readAt: null, createdAt: "2026-12-04T02:00:00Z" },
+          ],
+        },
+      },
+      {
+        key: ["/api/chat/messages"],
+        value: {
+          unreadCount: 1,
+          messages: [
+            {
+              id: 10,
+              userId: 1,
+              senderRole: "admin",
+              senderStaffId: 1,
+              senderName: "Advisory Desk",
+              body: "Welcome to Veritas live chat.",
+              readByClientAt: null,
+              readByAdminAt: "2026-12-04T02:00:00Z",
+              createdAt: "2026-12-04T02:00:00Z",
+            },
+          ],
+        },
+      },
+    ];
+    const dashHtml = render(DashboardPage, {}, base);
+    assert(dashHtml.includes('data-testid="button-dashboard-notifications"'));
+    assert(dashHtml.includes('data-testid="topbar-notifications-button"'));
+    assert.equal(displayedValue(dashHtml, "dashboard-notifications-unread-count"), "3");
+
+    const disabledControls = {
+      platform: DEFAULT_PLATFORM_SETTINGS,
+      features: { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInboxTab: false, canEditPreferences: false },
+      notice: DEFAULT_CLIENT_NOTICE,
+      effective: resolveEffectiveFeatures(DEFAULT_PLATFORM_SETTINGS, { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInboxTab: false, canEditPreferences: false }),
+    };
+    const hiddenHtml = render(DashboardPage, {}, [
+      ...base.filter((item) => item.key[0] !== "/api/client/controls"),
+      { key: ["/api/client/controls"], value: disabledControls },
+    ]);
+    assert(!hiddenHtml.includes('data-testid="button-dashboard-notifications"'));
+    assert(!hiddenHtml.includes('data-testid="topbar-notifications-button"'));
+  });
+
+  it("renders self-hosted direct client advisor chat and admin live chat console without Twilio", () => {
+    const clientChatHtml = render(ClientAdvisorChat, {}, [
+      { key: ["/api/client/controls"], value: { platform: DEFAULT_PLATFORM_SETTINGS, features: DEFAULT_CLIENT_FEATURE_FLAGS, notice: DEFAULT_CLIENT_NOTICE, effective: DEFAULT_CLIENT_FEATURE_FLAGS } },
+      {
+        key: ["/api/chat/messages"],
+        value: {
+          unreadCount: 1,
+          messages: [
+            {
+              id: 101,
+              userId: 1,
+              senderRole: "admin",
+              senderStaffId: 2,
+              senderName: "Elena Vance",
+              body: "Your custody review is ready.",
+              readByClientAt: null,
+              readByAdminAt: "2026-12-04T02:00:00Z",
+              createdAt: "2026-12-04T02:00:00Z",
+            },
+          ],
+        },
+      },
+    ]);
+    assert(clientChatHtml.includes('data-testid="client-advisor-chat"'));
+    assert(clientChatHtml.includes("Your custody review is ready."));
+    assert(clientChatHtml.includes("Messages auto-delete after 3 days."));
+    assert(clientChatHtml.includes('data-testid="client-chat-input"'));
+    assert(clientChatHtml.includes('data-testid="client-chat-send"'));
+
+    const adminChatHtml = render(
+      NotificationCenterPanel,
+      {
+        adminKey: "test-key",
+        users: [{ id: 1, name: "Alex Client", email: "alex@example.com", clientRef: "VW-001" }],
+        defaultUserId: 1,
+        defaultSubTab: "chat",
+      },
+      [
+        {
+          key: ["/api/admin/chat/threads"],
+          value: {
+            totalUnread: 1,
+            threads: [
+              {
+                userId: 1,
+                clientRef: "VW-001",
+                userName: "Alex Client",
+                userEmail: "alex@example.com",
+                accountFrozen: false,
+                unreadCount: 1,
+                totalMessages: 1,
+                lastMessage: "Hello advisor",
+                lastSenderRole: "client",
+                lastMessageAt: "2026-12-04T02:00:00Z",
+              },
+            ],
+          },
+        },
+        {
+          key: ["/api/admin/chat", 1, "messages"],
+          value: {
+            client: { id: 1, name: "Alex Client", email: "alex@example.com", clientRef: "VW-001", accountFrozen: false },
+            unreadCount: 1,
+            messages: [
+              {
+                id: 55,
+                userId: 1,
+                senderRole: "client",
+                senderStaffId: null,
+                senderName: "Alex Client",
+                body: "Hello advisor",
+                readByClientAt: "2026-12-04T02:00:00Z",
+                readByAdminAt: null,
+                createdAt: "2026-12-04T02:00:00Z",
+              },
+            ],
+          },
+        },
+      ],
+    );
+    assert(adminChatHtml.includes("Direct Portal Chat"));
+    assert(adminChatHtml.includes("Self-Hosted Ready (No Twilio)"));
+    assert(adminChatHtml.includes('data-testid="admin-live-chat-panel"'));
+    assert(adminChatHtml.includes('data-testid="button-delete-chat-conversation"'));
+    assert(adminChatHtml.includes("Auto-deletes after 3 days"));
+    assert(adminChatHtml.includes("Hello advisor"));
+    assert(adminChatHtml.includes('data-testid="admin-chat-input"'));
   });
 });
 
