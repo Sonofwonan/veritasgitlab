@@ -9,6 +9,7 @@ import { LIQUIDATION_STATUS_UNAVAILABLE } from "@shared/liquidation";
 import { FundsActionDialog } from "@/components/fees/funds-action-dialog";
 import { ShieldAlert, Snowflake, AlertTriangle, Info, Wrench, Check, KeyRound, ShieldCheck } from "lucide-react";
 import { SlideOutNavigation, DesktopSidebar } from "@/components/navigation/slide-out-navigation";
+import { FloatingAdvisorChat } from "@/components/floating-advisor-chat";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,7 +19,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bankingPreferencesPath, DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/client-settings";
 import { apiRequest } from "@/lib/queryClient";
@@ -39,6 +40,15 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   const { platform, features, notice } = useClientControls();
   const queryClient = useQueryClient();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mainScrolled, setMainScrolled] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setMainScrolled(false);
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [location]);
 
   const acknowledgeNotice = useMutation({
     mutationFn: async () => {
@@ -234,13 +244,18 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           )}
-          <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 bg-[#F6F7F8] dark:bg-background custom-scrollbar">
+          <main
+            ref={mainRef}
+            onScroll={(e) => setMainScrolled(e.currentTarget.scrollTop > 48)}
+            className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 bg-[#F6F7F8] dark:bg-background custom-scrollbar"
+          >
             <div className="w-full max-w-6xl mx-auto min-w-0 space-y-5 sm:space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
               {children}
             </div>
           </main>
         </div>
       </div>
+      <FloatingAdvisorChat scrolled={mainScrolled} />
 
       <FundsActionDialog open={fundsDialogOpen} onOpenChange={setFundsDialogOpen}
         title={feedback?.title ?? "Access updated"}

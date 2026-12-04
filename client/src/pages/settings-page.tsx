@@ -18,6 +18,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MessageSquare,
   Moon,
   PencilLine,
   Shield,
@@ -49,6 +50,7 @@ import {
 } from "@shared/banking-validation";
 import { CLIENT_FONT_SIZES, type ClientFontSize } from "@shared/client-controls";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientUnreadCounts } from "@/hooks/use-chat";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { LayoutShell } from "@/components/layout-shell";
 import { SecuritySettings } from "@/components/security-settings";
@@ -70,10 +72,11 @@ type UserPreferences = {
   theme: ThemeMode;
 };
 
-type SettingsTab = "contact" | "kyc" | "security" | "notifications" | "preferences" | "support";
+type SettingsTab = "contact" | "kyc" | "security" | "chat" | "notifications" | "preferences" | "support";
 
 function parseSettingsTab(opts: {
   canViewKycTab: boolean;
+  canViewChatTab: boolean;
   canViewNotificationsTab: boolean;
   canEditPreferences: boolean;
   canViewSupportTab: boolean;
@@ -82,6 +85,7 @@ function parseSettingsTab(opts: {
   const raw = new URLSearchParams(window.location.search).get("tab");
   if (raw === "kyc" && opts.canViewKycTab) return "kyc";
   if (raw === "security") return "security";
+  if (raw === "chat" && opts.canViewChatTab) return "chat";
   if (raw === "notifications" && opts.canViewNotificationsTab) return "notifications";
   if (raw === "preferences" && opts.canEditPreferences) return "preferences";
   if (raw === "support" && opts.canViewSupportTab) return "support";
@@ -243,9 +247,14 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
   const queryClient = useQueryClient();
   const currency = clientBalanceCurrency(user);
   const advisorEmail = platform.advisorEmail || "veritaswealth@accountant.com";
+  const canViewChatTab = features.canViewInboxTab || features.canViewSupportTab;
   const canViewNotificationsTab = features.canViewInboxTab || features.canEditPreferences;
+  const { unreadNotifications, unreadChat } = useClientUnreadCounts(
+    Boolean(user && (canViewChatTab || canViewNotificationsTab)),
+  );
   const tabFlags = {
     canViewKycTab: features.canViewKycTab,
+    canViewChatTab,
     canViewNotificationsTab,
     canEditPreferences: features.canEditPreferences,
     canViewSupportTab: features.canViewSupportTab,
@@ -257,6 +266,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
       activeTab === "contact" ||
       activeTab === "security" ||
       (activeTab === "kyc" && features.canViewKycTab) ||
+      (activeTab === "chat" && canViewChatTab) ||
       (activeTab === "notifications" && canViewNotificationsTab) ||
       (activeTab === "preferences" && features.canEditPreferences) ||
       (activeTab === "support" && features.canViewSupportTab);
@@ -265,6 +275,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
       if (raw) {
         const nextParsed = parseSettingsTab({
           canViewKycTab: features.canViewKycTab,
+          canViewChatTab,
           canViewNotificationsTab,
           canEditPreferences: features.canEditPreferences,
           canViewSupportTab: features.canViewSupportTab,
@@ -282,6 +293,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     location,
     searchString,
     features.canViewKycTab,
+    canViewChatTab,
     canViewNotificationsTab,
     features.canEditPreferences,
     features.canViewSupportTab,
@@ -293,6 +305,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
       next === "contact" ||
       next === "security" ||
       (next === "kyc" && features.canViewKycTab) ||
+      (next === "chat" && canViewChatTab) ||
       (next === "notifications" && canViewNotificationsTab) ||
       (next === "preferences" && features.canEditPreferences) ||
       (next === "support" && features.canViewSupportTab);
@@ -626,22 +639,39 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             className="grid h-auto w-full grid-cols-2 gap-1 rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card p-1.5 sm:grid-cols-3 lg:flex lg:flex-col lg:items-stretch lg:gap-1"
           >
             {[
-              { value: "contact", label: "Profile & Contact", icon: UserRound },
-              ...(features.canViewKycTab ? [{ value: "kyc", label: "KYC Verification", icon: FileCheck2 }] : []),
-              { value: "security", label: "Security & Sessions", icon: Shield },
-              ...(canViewNotificationsTab ? [{ value: "notifications", label: "Inbox & Alerts", icon: Bell }] : []),
-              ...(features.canEditPreferences
-                ? [{ value: "preferences", label: "Portal & Display", icon: SlidersHorizontal }]
+              { value: "contact", label: "Profile & Contact", icon: UserRound, badge: 0 },
+              ...(features.canViewKycTab ? [{ value: "kyc", label: "KYC Verification", icon: FileCheck2, badge: 0 }] : []),
+              { value: "security", label: "Security & Sessions", icon: Shield, badge: 0 },
+              ...(canViewChatTab ? [{ value: "chat", label: "Live Chat", icon: MessageSquare, badge: unreadChat }] : []),
+              ...(canViewNotificationsTab
+                ? [{ value: "notifications", label: "Inbox & Alerts", icon: Bell, badge: unreadNotifications }]
                 : []),
-              ...(features.canViewSupportTab ? [{ value: "support", label: "Private Advisor", icon: Headphones }] : []),
-            ].map(({ value, label, icon: Icon }) => (
+              ...(features.canEditPreferences
+                ? [{ value: "preferences", label: "Portal & Display", icon: SlidersHorizontal, badge: 0 }]
+                : []),
+              ...(features.canViewSupportTab ? [{ value: "support", label: "Private Advisor", icon: Headphones, badge: 0 }] : []),
+            ].map(({ value, label, icon: Icon, badge }) => (
               <TabsTrigger
                 key={value}
                 value={value}
-                className="justify-start gap-2.5 rounded-md px-3 py-2.5 text-xs font-medium text-slate-600 dark:text-muted-foreground data-[state=active]:bg-[var(--site-brand)] data-[state=active]:text-white dark:data-[state=active]:bg-primary dark:data-[state=active]:text-primary-foreground data-[state=active]:shadow-none sm:text-[13px]"
+                data-testid={`settings-tab-${value}`}
+                className={cn(
+                  "justify-between gap-2 rounded-md px-3 py-2.5 text-xs font-medium text-slate-600 dark:text-muted-foreground data-[state=active]:bg-[var(--site-brand)] data-[state=active]:text-white dark:data-[state=active]:bg-primary dark:data-[state=active]:text-primary-foreground data-[state=active]:shadow-none sm:text-[13px]",
+                  value === "chat" && "border border-[var(--site-brand)]/20 bg-[var(--site-soft-tint)]/50 text-[var(--site-brand)] dark:border-primary/25 dark:bg-primary/5 dark:text-primary",
+                )}
               >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="truncate">{label}</span>
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{label}</span>
+                </span>
+                {badge > 0 && (
+                  <span
+                    data-testid={`settings-tab-${value}-badge`}
+                    className="inline-flex min-w-5 h-5 items-center justify-center rounded bg-emerald-600 px-1.5 text-[10px] font-semibold text-white tabular-nums shrink-0"
+                  >
+                    {badge > 99 ? "99+" : badge}
+                  </span>
+                )}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -958,11 +988,17 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             <SecuritySettings />
           </TabsContent>
 
-          {/* ── 4. Notifications & Statements ───────────────────────────── */}
+          {/* ── 4. Dedicated Live Chat ─────────────────────────────────── */}
+          {canViewChatTab && (
+            <TabsContent value="chat" className="m-0 space-y-4" data-testid="settings-panel-chat">
+              <ClientAdvisorChat />
+            </TabsContent>
+          )}
+
+          {/* ── 5. Notifications & Statements ───────────────────────────── */}
           {canViewNotificationsTab && (
-          <TabsContent value="notifications" className="m-0 space-y-5">
+          <TabsContent value="notifications" className="m-0 space-y-5" data-testid="settings-panel-notifications">
             {features.canViewInboxTab && <ClientNotificationsInbox />}
-            {(features.canViewInboxTab || features.canViewSupportTab) && <ClientAdvisorChat />}
             {features.canEditPreferences && (
               <>
                 <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
@@ -1372,23 +1408,36 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             </TabsContent>
           )}
 
-          {/* ── 5. Private Advisor ──────────────────────────────────────── */}
+          {/* ── 6. Private Advisor ──────────────────────────────────────── */}
           {features.canViewSupportTab && (
-          <TabsContent value="support" className="m-0 space-y-5">
-            <ClientAdvisorChat />
+          <TabsContent value="support" className="m-0 space-y-5" data-testid="settings-panel-support">
             <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
-              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
-                  <Building2 className="h-4 w-4" aria-hidden="true" />
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
+                    <Building2 className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                      {platform.advisorName ? `${platform.advisorName} — Advisory Desk` : "Private Client Advisory Desk"}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                      Direct institutional support for record amendments, custody inquiries, and wire verification.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                    {platform.advisorName ? `${platform.advisorName} — Advisory Desk` : "Private Client Advisory Desk"}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                    Direct institutional support for record amendments, custody inquiries, and wire verification.
-                  </p>
-                </div>
+                {canViewChatTab && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleTabChange("chat")}
+                    data-testid="button-open-live-chat-from-support"
+                    className="h-8 gap-1.5 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white text-xs whitespace-nowrap shrink-0"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                    Open Live Chat
+                  </Button>
+                )}
               </div>
 
               <div className="p-5 sm:px-6 space-y-4">
