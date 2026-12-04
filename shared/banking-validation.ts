@@ -1,4 +1,4 @@
-import { DESTINATION_COUNTRIES, destinationCountryName } from "./institutional-destination";
+import { DESTINATION_COUNTRIES, destinationCountryName } from "./countries";
 
 export type PhoneFormatRule = {
   iso: string;
