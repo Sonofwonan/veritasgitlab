@@ -67,7 +67,7 @@ export function applySiteTheme(theme: SiteThemeId, persist = true): SiteThemeId 
   // Keep client-side social share meta tags synced with the active theme as well
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   if (origin) {
-    const shareCardUrl = `${origin}/og/veritas-share-${normalized}.png`;
+    const shareCardUrl = `${origin}/og/veritas-share-${normalized}.jpg`;
     const ogImage = document.querySelector('meta[property="og:image"]');
     if (ogImage) ogImage.setAttribute("content", shareCardUrl);
     const ogSecure = document.querySelector('meta[property="og:image:secure_url"]');

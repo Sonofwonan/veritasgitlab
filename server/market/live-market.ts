@@ -233,6 +233,75 @@ export async function fetchLiveQuotesBatch(rawSymbols: string[]): Promise<LiveMa
   return settled.filter((q): q is LiveMarketQuote => q !== null);
 }
 
+export function normalizeQuotePriceAndCurrency(
+  rawPrice: number,
+  rawCurrency?: string | null,
+): { price: number; currency: string } {
+  const code = (rawCurrency || "USD").trim();
+  if (code === "GBp" || code === "GBX") {
+    return { price: rawPrice / 100, currency: "GBP" };
+  }
+  return { price: rawPrice, currency: code.toUpperCase() || "USD" };
+}
+
+const fxRateCache = new Map<string, CacheEntry<number>>();
+const FX_CACHE_TTL_MS = 60_000;
+
+async function fetchUsdToCurrencyRate(currency: string): Promise<number | null> {
+  const code = currency.trim().toUpperCase();
+  if (!code || code === "USD") return 1;
+
+  const cacheKey = `USD->${code}`;
+  const now = Date.now();
+  const cached = fxRateCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+
+  const quote = await fetchLiveQuote(`${code}=X`);
+  if (quote && Number.isFinite(quote.price) && quote.price > 0) {
+    fxRateCache.set(cacheKey, { value: quote.price, expiresAt: now + FX_CACHE_TTL_MS });
+    return quote.price;
+  }
+  return cached?.value ?? null;
+}
+
+export async function fetchLiveFxRate(fromCurrency: string, toCurrency: string): Promise<number | null> {
+  const from = fromCurrency.trim().toUpperCase() || "USD";
+  const to = toCurrency.trim().toUpperCase() || "USD";
+  if (from === to) return 1;
+
+  const [usdToFrom, usdToTo] = await Promise.all([
+    fetchUsdToCurrencyRate(from),
+    fetchUsdToCurrencyRate(to),
+  ]);
+
+  if (!usdToFrom || !usdToTo || usdToFrom <= 0 || usdToTo <= 0) {
+    return null;
+  }
+  return usdToTo / usdToFrom;
+}
+
+export async function fetchLiveFxRatesForTarget(
+  fromCurrencies: string[],
+  targetCurrency: string,
+): Promise<Map<string, number>> {
+  const target = targetCurrency.trim().toUpperCase() || "USD";
+  const uniqueSources = Array.from(
+    new Set(fromCurrencies.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+  );
+  const result = new Map<string, number>();
+  await Promise.all(
+    uniqueSources.map(async (src) => {
+      const rate = await fetchLiveFxRate(src, target);
+      if (rate !== null && Number.isFinite(rate) && rate > 0) {
+        result.set(src, rate);
+      }
+    }),
+  );
+  return result;
+}
+
 export async function searchLiveSymbols(rawQuery: string): Promise<LiveMarketSearchItem[]> {
   const query = rawQuery.trim();
   if (query.length < 1 || query.length > 40) return [];

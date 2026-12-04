@@ -1021,7 +1021,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(!transfersUnlocked.includes('data-testid="deposit-kyc-gate"'));
     assert(transfersUnlocked.includes('data-testid="button-submit-deposit"'));
   });
-  it("renders live market benchmarks, chart, and holding live values in client UI without altering ledger balances", () => {
+  it("renders live market benchmarks, chart, FX-converted mark-to-market valuation, and admin valuation toggle without altering cash balances", () => {
     const accounts = [{ id: 25, accountType: "Brokerage Account", balance: "5000.00" }];
     const holdings = [{ id: 1, accountId: 25, symbol: "AAPL", shares: "2", purchasePrice: "150.00", currentPrice: "150.00" }];
     const data = dashboardData(accounts, holdings);
@@ -1038,6 +1038,12 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
         fiftyTwoWeekHigh: 250, fiftyTwoWeekLow: 170, volume: 25000000, marketTime: "2026-12-03T16:00:00Z",
         marketState: "REGULAR" as const, source: "yahoo-finance" as const,
       },
+      {
+        symbol: "CAD=X", name: "USD/CAD", price: 1.4, previousClose: 1.39, change: 0.01, changePercent: 0.72,
+        currency: "CAD", exchange: "CCY", instrumentType: "CURRENCY", dayHigh: 1.41, dayLow: 1.39,
+        fiftyTwoWeekHigh: 1.45, fiftyTwoWeekLow: 1.32, volume: null, marketTime: "2026-12-03T16:00:00Z",
+        marketState: "REGULAR" as const, source: "yahoo-finance" as const,
+      },
     ];
     const chartData = {
       quote: liveQuotes[1],
@@ -1051,23 +1057,43 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
 
     const invHtml = render(InvestmentsPage, {}, [
       ...data,
-      { key: ["/api/market/live/quotes", "^DJI,^GSPC,^GSPTSE,^IXIC,CAD=X,GC=F"], value: { quotes: [liveQuotes[0]], fetchedAt: "2026-12-03T16:00:00Z" } },
-      { key: ["/api/market/live/quotes", "AAPL,AMZN,BND,BRK-B,GLD,GOOGL,IVV,JPM,MSFT,NVDA,QQQ,SPY,TSLA,VOO,VTI"], value: { quotes: [liveQuotes[1]], fetchedAt: "2026-12-03T16:00:00Z" } },
+      { key: ["/api/market/live/quotes", "^DJI,^GSPC,^GSPTSE,^IXIC,CAD=X,GC=F"], value: { quotes: [liveQuotes[0], liveQuotes[2]], fetchedAt: "2026-12-03T16:00:00Z" } },
+      { key: ["/api/market/live/quotes", "AAPL,AMZN,BND,BRK-B,CAD=X,GLD,GOOGL,IVV,JPM,MSFT,NVDA,QQQ,SPY,TSLA,VOO,VTI"], value: { quotes: [liveQuotes[1], liveQuotes[2]], fetchedAt: "2026-12-03T16:00:00Z" } },
       { key: ["/api/market/live/chart", "AAPL", "1d"], value: chartData },
     ]);
     assert(invHtml.includes('data-testid="section-live-market-panel"'));
     assert(invHtml.includes('data-testid="live-price-chart"'));
     assert(invHtml.includes("$240.00"));
-    assert(invHtml.includes("$480.00"));
+    assert(invHtml.includes("CAD $672.00"));
     assert(invHtml.includes("Live Equities Watchlist"));
 
     const dashHtml = render(DashboardPage, {}, [
       ...data,
-      { key: ["/api/market/live/quotes", "AAPL,GC=F,SPY,^GSPC,^GSPTSE,^IXIC"], value: { quotes: liveQuotes, fetchedAt: "2026-12-03T16:00:00Z" } },
+      { key: ["/api/market/live/quotes", "AAPL,CAD=X,GC=F,SPY,^GSPC,^GSPTSE,^IXIC"], value: { quotes: liveQuotes, fetchedAt: "2026-12-03T16:00:00Z" } },
     ]);
     assert(dashHtml.includes('data-testid="section-dashboard-live-markets"'));
     assert(dashHtml.includes("S&amp;P 500"));
-    assert.equal(displayedValue(dashHtml, "text-investment-value"), "CAD $300.00");
+    assert.equal(displayedValue(dashHtml, "text-liquid-cash"), "CAD $5,000.00");
+    assert.equal(displayedValue(dashHtml, "text-investment-value"), "CAD $672.00");
+    assert.equal(displayedValue(dashHtml, "text-total-balance"), "CAD $5,672.00");
+
+    const disabledData = data.map((entry) =>
+      entry.key[0] === "/api/client/controls"
+        ? {
+            ...entry,
+            value: {
+              ...entry.value,
+              platform: { ...DEFAULT_PLATFORM_SETTINGS, liveMarketValuationEnabled: false },
+            },
+          }
+        : entry,
+    );
+    const dashDisabledHtml = render(DashboardPage, {}, [
+      ...disabledData,
+      { key: ["/api/market/live/quotes", "AAPL,GC=F,SPY,^GSPC,^GSPTSE,^IXIC"], value: { quotes: liveQuotes, fetchedAt: "2026-12-03T16:00:00Z" } },
+    ]);
+    assert.equal(displayedValue(dashDisabledHtml, "text-investment-value"), "CAD $300.00");
+    assert.equal(displayedValue(dashDisabledHtml, "text-total-balance"), "CAD $5,300.00");
   });
 
   it("injects rich bank overview, logo tags, oEmbed link, and shared host origin for messaging & email previews", async () => {
@@ -1089,6 +1115,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     const sampleHtml = `<!DOCTYPE html><html lang="en" data-site-theme="swiss-navy"><head><!-- VERITAS_META_START --><!-- VERITAS_META_END --></head><body></body></html>`;
     const rendered = await injectDynamicBrandAndSeo(sampleHtml, fakeReq);
     assert(rendered.includes('property="og:image" content="https://ais-pre-public.example.app/og/veritas-share-'));
+    assert(rendered.includes('.jpg"'));
     assert(rendered.includes('property="og:logo" content="https://ais-pre-public.example.app/icons/veritas-512-'));
     assert(rendered.includes('rel="icon" type="image/png" sizes="192x192" href="https://ais-pre-public.example.app/icons/veritas-192-'));
     assert(rendered.includes('rel="alternate" type="application/json+oembed"'));
@@ -1098,6 +1125,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     const oembed = await buildOEmbedPayload(fakeReq);
     assert.equal(oembed.type, "link");
     assert(oembed.thumbnail_url.startsWith("https://ais-pre-public.example.app/og/veritas-share-"));
+    assert(oembed.thumbnail_url.endsWith(".jpg"));
     assert(oembed.description.includes("global private bank"));
   });
 });

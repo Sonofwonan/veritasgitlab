@@ -15,16 +15,19 @@ import { moneyToCents } from "@shared/fees";
 import { approvePayment, FundsAccessError, fundsAccess, fundsAccessGuard, registerDebtRestrictionNoticeRoutes } from "./funds-access";
 import { accountLabel } from "@shared/account-display";
 import { registerDisplayCurrencyRoutes } from "./display-currency";
-import { BALANCE_CURRENCIES, isBalanceCurrency } from "@shared/balance-currency";
+import { BALANCE_CURRENCIES, clientBalanceCurrency, isBalanceCurrency } from "@shared/balance-currency";
 import { MARKET_UNAVAILABLE } from "@shared/market";
 import {
   fetchLiveChart,
+  fetchLiveFxRate,
   fetchLiveQuote,
   fetchLiveQuotesBatch,
   normalizeMarketRange,
   normalizeMarketSymbol,
+  normalizeQuotePriceAndCurrency,
   searchLiveSymbols,
 } from "./market/live-market";
+import { syncHoldingsWithLiveMarket } from "./market/valuation";
 import { LIQUIDATION_STATUS_UNAVAILABLE } from "@shared/liquidation";
 import { ownedCashHistory } from "./account-history";
 import { registerHistoricalBalanceRoutes } from "./historical-balances-routes";
@@ -783,21 +786,31 @@ export async function registerRoutes(
 
   // Investment Routes
   app.get(api.investments.list.path, requireAuth, async (req, res) => {
-    // Return all investments for all user accounts
-    // For simplicity, just get accounts then get investments
-    const accounts = await storage.getAccounts((req.user as User).id);
+    const user = req.user as User;
+    const userAccounts = await storage.getAccounts(user.id);
     const allInvestments = [];
-    for (const acc of accounts) {
+    for (const acc of userAccounts) {
       const invs = await storage.getInvestments(acc.id);
       allInvestments.push(...invs);
     }
-    res.json(allInvestments);
+
+    const controls = await getEffectiveClientControls(pool, user.id);
+    const targetCurrency = clientBalanceCurrency(user);
+    const synced = await syncHoldingsWithLiveMarket({
+      holdings: allInvestments,
+      targetCurrency,
+      enabled: Boolean(controls.platform.liveMarketValuationEnabled),
+      persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
+    });
+
+    res.json(synced);
   });
 
   app.post(api.investments.buy.path, requireAuth, requireActivatedClient, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
       const { accountId, symbol, amount } = api.investments.buy.input.parse(req.body);
-      const userId = (req.user as User).id;
+      const user = req.user as User;
+      const userId = user.id;
       // Verify ownership
       const account = await storage.getAccount(accountId);
       if (!account || account.userId !== userId) {
@@ -812,9 +825,18 @@ export async function registerRoutes(
         return res.status(403).json({ message: "Investment trading is disabled for your profile." });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
+      const targetCurrency = clientBalanceCurrency(user);
       const liveQuote = await fetchLiveQuote(normalizedSymbol);
+      let liveConvertedPrice: number | null = null;
+      if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
+        const normalized = normalizeQuotePriceAndCurrency(liveQuote.price, liveQuote.currency);
+        const fx = await fetchLiveFxRate(normalized.currency, targetCurrency);
+        if (fx && Number.isFinite(fx) && fx > 0) {
+          liveConvertedPrice = Number((normalized.price * fx).toFixed(4));
+        }
+      }
       const refQuote = REFERENCE_MARKET_QUOTES[normalizedSymbol];
-      const executionPrice = liveQuote?.price ?? refQuote?.price;
+      const executionPrice = liveConvertedPrice ?? refQuote?.price;
       if (!executionPrice || !Number.isFinite(executionPrice) || executionPrice <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
@@ -823,9 +845,17 @@ export async function registerRoutes(
         req,
         category: "money_movement",
         actorType: "client",
-        actorLabel: (req.user as User).clientRef || (req.user as User).name,
-        targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { side: "buy", symbol: normalizedSymbol, amount, price: executionPrice, source: liveQuote ? "yahoo-finance" : "reference", accountId },
+        actorLabel: user.clientRef || user.name,
+        targetClientRef: user.clientRef ?? null,
+        metadata: {
+          side: "buy",
+          symbol: normalizedSymbol,
+          amount,
+          price: executionPrice,
+          currency: targetCurrency,
+          source: liveConvertedPrice ? "yahoo-finance" : "reference",
+          accountId,
+        },
       });
       res.status(201).json(investment);
     } catch (err: any) {
@@ -836,7 +866,8 @@ export async function registerRoutes(
   app.post(api.investments.sell.path, requireAuth, requireActivatedClient, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
       const { accountId, symbol, shares } = api.investments.sell.input.parse(req.body);
-      const userId = (req.user as User).id;
+      const user = req.user as User;
+      const userId = user.id;
       // Verify ownership
       const account = await storage.getAccount(accountId);
       if (!account || account.userId !== userId) {
@@ -851,11 +882,20 @@ export async function registerRoutes(
         return res.status(403).json({ message: "Investment trading is disabled for your profile." });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
+      const targetCurrency = clientBalanceCurrency(user);
       const liveQuote = await fetchLiveQuote(normalizedSymbol);
+      let liveConvertedPrice: number | null = null;
+      if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
+        const normalized = normalizeQuotePriceAndCurrency(liveQuote.price, liveQuote.currency);
+        const fx = await fetchLiveFxRate(normalized.currency, targetCurrency);
+        if (fx && Number.isFinite(fx) && fx > 0) {
+          liveConvertedPrice = Number((normalized.price * fx).toFixed(4));
+        }
+      }
       const quote = REFERENCE_MARKET_QUOTES[normalizedSymbol];
       const existingHoldings = await storage.getInvestments(accountId);
       const existing = existingHoldings.find((h) => h.symbol.toUpperCase() === normalizedSymbol);
-      const price = liveQuote?.price ?? quote?.price ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
+      const price = liveConvertedPrice ?? quote?.price ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
       if (!Number.isFinite(price) || price <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
@@ -864,9 +904,9 @@ export async function registerRoutes(
         req,
         category: "money_movement",
         actorType: "client",
-        actorLabel: (req.user as User).clientRef || (req.user as User).name,
-        targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { side: "sell", symbol: normalizedSymbol, shares, price, accountId },
+        actorLabel: user.clientRef || user.name,
+        targetClientRef: user.clientRef ?? null,
+        metadata: { side: "sell", symbol: normalizedSymbol, shares, price, currency: targetCurrency, accountId },
       });
       res.json(investment);
     } catch (err: any) {
@@ -1904,9 +1944,16 @@ export async function registerRoutes(
         .where(eq(institutionalTransfers.userId, userId))
         .orderBy(desc(institutionalTransfers.createdAt));
 
-      const userInvestments = accountIds.length > 0
+      const rawUserInvestments = accountIds.length > 0
         ? await db.select().from(investments).where(inArray(investments.accountId, accountIds))
         : [];
+      const platformCfg = await getPlatformSettings(pool);
+      const userInvestments = await syncHoldingsWithLiveMarket({
+        holdings: rawUserInvestments,
+        targetCurrency: clientBalanceCurrency(userRow as any),
+        enabled: Boolean(platformCfg.liveMarketValuationEnabled),
+        persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
+      });
 
       const safeQuery = async <T = any>(sqlText: string, params: unknown[]): Promise<T[]> => {
         try {

@@ -212,6 +212,11 @@ export function PlatformControlsPanel({
       description: "Permit live buy/sell orders when enabled on both platform and client level.",
     },
     {
+      key: "liveMarketValuationEnabled",
+      title: "Live Mark-to-Market Portfolio Valuation",
+      description: "Continuously revalue listed equity & ETF holdings using live market prices and FX rates while leaving private/custom holdings and cash ledgers untouched.",
+    },
+    {
       key: "clientSecurityActivityEnabled",
       title: "Client Recent Security Activity Feed",
       description: "Allow clients to view their own sign-in and 2FA history in Security Settings (admin logs are always excluded).",

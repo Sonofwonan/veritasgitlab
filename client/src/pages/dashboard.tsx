@@ -22,6 +22,7 @@ import { TransactionAmountBalance } from "@/components/transaction-amount-balanc
 import { InitialDepositBanner } from "@/components/initial-deposit-banner";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
+import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
 
 const QUICK_ACTIONS = [
   { label: 'Transfer', icon: ArrowLeftRight, href: '/transfers' },
@@ -50,7 +51,8 @@ function categoryOf(type: string) {
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const { features } = useClientControls();
+  const { platform, features } = useClientControls();
+  const liveValuationEnabled = Boolean(platform.liveMarketValuationEnabled);
   const currency = clientBalanceCurrency(user);
   const initialDepositRequired = user?.initialDepositStatus === "required";
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
@@ -84,12 +86,16 @@ export default function DashboardPage() {
       "AAPL",
       "SPY",
       ...(investments ?? []).map((inv: any) => String(inv.symbol || "").toUpperCase()),
+      ...(liveValuationEnabled ? fxSymbolsNeededForCurrency(currency) : []),
     ].filter(Boolean)),
   ).slice(0, 12);
   const liveMarketQuery = useLiveMarketQuotes(liveMarketSymbols, Boolean(user && features.canViewInvestments));
+  const liveQuoteMap = new Map(
+    (liveMarketQuery.data?.quotes ?? []).map((q) => [q.symbol.toUpperCase(), q]),
+  );
 
   const fmt = (n: number | string) => formatBalance(n, currency);
-  const investValue    = investments?.reduce((s, i) => s + Number(i.shares) * Number(i.currentPrice ?? i.purchasePrice), 0) ?? 0;
+  const investValue    = investments?.reduce((s, i) => s + evaluateHoldingValuation(i, liveQuoteMap, currency, liveValuationEnabled).marketValue, 0) ?? 0;
   const cashTotal      = accounts?.reduce((s, a) => s + Math.max(0, Number(a.balance)), 0) ?? 0;
   const overdraftTotal = accounts?.reduce((s, a) => s + Math.max(0, -Number(a.balance)), 0) ?? 0;
   const verifiedDebtAmount = (value: unknown): number | null => {
@@ -773,7 +779,7 @@ export default function DashboardPage() {
             </div>
 
             <div className="hidden sm:grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] gap-2 px-4 sm:px-6 py-2.5 border-b border-slate-100 dark:border-border/40 bg-slate-50/70 dark:bg-muted/10">
-              {['Security', 'Shares', 'Avg Cost', 'Stored Value'].map(h => (
+              {['Security', 'Shares', 'Avg Cost', 'Market Value'].map(h => (
                 <p key={h} className="text-xs font-medium text-slate-600 dark:text-muted-foreground text-right first:text-left">{h}</p>
               ))}
             </div>
@@ -789,7 +795,8 @@ export default function DashboardPage() {
               <div className="divide-y divide-slate-100 dark:divide-border/40 flex-1 flex flex-col">
                 <div className="divide-y divide-slate-100 dark:divide-border/40">
                   {investments.map((inv: any) => {
-                    const mktVal = Number(inv.shares) * Number(inv.currentPrice ?? inv.purchasePrice);
+                    const valuation = evaluateHoldingValuation(inv, liveQuoteMap, currency, liveValuationEnabled);
+                    const mktVal = valuation.marketValue;
                     return (
                       <div
                         key={inv.id}
@@ -797,7 +804,14 @@ export default function DashboardPage() {
                         data-testid={`holding-row-${inv.id}`}
                       >
                         <div className="col-span-2 sm:col-span-1 min-w-0">
-                          <p className="font-semibold text-sm text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{inv.symbol}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-semibold text-sm text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{inv.symbol}</p>
+                            {valuation.isLive && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                Live
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="min-w-0 sm:text-right">
                           <p className="text-xs text-slate-600 sm:hidden mb-0.5">Shares</p>
@@ -808,7 +822,7 @@ export default function DashboardPage() {
                           <p className="font-sans text-xs tabular-nums font-medium text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(Number(inv.purchasePrice))}</p>
                         </div>
                         <div className="min-w-0 sm:text-right">
-                          <p className="text-xs text-slate-600 sm:hidden mb-0.5">Stored Value</p>
+                          <p className="text-xs text-slate-600 sm:hidden mb-0.5">Market Value</p>
                           <p className="font-sans text-xs tabular-nums font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(mktVal)}</p>
                         </div>
                       </div>

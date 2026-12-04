@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { InfoTip } from "@/components/ui/info-tip";
 import { useClientControls } from "@/hooks/use-client-controls";
+import { useLiveMarketQuotes } from "@/hooks/use-market";
+import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
 
 type AccountType = 'Brokerage Account' | 'Traditional IRA' | 'Roth IRA' |
   '401(k) / 403(b)' | '529 Savings Plan' | 'Trust Account';
@@ -118,7 +120,7 @@ export default function AccountsPage() {
   const { data: transactions } = useAccountTransactions(primaryAccount?.id || 0);
   const createAccountRequest = useCreateAccountRequest();
   const { user } = useAuth();
-  const { features } = useClientControls();
+  const { platform, features } = useClientControls();
   const currency = clientBalanceCurrency(user);
   const money = (value: string | number) => formatBalance(value, currency);
   const feeSummary = useClientFeeSummary();
@@ -128,6 +130,20 @@ export default function AccountsPage() {
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
   const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
+  const liveValuationEnabled = Boolean(platform.liveMarketValuationEnabled);
+  const holdingSymbols = Array.from(
+    new Set([
+      ...(investments ?? []).map((h) => String(h.symbol || "").trim().toUpperCase()),
+      ...(liveValuationEnabled && (investments?.length ?? 0) > 0 ? fxSymbolsNeededForCurrency(currency) : []),
+    ].filter(Boolean)),
+  );
+  const liveQuotesQuery = useLiveMarketQuotes(
+    holdingSymbols,
+    Boolean(user && features.canViewInvestments && liveValuationEnabled && (investments?.length ?? 0) > 0),
+  );
+  const liveQuoteMap = new Map(
+    (liveQuotesQuery.data?.quotes ?? []).map((q) => [q.symbol.toUpperCase(), q]),
+  );
 
   useEffect(() => {
     if (!features.canViewAccounts) {
@@ -164,7 +180,7 @@ export default function AccountsPage() {
 
   const cashTotal = accounts?.reduce((sum, account) => sum + Math.max(0, Number(account.balance)), 0) ?? 0;
   const investTotal = investments?.reduce((sum, holding) =>
-    sum + Number(holding.shares) * Number(holding.currentPrice ?? holding.purchasePrice), 0) ?? 0;
+    sum + evaluateHoldingValuation(holding, liveQuoteMap, currency, liveValuationEnabled).marketValue, 0) ?? 0;
   const cashUnavailable = accountsError || !accounts || accounts.some(account => !Number.isFinite(Number(account.balance)));
   const investmentsUnavailable = investmentsError || !investments || investments.some(holding =>
     !Number.isFinite(Number(holding.shares)) || Number(holding.shares) < 0 ||
