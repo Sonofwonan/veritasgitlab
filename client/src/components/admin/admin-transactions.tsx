@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { formatCAD } from "@shared/fees";
 import { accountLabel } from "@shared/account-display";
+import { validatePositiveAmount } from "@shared/banking-validation";
 
 export type AdminStaff = {
   id: number;
@@ -1147,9 +1148,14 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     placeholder="e.g. 25000.00"
                     value={postingForm.amount}
                     onChange={(e) => setPostingForm(f => ({ ...f, amount: e.target.value }))}
-                    className="bg-slate-700 border-slate-600 text-white placeholder:text-slate-500"
+                    className="bg-slate-700 border-slate-600 text-white placeholder:text-slate-500 font-mono tabular-nums"
                     data-testid="input-posting-amount"
                   />
+                  {postingForm.amount.trim().length > 0 && !validatePositiveAmount(postingForm.amount, { label: "Posting amount" }).valid && (
+                    <p className="text-[11px] text-rose-400">
+                      {(validatePositiveAmount(postingForm.amount, { label: "Posting amount" }) as { valid: false; message: string }).message}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -1215,6 +1221,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       !postingForm.toAccountId ||
                       (postingForm.postingType === "transfer" && !postingForm.fromAccountId) ||
                       !postingForm.amount ||
+                      !validatePositiveAmount(postingForm.amount, { label: "Posting amount" }).valid ||
                       !postingForm.reason.trim() ||
                       !postingForm.evidenceRef.trim() ||
                       previewMutation.isPending

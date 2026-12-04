@@ -46,6 +46,7 @@ function useVisibleRoutes() {
         return features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer;
       }
       if (route.href === "/cards") return features.canAccessCards;
+      if (route.href === "/transactions") return features.canViewTransactions;
       return true;
     });
   }, [features]);
@@ -56,7 +57,10 @@ function useVisibleRoutes() {
     portalTagline: platform.portalTagline || "Private Banking",
     advisorName: platform.advisorName || "Private Advisor",
     advisorEmail: platform.advisorEmail || "veritaswealth@accountant.com",
-    canTransfer: features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer,
+    showAdvisorContactCard: features.showAdvisorContactCard,
+    showQuickMoveFunds:
+      features.showQuickMoveFunds &&
+      (features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer),
   };
 }
 
@@ -69,7 +73,7 @@ export function DesktopSidebar({
   onNavigate: (href: string) => void;
   onLogout?: () => void;
 }) {
-  const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail } = useVisibleRoutes();
+  const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard } = useVisibleRoutes();
 
   const renderLinks = (routes: typeof accountRoutes) =>
     routes.map(item => {
@@ -113,16 +117,18 @@ export function DesktopSidebar({
       </nav>
 
       <div className="qd-sidebar-footer">
-        <section className="qd-advisor" aria-label="Advisor contact">
-          <div className="qd-advisor-icon">
-            <CircleHelp size={16} aria-hidden="true" />
-          </div>
-          <div className="qd-advisor-copy">
-            <span className="qd-advisor-eyebrow">{advisorName}</span>
-            <a href={`mailto:${advisorEmail}`}>Contact your advisor</a>
-            <span className="qd-advisor-email">{advisorEmail}</span>
-          </div>
-        </section>
+        {showAdvisorContactCard && (
+          <section className="qd-advisor" aria-label="Advisor contact">
+            <div className="qd-advisor-icon">
+              <CircleHelp size={16} aria-hidden="true" />
+            </div>
+            <div className="qd-advisor-copy">
+              <span className="qd-advisor-eyebrow">{advisorName}</span>
+              <a href={`mailto:${advisorEmail}`}>Contact your advisor</a>
+              <span className="qd-advisor-email">{advisorEmail}</span>
+            </div>
+          </section>
+        )}
         {onLogout && (
           <button
             type="button"
@@ -141,7 +147,7 @@ export function DesktopSidebar({
 
 export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, onLogout, userName }: Props) {
   const previousLocation = useRef(location);
-  const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, canTransfer } = useVisibleRoutes();
+  const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard, showQuickMoveFunds } = useVisibleRoutes();
 
   useEffect(() => {
     if (previousLocation.current !== location) {
@@ -185,7 +191,7 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
           </div>
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
-          {canTransfer && (
+          {showQuickMoveFunds && (
             <button
               type="button"
               onClick={() => navigate("/transfers")}
@@ -237,16 +243,18 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
             <div className="qd-link-list">{links(personalRoutes)}</div>
           </nav>
           <div className="qd-sidebar-footer">
-            <section className="qd-advisor" aria-label="Advisor contact">
-              <div className="qd-advisor-icon"><CircleHelp size={16} aria-hidden="true" /></div>
-              <div className="qd-advisor-copy">
-                <span className="qd-advisor-eyebrow">{advisorName}</span>
-                <a href={`mailto:${advisorEmail}`}>Contact your advisor</a>
-                <span className="qd-advisor-email">{advisorEmail}</span>
-              </div>
-              <a className="qd-email-action" href={`mailto:${advisorEmail}`}
-                aria-label="Email your advisor"><Mail size={16} aria-hidden="true" /></a>
-            </section>
+            {showAdvisorContactCard && (
+              <section className="qd-advisor" aria-label="Advisor contact">
+                <div className="qd-advisor-icon"><CircleHelp size={16} aria-hidden="true" /></div>
+                <div className="qd-advisor-copy">
+                  <span className="qd-advisor-eyebrow">{advisorName}</span>
+                  <a href={`mailto:${advisorEmail}`}>Contact your advisor</a>
+                  <span className="qd-advisor-email">{advisorEmail}</span>
+                </div>
+                <a className="qd-email-action" href={`mailto:${advisorEmail}`}
+                  aria-label="Email your advisor"><Mail size={16} aria-hidden="true" /></a>
+              </section>
+            )}
             {onLogout && (
               <button
                 type="button"

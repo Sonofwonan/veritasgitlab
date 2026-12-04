@@ -43,10 +43,17 @@ export async function registerClientSettings(app: Express, authenticated: Reques
     if (!controls.effective.canEditContactDetails) {
       throw new SecurityError(403, "Contact details updates are locked by your administrator.");
     }
-    const input = contactDetailsSchema.extend({
-      currentPassword: z.string().min(1, "Enter your current password.").max(128),
-      code: z.string().trim().max(128).optional(),
-    }).parse(req.body);
+    const rawBody = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const { currentPassword: rawPassword, code: rawCode, ...contactBody } = rawBody;
+    const contactInput = contactDetailsSchema.parse(contactBody);
+    const authInput = z
+      .object({
+        currentPassword: z.string().min(1, "Enter your current password.").max(128),
+        code: z.string().trim().max(128).optional(),
+      })
+      .strict()
+      .parse({ currentPassword: rawPassword, code: rawCode });
+    const input = { ...contactInput, ...authInput };
     let normalizedPhone = input.phoneNumber.trim();
     if (normalizedPhone) {
       const countryHint = input.phoneCountry?.trim() || input.residentialAddress?.country?.trim() || "Canada";
@@ -103,6 +110,23 @@ export async function registerClientSettings(app: Express, authenticated: Reques
       throw new SecurityError(403, "Banking preferences are locked by your administrator.");
     }
     const input = bankingPreferencesSchema.parse(req.body);
+    if (controls.effective.lockSecurityPreferences) {
+      const { rows: [cur] } = await pool.query(
+        `SELECT statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes
+         FROM client_banking_preferences WHERE user_id=$1`,
+        [userId],
+      );
+      const curAlerts = cur ? Boolean(cur.transaction_alerts) : DEFAULT_BANKING_PREFERENCES.transactionAlerts;
+      const curLoginAlerts = cur ? Boolean(cur.login_alerts) : DEFAULT_BANKING_PREFERENCES.loginAlerts;
+      const curTimeout = cur ? Number(cur.session_timeout_minutes) : DEFAULT_BANKING_PREFERENCES.sessionTimeoutMinutes;
+      if (
+        input.transactionAlerts !== curAlerts ||
+        input.loginAlerts !== curLoginAlerts ||
+        input.sessionTimeoutMinutes !== curTimeout
+      ) {
+        throw new SecurityError(403, "Security alert and session timeout preferences are locked by your administrator.");
+      }
+    }
     await withSecurity(userId, async (db) => {
       await db.query(
         `INSERT INTO client_banking_preferences(user_id, statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes)

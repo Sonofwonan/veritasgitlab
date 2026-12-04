@@ -1,21 +1,76 @@
 import { z } from "zod";
+import {
+  DEFAULT_CLIENT_EXTRA_VERIFICATION,
+  type ClientExtraVerificationConfig,
+} from "./security";
+
+export { DEFAULT_CLIENT_EXTRA_VERIFICATION, type ClientExtraVerificationConfig };
+
+export const CARD_KINDS = ["physical", "virtual", "one_time", "business_platinum"] as const;
+export const cardKindSchema = z.enum(CARD_KINDS);
+export type CardKind = z.infer<typeof cardKindSchema>;
+
+export const cardStatusSchema = z.enum(["active", "locked", "frozen", "cancelled"]);
+export type CardStatus = z.infer<typeof cardStatusSchema>;
+
+export const cardNetworkSchema = z.enum(["Visa", "Mastercard"]);
+export type CardNetwork = z.infer<typeof cardNetworkSchema>;
+
+export const liveValuationOverrideSchema = z.enum(["inherit", "live", "fixed"]);
+export type LiveValuationOverride = z.infer<typeof liveValuationOverrideSchema>;
 
 export const clientFeatureFlagsSchema = z.object({
+  // Navigation & Visibility
   canViewAccounts: z.boolean().default(true),
   canOpenAccounts: z.boolean().default(true),
+  canViewTransactions: z.boolean().default(true),
+  canViewInvestments: z.boolean().default(true),
+  canViewMarketWatch: z.boolean().default(true),
+  canAccessCards: z.boolean().default(true),
+  canViewKycTab: z.boolean().default(true),
+  canViewSupportTab: z.boolean().default(true),
+  canViewInboxTab: z.boolean().default(true),
+  showQuickMoveFunds: z.boolean().default(true),
+  showAdvisorContactCard: z.boolean().default(true),
+  forceHideBalances: z.boolean().default(false),
+  lockClientThemeAndFont: z.boolean().default(false),
+  liveValuationMode: liveValuationOverrideSchema.default("inherit"),
+
+  // Transfers, Wires, Beneficiaries & Trading
   canTransferInternal: z.boolean().default(true),
   canWireExternal: z.boolean().default(true),
+  canWireDomestic: z.boolean().default(true),
+  canWireInternational: z.boolean().default(true),
   canAddBeneficiaries: z.boolean().default(true),
+  canDeleteBeneficiaries: z.boolean().default(true),
   canInstitutionalTransfer: z.boolean().default(true),
-  canViewInvestments: z.boolean().default(true),
   canTradeInvestments: z.boolean().default(false),
-  canAccessCards: z.boolean().default(true),
+  canBuyInvestments: z.boolean().default(true),
+  canSellInvestments: z.boolean().default(true),
+  dailyWireLimit: z.number().finite().positive().nullable().default(null),
+  maxTradeAmount: z.number().finite().positive().nullable().default(null),
+
+  // Cards & Statements
   canRequestNewCards: z.boolean().default(true),
   canManageOwnCards: z.boolean().default(true),
+  canLockOwnCardsOnly: z.boolean().default(false),
+  allowedCardKinds: z
+    .array(cardKindSchema)
+    .default(["virtual", "one_time", "business_platinum"]),
   canExportStatements: z.boolean().default(true),
+
+  // Profile, Security & Access
   canEditContactDetails: z.boolean().default(true),
   canEditPreferences: z.boolean().default(true),
+  canEditKyc: z.boolean().default(true),
   canViewSecurityActivity: z.boolean().default(true),
+  canChangePassword: z.boolean().default(true),
+  canDisable2fa: z.boolean().default(true),
+  canManageSessions: z.boolean().default(true),
+  lockSecurityPreferences: z.boolean().default(false),
+  forcePasswordChange: z.boolean().default(false),
+  require2faEnrollment: z.boolean().default(false),
+  bypassMaintenance: z.boolean().default(false),
 });
 
 export type ClientFeatureFlags = z.infer<typeof clientFeatureFlagsSchema>;
@@ -23,19 +78,46 @@ export type ClientFeatureFlags = z.infer<typeof clientFeatureFlagsSchema>;
 export const DEFAULT_CLIENT_FEATURE_FLAGS: ClientFeatureFlags = {
   canViewAccounts: true,
   canOpenAccounts: true,
+  canViewTransactions: true,
+  canViewInvestments: true,
+  canViewMarketWatch: true,
+  canAccessCards: true,
+  canViewKycTab: true,
+  canViewSupportTab: true,
+  canViewInboxTab: true,
+  showQuickMoveFunds: true,
+  showAdvisorContactCard: true,
+  forceHideBalances: false,
+  lockClientThemeAndFont: false,
+  liveValuationMode: "inherit",
   canTransferInternal: true,
   canWireExternal: true,
+  canWireDomestic: true,
+  canWireInternational: true,
   canAddBeneficiaries: true,
+  canDeleteBeneficiaries: true,
   canInstitutionalTransfer: true,
-  canViewInvestments: true,
   canTradeInvestments: false,
-  canAccessCards: true,
+  canBuyInvestments: true,
+  canSellInvestments: true,
+  dailyWireLimit: null,
+  maxTradeAmount: null,
   canRequestNewCards: true,
   canManageOwnCards: true,
+  canLockOwnCardsOnly: false,
+  allowedCardKinds: ["virtual", "one_time", "business_platinum"],
   canExportStatements: true,
   canEditContactDetails: true,
   canEditPreferences: true,
+  canEditKyc: true,
   canViewSecurityActivity: true,
+  canChangePassword: true,
+  canDisable2fa: true,
+  canManageSessions: true,
+  lockSecurityPreferences: false,
+  forcePasswordChange: false,
+  require2faEnrollment: false,
+  bypassMaintenance: false,
 };
 
 export const noticeSeveritySchema = z.enum(["info", "warning", "critical"]);
@@ -46,6 +128,8 @@ export const clientNoticeSchema = z.object({
   title: z.string().trim().max(160).default(""),
   message: z.string().trim().max(1000).default(""),
   severity: noticeSeveritySchema.default("info"),
+  requireAcknowledge: z.boolean().default(false),
+  acknowledgedAt: z.string().nullable().default(null),
 });
 
 export type ClientNotice = z.infer<typeof clientNoticeSchema>;
@@ -55,12 +139,26 @@ export const DEFAULT_CLIENT_NOTICE: ClientNotice = {
   title: "",
   message: "",
   severity: "info",
+  requireAcknowledge: false,
+  acknowledgedAt: null,
 };
 
-export const clientControlsUpdateSchema = z.object({
-  features: clientFeatureFlagsSchema.partial().optional(),
-  notice: clientNoticeSchema.partial().optional(),
-}).strict();
+export const clientControlsUpdateSchema = z
+  .object({
+    features: clientFeatureFlagsSchema.partial().optional(),
+    notice: clientNoticeSchema.partial().optional(),
+  })
+  .strict();
+
+export const accountControlsSchema = z.object({
+  isHiddenFromClient: z.boolean().default(false),
+  isFrozen: z.boolean().default(false),
+  blockOutgoingTransfers: z.boolean().default(false),
+  blockTrading: z.boolean().default(false),
+  statusNote: z.string().trim().max(400).nullable().default(null),
+});
+
+export type AccountControls = z.infer<typeof accountControlsSchema>;
 
 export const SITE_THEMES = ["swiss-navy", "classical", "obsidian-champagne", "emerald"] as const;
 export type SiteThemeId = (typeof SITE_THEMES)[number];
@@ -144,15 +242,6 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   defaultMfaSessionTtlHours: 8,
 };
 
-export const cardKindSchema = z.enum(["physical", "virtual", "one_time", "business_platinum"]);
-export type CardKind = z.infer<typeof cardKindSchema>;
-
-export const cardStatusSchema = z.enum(["active", "locked", "frozen", "cancelled"]);
-export type CardStatus = z.infer<typeof cardStatusSchema>;
-
-export const cardNetworkSchema = z.enum(["Visa", "Mastercard"]);
-export type CardNetwork = z.infer<typeof cardNetworkSchema>;
-
 export type ClientCardRecord = {
   id: number;
   userId: number;
@@ -182,26 +271,81 @@ export type EffectiveClientControls = {
   effective: ClientFeatureFlags;
 };
 
+export function resolveEffectiveLiveValuation(
+  platform: PlatformSettings,
+  features: Pick<ClientFeatureFlags, "liveValuationMode">,
+): boolean {
+  if (features.liveValuationMode === "live") return true;
+  if (features.liveValuationMode === "fixed") return false;
+  return platform.liveMarketValuationEnabled !== false;
+}
+
 export function resolveEffectiveFeatures(
   platform: PlatformSettings,
   features: ClientFeatureFlags,
 ): ClientFeatureFlags {
+  const canWireDomestic = platform.wiresFeatureEnabled && features.canWireExternal && features.canWireDomestic;
+  const canWireInternational = platform.wiresFeatureEnabled && features.canWireExternal && features.canWireInternational;
+  const canWireExternal = canWireDomestic || canWireInternational;
+
+  const canViewInvestments = platform.investmentsFeatureEnabled && features.canViewInvestments;
+  const canBuyInvestments =
+    platform.investmentsFeatureEnabled &&
+    platform.marketTradingEnabled &&
+    features.canTradeInvestments &&
+    features.canBuyInvestments;
+  const canSellInvestments =
+    platform.investmentsFeatureEnabled &&
+    platform.marketTradingEnabled &&
+    features.canTradeInvestments &&
+    features.canSellInvestments;
+  const canTradeInvestments = canBuyInvestments || canSellInvestments;
+
+  const canAccessCards = platform.cardsFeatureEnabled && features.canAccessCards;
+  const canViewSecurityActivity = platform.clientSecurityActivityEnabled && features.canViewSecurityActivity;
+
   return {
     canViewAccounts: features.canViewAccounts,
     canOpenAccounts: platform.accountOpeningEnabled && features.canOpenAccounts,
+    canViewTransactions: features.canViewTransactions,
+    canViewInvestments,
+    canViewMarketWatch: canViewInvestments && features.canViewMarketWatch,
+    canAccessCards,
+    canViewKycTab: features.canViewKycTab,
+    canViewSupportTab: features.canViewSupportTab,
+    canViewInboxTab: features.canViewInboxTab,
+    showQuickMoveFunds: features.showQuickMoveFunds,
+    showAdvisorContactCard: features.showAdvisorContactCard,
+    forceHideBalances: features.forceHideBalances,
+    lockClientThemeAndFont: features.lockClientThemeAndFont,
+    liveValuationMode: features.liveValuationMode,
     canTransferInternal: features.canTransferInternal,
-    canWireExternal: platform.wiresFeatureEnabled && features.canWireExternal,
+    canWireExternal,
+    canWireDomestic,
+    canWireInternational,
     canAddBeneficiaries: platform.wiresFeatureEnabled && features.canAddBeneficiaries,
+    canDeleteBeneficiaries: platform.wiresFeatureEnabled && features.canDeleteBeneficiaries,
     canInstitutionalTransfer: platform.institutionalTransfersEnabled && features.canInstitutionalTransfer,
-    canViewInvestments: platform.investmentsFeatureEnabled && features.canViewInvestments,
-    canTradeInvestments:
-      platform.investmentsFeatureEnabled && platform.marketTradingEnabled && features.canTradeInvestments,
-    canAccessCards: platform.cardsFeatureEnabled && features.canAccessCards,
-    canRequestNewCards: platform.cardsFeatureEnabled && features.canAccessCards && features.canRequestNewCards,
-    canManageOwnCards: platform.cardsFeatureEnabled && features.canAccessCards && features.canManageOwnCards,
+    canTradeInvestments,
+    canBuyInvestments,
+    canSellInvestments,
+    dailyWireLimit: features.dailyWireLimit,
+    maxTradeAmount: features.maxTradeAmount,
+    canRequestNewCards: canAccessCards && features.canRequestNewCards && features.allowedCardKinds.length > 0,
+    canManageOwnCards: canAccessCards && features.canManageOwnCards,
+    canLockOwnCardsOnly: features.canLockOwnCardsOnly,
+    allowedCardKinds: features.allowedCardKinds,
     canExportStatements: features.canExportStatements,
     canEditContactDetails: features.canEditContactDetails,
     canEditPreferences: features.canEditPreferences,
-    canViewSecurityActivity: platform.clientSecurityActivityEnabled && features.canViewSecurityActivity,
+    canEditKyc: features.canViewKycTab && features.canEditKyc,
+    canViewSecurityActivity,
+    canChangePassword: features.canChangePassword,
+    canDisable2fa: features.canDisable2fa,
+    canManageSessions: canViewSecurityActivity && features.canManageSessions,
+    lockSecurityPreferences: features.lockSecurityPreferences,
+    forcePasswordChange: features.forcePasswordChange,
+    require2faEnrollment: features.require2faEnrollment,
+    bypassMaintenance: features.bypassMaintenance,
   };
 }

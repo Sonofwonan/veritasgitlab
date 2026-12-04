@@ -7,6 +7,14 @@ declare module "express-session" {
     authVersion?: number;
     mfaVerified?: boolean;
     pendingMfa?: { userId: number; version: number; passwordStamp: string; expiresAt: number; attempts: number };
+    pendingExtraVerification?: {
+      userId: number;
+      version: number;
+      passwordStamp: string;
+      expiresAt: number;
+      attempts: number;
+      mfaAlsoRequired: boolean;
+    };
     lastActivity?: number;
   }
 }
@@ -26,6 +34,7 @@ export async function finishLogin(req: Request, user: User, version: number, mfa
   await regenerateSession(req);
   await new Promise<void>((resolve, reject) => req.logIn(user, { session: true, keepSessionInfo: true }, error => error ? reject(error) : resolve()));
   delete req.session.pendingMfa;
+  delete req.session.pendingExtraVerification;
   req.session.authVersion = version;
   req.session.mfaVerified = mfaVerified;
   req.session.lastActivity = Date.now();

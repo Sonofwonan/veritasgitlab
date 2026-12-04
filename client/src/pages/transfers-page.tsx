@@ -55,7 +55,7 @@ import {
 } from "@shared/balance-currency";
 import { destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel, ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
-import { getBeneficiaryFieldHints, validateBeneficiaryDetails } from "@shared/banking-validation";
+import { getBeneficiaryFieldHints, validateBeneficiaryDetails, validateEntityName, validatePositiveAmount } from "@shared/banking-validation";
 
 type TransferTab = "wire" | "deposit" | "internal" | "institutional";
 
@@ -134,6 +134,11 @@ export default function TransfersPage() {
   const { transfers: _institutionalTransferRaw, statusUnavailable } = useActiveLiquidation();
   const institutionalTransfersList = _institutionalTransferRaw.filter((t: any) => t.status !== "rejected");
 
+  const visibleAccounts = useMemo(
+    () => (accounts || []).filter((a: any) => !a.isHiddenFromClient),
+    [accounts],
+  );
+
   const [activeTab, setActiveTab] = useState<TransferTab>(() => parseTabFromLocation(needsInitialDeposit, features));
   const [showInstTransferModal, setShowInstTransferModal] = useState(false);
 
@@ -149,7 +154,9 @@ export default function TransfersPage() {
 
   // Wire & International Transfer form state
   const [wireSourceId, setWireSourceId] = useState<string>("");
-  const [wireType, setWireType] = useState<"domestic" | "international">("domestic");
+  const [wireType, setWireType] = useState<"domestic" | "international">(
+    features.canWireDomestic ? "domestic" : "international",
+  );
   const [wirePayeeId, setWirePayeeId] = useState<string>("");
   const [wireTargetCurrency, setWireTargetCurrency] = useState<BalanceCurrency>(displayCurrency);
   const [wireAmount, setWireAmount] = useState<string>("");
@@ -158,7 +165,9 @@ export default function TransfersPage() {
 
   // Add Beneficiary modal state
   const [payeeModalOpen, setPayeeModalOpen] = useState(false);
-  const [payeeScope, setPayeeScope] = useState<"domestic" | "international">("domestic");
+  const [payeeScope, setPayeeScope] = useState<"domestic" | "international">(
+    features.canWireDomestic ? "domestic" : "international",
+  );
   const [payeeName, setPayeeName] = useState("");
   const [payeeType, setPayeeType] = useState<"individual" | "business">("individual");
   const [payeeCountry, setPayeeCountry] = useState("United States");
@@ -166,6 +175,13 @@ export default function TransfersPage() {
   const [payeeBankName, setPayeeBankName] = useState("");
   const [payeeAccountNumber, setPayeeAccountNumber] = useState("");
   const [payeeRoutingNumber, setPayeeRoutingNumber] = useState("");
+  const [payeeAddressLine1, setPayeeAddressLine1] = useState("");
+  const [payeeAddressLine2, setPayeeAddressLine2] = useState("");
+  const [payeeCity, setPayeeCity] = useState("");
+  const [payeeStateProvince, setPayeeStateProvince] = useState("");
+  const [payeePostalCode, setPayeePostalCode] = useState("");
+  const [payeeRegId, setPayeeRegId] = useState("");
+  const [payeeContactPerson, setPayeeContactPerson] = useState("");
   const [payeeFormError, setPayeeFormError] = useState("");
 
   // Initial Deposit form state
@@ -181,13 +197,40 @@ export default function TransfersPage() {
   const [internalAmount, setInternalAmount] = useState<string>("");
 
   useEffect(() => {
-    if (!accounts || accounts.length === 0) return;
-    const primaryId = String(accounts[0].id);
-    if (!wireSourceId) setWireSourceId(primaryId);
-    if (!depositAccountId) setDepositAccountId(primaryId);
-    if (!internalFromId) setInternalFromId(primaryId);
-    if (!internalToId && accounts.length > 1) setInternalToId(String(accounts[1].id));
-  }, [accounts, wireSourceId, depositAccountId, internalFromId, internalToId]);
+    if (!features.canWireDomestic && features.canWireInternational && wireType === "domestic") {
+      setWireType("international");
+    } else if (!features.canWireInternational && features.canWireDomestic && wireType === "international") {
+      setWireType("domestic");
+    }
+  }, [features.canWireDomestic, features.canWireInternational, wireType]);
+
+  useEffect(() => {
+    if (visibleAccounts.length === 0) return;
+    const primaryId = String(visibleAccounts[0].id);
+    if (!wireSourceId || !visibleAccounts.some(a => String(a.id) === wireSourceId)) setWireSourceId(primaryId);
+    if (!depositAccountId || !visibleAccounts.some(a => String(a.id) === depositAccountId)) setDepositAccountId(primaryId);
+    if (!internalFromId || !visibleAccounts.some(a => String(a.id) === internalFromId)) setInternalFromId(primaryId);
+    if ((!internalToId || !visibleAccounts.some(a => String(a.id) === internalToId)) && visibleAccounts.length > 1) {
+      setInternalToId(String(visibleAccounts[1].id));
+    }
+  }, [visibleAccounts, wireSourceId, depositAccountId, internalFromId, internalToId]);
+
+  const selectedWireSource = useMemo(
+    () => visibleAccounts.find((a: any) => String(a.id) === wireSourceId) || null,
+    [visibleAccounts, wireSourceId],
+  );
+  const wireSourceBlocked = Boolean((selectedWireSource as any)?.isFrozen || (selectedWireSource as any)?.blockOutgoingTransfers);
+
+  const selectedInternalFrom = useMemo(
+    () => visibleAccounts.find((a: any) => String(a.id) === internalFromId) || null,
+    [visibleAccounts, internalFromId],
+  );
+  const selectedInternalTo = useMemo(
+    () => visibleAccounts.find((a: any) => String(a.id) === internalToId) || null,
+    [visibleAccounts, internalToId],
+  );
+  const internalFromBlocked = Boolean((selectedInternalFrom as any)?.isFrozen || (selectedInternalFrom as any)?.blockOutgoingTransfers);
+  const internalToFrozen = Boolean((selectedInternalTo as any)?.isFrozen);
 
   const selectedPayee = useMemo(
     () => payees.find((p: any) => String(p.id) === wirePayeeId) || null,
@@ -233,6 +276,9 @@ export default function TransfersPage() {
     return map;
   }, [accounts]);
 
+  const displayAmount = (val: unknown) =>
+    features.forceHideBalances ? "••••••" : formatBalance(val as any, displayCurrency);
+
   const selectTab = (tab: TransferTab) => {
     if (needsInitialDeposit && tab !== "deposit") {
       toast({
@@ -258,7 +304,13 @@ export default function TransfersPage() {
   );
 
   const openAddBeneficiaryModal = () => {
-    setPayeeScope(wireType);
+    const initialScope =
+      wireType === "domestic" && features.canWireDomestic
+        ? "domestic"
+        : features.canWireInternational
+          ? "international"
+          : "domestic";
+    setPayeeScope(initialScope);
     setPayeeFormError("");
     setPayeeModalOpen(true);
   };
@@ -268,15 +320,24 @@ export default function TransfersPage() {
     setPayeeFormError("");
     const validation = validateBeneficiaryDetails({
       scope: payeeScope,
+      type: payeeType,
       name: payeeName,
       country: payeeScope === "domestic" ? "Domestic" : payeeCountry,
       currency: payeeScope === "domestic" ? displayCurrency : payeeCurrency,
       bankName: payeeBankName,
       accountNumber: payeeAccountNumber,
       routingNumber: payeeRoutingNumber,
+      addressLine1: payeeAddressLine1,
+      addressLine2: payeeAddressLine2,
+      city: payeeCity,
+      stateProvince: payeeStateProvince,
+      postalCode: payeePostalCode,
+      businessRegistrationId: payeeRegId,
+      contactPerson: payeeContactPerson,
+      requireAddress: true,
     });
     if (!validation.valid) {
-      setPayeeFormError(validation.message || "Please verify all bank and routing details.");
+      setPayeeFormError(validation.message || "Please verify all bank, routing, and address details.");
       return;
     }
     try {
@@ -288,6 +349,17 @@ export default function TransfersPage() {
         bankName: payeeBankName.trim(),
         accountNumber: validation.accountNumber || payeeAccountNumber.trim(),
         routingNumber: validation.routingNumber || payeeRoutingNumber.trim(),
+        addressLine1: validation.address.addressLine1,
+        addressLine2: validation.address.addressLine2 || undefined,
+        city: validation.address.city,
+        stateProvince: validation.address.stateProvince || undefined,
+        postalCode: validation.address.postalCode,
+        ...(payeeType === "business"
+          ? {
+              businessRegistrationId: validation.address.businessRegistrationId || undefined,
+              contactPerson: validation.address.contactPerson || undefined,
+            }
+          : {}),
       });
       setPayeeModalOpen(false);
       setWirePayeeId(String(created.id));
@@ -295,13 +367,20 @@ export default function TransfersPage() {
       setPayeeBankName("");
       setPayeeAccountNumber("");
       setPayeeRoutingNumber("");
+      setPayeeAddressLine1("");
+      setPayeeAddressLine2("");
+      setPayeeCity("");
+      setPayeeStateProvince("");
+      setPayeePostalCode("");
+      setPayeeRegId("");
+      setPayeeContactPerson("");
       setPayeeFormError("");
       toast({
         title: "Beneficiary Saved",
         description: `${created.name} added and queued for review.`,
       });
     } catch (err: any) {
-      const msg = err?.message || "Please verify all bank and routing details.";
+      const msg = err?.message || "Please verify all bank, routing, and address details.";
       setPayeeFormError(msg);
       toast({
         title: "Could Not Save Beneficiary",
@@ -321,10 +400,32 @@ export default function TransfersPage() {
       });
       return;
     }
+    if (wireSourceBlocked) {
+      toast({
+        title: "Account Restricted",
+        description: (selectedWireSource as any)?.isFrozen
+          ? "Outgoing wires are disabled while this account is frozen."
+          : "Outgoing transfers are paused on the selected account.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (selectedPayee?.status === "rejected") {
       toast({
         title: "Beneficiary Declined",
         description: "This beneficiary cannot receive wire transfers.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const amtCheck = validatePositiveAmount(wireAmount, {
+      label: "Wire amount",
+      max: features.dailyWireLimit ?? undefined,
+    });
+    if (!amtCheck.valid) {
+      toast({
+        title: "Invalid Wire Amount",
+        description: amtCheck.message,
         variant: "destructive",
       });
       return;
@@ -357,11 +458,29 @@ export default function TransfersPage() {
 
   const handleSubmitDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetId = depositAccountId || (accounts?.[0] ? String(accounts[0].id) : "");
+    const targetId = depositAccountId || (visibleAccounts[0] ? String(visibleAccounts[0].id) : "");
     if (!targetId) {
       toast({
         title: "Account Unavailable",
         description: "No destination account found.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const bankCheck = validateEntityName(depositBankName, "Originating bank");
+    if (!bankCheck.valid) {
+      toast({
+        title: "Invalid Bank Name",
+        description: bankCheck.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    const amtCheck = validatePositiveAmount(depositAmount, { label: "Deposit amount" });
+    if (!amtCheck.valid) {
+      toast({
+        title: "Invalid Deposit Amount",
+        description: amtCheck.message,
         variant: "destructive",
       });
       return;
@@ -372,7 +491,7 @@ export default function TransfersPage() {
         toAccountId: Number(targetId),
         amount: depositAmount.trim(),
         fundingMethod: depositMethod,
-        senderBankName: depositBankName.trim() || undefined,
+        senderBankName: bankCheck.normalized,
         senderReference: depositReference.trim() || undefined,
       });
       setDepositAmount("");
@@ -397,6 +516,23 @@ export default function TransfersPage() {
       toast({
         title: "Select Two Distinct Accounts",
         description: "Choose different source and destination accounts.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (internalFromBlocked || internalToFrozen) {
+      toast({
+        title: "Account Restricted",
+        description: "Transfers cannot be executed while a selected account is frozen or restricted.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const amtCheck = validatePositiveAmount(internalAmount, { label: "Transfer amount" });
+    if (!amtCheck.valid) {
+      toast({
+        title: "Invalid Transfer Amount",
+        description: amtCheck.message,
         variant: "destructive",
       });
       return;
@@ -540,9 +676,9 @@ export default function TransfersPage() {
                           required
                         >
                           <option value="">Select account</option>
-                          {(accounts || []).map(acc => (
+                          {visibleAccounts.map(acc => (
                             <option key={acc.id} value={acc.id}>
-                              {accountLabel(acc)} ({formatBalance(acc.balance, displayCurrency)})
+                              {accountLabel(acc)} ({displayAmount(acc.balance)})
                             </option>
                           ))}
                         </select>
@@ -559,11 +695,24 @@ export default function TransfersPage() {
                           className={fieldClass}
                           data-testid="select-wire-channel"
                         >
-                          <option value="domestic">Domestic Wire</option>
-                          <option value="international">International Wire (SWIFT)</option>
+                          {features.canWireDomestic && <option value="domestic">Domestic Wire</option>}
+                          {features.canWireInternational && <option value="international">International Wire (SWIFT)</option>}
                         </select>
                       </div>
                     </div>
+
+                    {wireSourceBlocked && (
+                      <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                        <p className="font-semibold">
+                          {(selectedWireSource as any)?.isFrozen
+                            ? "Selected account is frozen."
+                            : "Outgoing transfers are paused on this account."}
+                        </p>
+                        {(selectedWireSource as any)?.statusNote && (
+                          <p className="mt-0.5 opacity-90">{(selectedWireSource as any).statusNote}</p>
+                        )}
+                      </div>
+                    )}
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
@@ -650,6 +799,11 @@ export default function TransfersPage() {
                           data-testid="input-wire-amount"
                           required
                         />
+                        {features.dailyWireLimit !== null && (
+                          <p className="text-xs text-slate-600 dark:text-muted-foreground">
+                            Per-wire limit: {formatBalance(features.dailyWireLimit, displayCurrency)}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -688,7 +842,7 @@ export default function TransfersPage() {
                       <Button
                         type="submit"
                         data-funds-action=""
-                        disabled={access.blocked || paymentMutation.isPending || !wireSourceId || !wirePayeeId || selectedPayee?.status === "rejected"}
+                        disabled={access.blocked || wireSourceBlocked || paymentMutation.isPending || !wireSourceId || !wirePayeeId || selectedPayee?.status === "rejected"}
                         className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
                         data-testid="button-submit-wire"
                       >
@@ -738,6 +892,9 @@ export default function TransfersPage() {
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                               <span className="text-sm font-semibold text-slate-900 dark:text-foreground">{p.name}</span>
+                              <span className="text-[11px] font-medium capitalize text-slate-500 dark:text-muted-foreground">
+                                {p.type === "business" ? "Business" : "Individual"}
+                              </span>
                               <StatusLabel status={p.status} />
                             </div>
                             <p className="text-xs text-slate-500 dark:text-muted-foreground">
@@ -747,17 +904,24 @@ export default function TransfersPage() {
                             <p className="text-xs font-mono text-slate-500 dark:text-muted-foreground">
                               Acct {maskAccountNumber(p.accountNumber || "")} {p.routingNumber ? `· ${p.routingNumber}` : ""}
                             </p>
+                            {(p.addressLine1 || p.city || p.postalCode) && (
+                              <p className="text-xs text-slate-500 dark:text-muted-foreground">
+                                {[p.addressLine1, p.addressLine2, p.city, p.stateProvince, p.postalCode].filter(Boolean).join(", ")}
+                              </p>
+                            )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => deletePayee.mutate(p.id)}
-                            disabled={deletePayee.isPending}
-                            aria-label={`Remove beneficiary ${p.name}`}
-                            className="text-slate-400 hover:text-destructive p-1.5 transition-colors shrink-0"
-                            data-testid={`button-delete-beneficiary-${p.id}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {features.canDeleteBeneficiaries && (
+                            <button
+                              type="button"
+                              onClick={() => deletePayee.mutate(p.id)}
+                              disabled={deletePayee.isPending}
+                              aria-label={`Remove beneficiary ${p.name}`}
+                              className="text-slate-400 hover:text-destructive p-1.5 transition-colors shrink-0"
+                              data-testid={`button-delete-beneficiary-${p.id}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -795,7 +959,7 @@ export default function TransfersPage() {
                           </p>
                         </div>
                         <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
-                          {formatBalance(t.amount, displayCurrency)}
+                          {displayAmount(t.amount)}
                         </p>
                       </div>
                     ))}
@@ -931,7 +1095,7 @@ export default function TransfersPage() {
                 ) : (
                   <form onSubmit={handleSubmitDeposit} className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {(accounts?.length ?? 0) > 1 && (
+                      {visibleAccounts.length > 1 && (
                         <div className="space-y-1.5">
                           <label htmlFor="deposit-destination" className={labelClass}>
                             Account
@@ -944,9 +1108,9 @@ export default function TransfersPage() {
                             data-testid="select-deposit-account"
                             required
                           >
-                            {(accounts || []).map(acc => (
+                            {visibleAccounts.map(acc => (
                               <option key={acc.id} value={acc.id}>
-                                {accountLabel(acc)} ({formatBalance(acc.balance, displayCurrency)})
+                                {accountLabel(acc)} ({displayAmount(acc.balance)})
                               </option>
                             ))}
                           </select>
@@ -1058,7 +1222,7 @@ export default function TransfersPage() {
                             </p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
-                            +{formatBalance(t.amount, displayCurrency)}
+                            {features.forceHideBalances ? "••••••" : `+${formatBalance(t.amount, displayCurrency)}`}
                           </p>
                         </div>
                       );
@@ -1085,7 +1249,7 @@ export default function TransfersPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-5 sm:p-6">
-                {!accounts || accounts.length < 2 ? (
+                {visibleAccounts.length < 2 ? (
                   <p className="text-sm text-slate-500 dark:text-muted-foreground py-4">
                     At least two active accounts are required for internal transfers.
                   </p>
@@ -1104,9 +1268,9 @@ export default function TransfersPage() {
                           data-testid="select-internal-from"
                           required
                         >
-                          {accounts.map(acc => (
+                          {visibleAccounts.map(acc => (
                             <option key={acc.id} value={acc.id}>
-                              {accountLabel(acc)} ({formatBalance(acc.balance, displayCurrency)})
+                              {accountLabel(acc)} ({displayAmount(acc.balance)})
                             </option>
                           ))}
                         </select>
@@ -1124,9 +1288,9 @@ export default function TransfersPage() {
                           data-testid="select-internal-to"
                           required
                         >
-                          {accounts.map(acc => (
+                          {visibleAccounts.map(acc => (
                             <option key={acc.id} value={acc.id}>
-                              {accountLabel(acc)} ({formatBalance(acc.balance, displayCurrency)})
+                              {accountLabel(acc)} ({displayAmount(acc.balance)})
                             </option>
                           ))}
                         </select>
@@ -1150,11 +1314,23 @@ export default function TransfersPage() {
                       </div>
                     </div>
 
+                    {(internalFromBlocked || internalToFrozen) && (
+                      <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                        <p className="font-semibold">
+                          {internalFromBlocked
+                            ? (selectedInternalFrom as any)?.isFrozen
+                              ? "Source account is frozen."
+                              : "Outgoing transfers are paused on the source account."
+                            : "Destination account is frozen."}
+                        </p>
+                      </div>
+                    )}
+
                     <div className="flex justify-end pt-2">
                       <Button
                         type="submit"
                         data-funds-action=""
-                        disabled={access.blocked || transferMutation.isPending || !internalAmount.trim()}
+                        disabled={access.blocked || internalFromBlocked || internalToFrozen || transferMutation.isPending || !internalAmount.trim()}
                         className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md whitespace-nowrap shrink-0"
                         data-testid="button-submit-internal-transfer"
                       >
@@ -1192,7 +1368,7 @@ export default function TransfersPage() {
                             <p className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">{transactionDate(t.createdAt, true)}</p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
-                            {formatBalance(t.amount, displayCurrency)}
+                            {displayAmount(t.amount)}
                           </p>
                         </div>
                       );
@@ -1299,7 +1475,7 @@ export default function TransfersPage() {
                               {t.institutionCountry && <p className="text-xs text-slate-500 dark:text-muted-foreground mt-0.5">{destinationCountryName(t.institutionCountry)}</p>}
                               {t.destinationDetails && <p className="text-xs text-slate-500 dark:text-muted-foreground whitespace-pre-wrap break-words mt-1">{t.destinationDetails}</p>}
                               <p className="text-xs text-slate-600 dark:text-muted-foreground mt-1 tabular-nums">
-                                {isCash ? "Cash Transfer" : "In-Kind Transfer"} · {formatBalance(t.partialAmount, displayCurrency)}
+                                {isCash ? "Cash Transfer" : "In-Kind Transfer"} · {displayAmount(t.partialAmount)}
                               </p>
                             </div>
                             {stage === 4 ? (
@@ -1374,8 +1550,12 @@ export default function TransfersPage() {
                   className={fieldClass}
                   data-testid="select-payee-scope"
                 >
-                  <option value="domestic">Domestic ({displayCurrency})</option>
-                  <option value="international">International (SWIFT)</option>
+                  {(features.canWireDomestic || !features.canWireInternational) && (
+                    <option value="domestic">Domestic ({displayCurrency})</option>
+                  )}
+                  {features.canWireInternational && (
+                    <option value="international">International (SWIFT)</option>
+                  )}
                 </select>
               </div>
 
@@ -1490,6 +1670,117 @@ export default function TransfersPage() {
                 />
                 <p className="text-xs text-slate-600 dark:text-muted-foreground">{beneficiaryHints.routingHint}</p>
               </div>
+
+              {/* ISO 20022 / FATF Physical Address & Entity Compliance Fields */}
+              <div className="sm:col-span-2 border-t border-slate-100 dark:border-border pt-3 mt-1">
+                <p className="text-xs font-semibold text-slate-900 dark:text-foreground">
+                  {payeeType === "business" ? "Registered Business Address (ISO 20022)" : "Beneficiary Residential Address (ISO 20022)"}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-muted-foreground mt-0.5">
+                  Physical street address required for wire compliance (P.O. Boxes are not permitted).
+                </p>
+              </div>
+
+              <div className="space-y-1.5 sm:col-span-2">
+                <label htmlFor="payee-address-line1" className={labelClass}>
+                  {payeeType === "business" ? "Registered Street Address" : "Residential Street Address"}
+                </label>
+                <Input
+                  id="payee-address-line1"
+                  value={payeeAddressLine1}
+                  onChange={e => { setPayeeAddressLine1(e.target.value); setPayeeFormError(""); }}
+                  placeholder="e.g. 200 Bay Street, Suite 1400"
+                  className="h-10 rounded-md border-slate-200 dark:border-border"
+                  data-testid="input-payee-address-line1"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5 sm:col-span-2">
+                <label htmlFor="payee-address-line2" className={labelClass}>
+                  Apartment, Suite, or Unit <span className="text-slate-400 dark:text-muted-foreground/70">(optional)</span>
+                </label>
+                <Input
+                  id="payee-address-line2"
+                  value={payeeAddressLine2}
+                  onChange={e => setPayeeAddressLine2(e.target.value)}
+                  placeholder="Floor, building, or unit"
+                  className="h-10 rounded-md border-slate-200 dark:border-border"
+                  data-testid="input-payee-address-line2"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="payee-city" className={labelClass}>City</label>
+                <Input
+                  id="payee-city"
+                  value={payeeCity}
+                  onChange={e => { setPayeeCity(e.target.value); setPayeeFormError(""); }}
+                  placeholder="e.g. Toronto"
+                  className="h-10 rounded-md border-slate-200 dark:border-border"
+                  data-testid="input-payee-city"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="payee-state-province" className={labelClass}>
+                  State / Province <span className="text-slate-400 dark:text-muted-foreground/70">(optional)</span>
+                </label>
+                <Input
+                  id="payee-state-province"
+                  value={payeeStateProvince}
+                  onChange={e => setPayeeStateProvince(e.target.value)}
+                  placeholder="e.g. ON or NY"
+                  className="h-10 rounded-md border-slate-200 dark:border-border"
+                  data-testid="input-payee-state-province"
+                />
+              </div>
+
+              <div className="space-y-1.5 sm:col-span-2">
+                <label htmlFor="payee-postal-code" className={labelClass}>Postal / ZIP Code</label>
+                <Input
+                  id="payee-postal-code"
+                  value={payeePostalCode}
+                  onChange={e => { setPayeePostalCode(e.target.value); setPayeeFormError(""); }}
+                  placeholder={beneficiaryHints.postalHint}
+                  className="h-10 rounded-md border-slate-200 dark:border-border font-mono"
+                  data-testid="input-payee-postal-code"
+                  required
+                />
+                <p className="text-xs text-slate-600 dark:text-muted-foreground">{beneficiaryHints.postalHint}</p>
+              </div>
+
+              {payeeType === "business" && (
+                <>
+                  <div className="space-y-1.5">
+                    <label htmlFor="payee-reg-id" className={labelClass}>
+                      Business Reg / Tax ID <span className="text-slate-400 dark:text-muted-foreground/70">(optional)</span>
+                    </label>
+                    <Input
+                      id="payee-reg-id"
+                      value={payeeRegId}
+                      onChange={e => { setPayeeRegId(e.target.value); setPayeeFormError(""); }}
+                      placeholder="e.g. EIN or Corp ID"
+                      className="h-10 rounded-md border-slate-200 dark:border-border font-mono"
+                      data-testid="input-payee-reg-id"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="payee-contact-person" className={labelClass}>
+                      Authorized Contact Person <span className="text-slate-400 dark:text-muted-foreground/70">(optional)</span>
+                    </label>
+                    <Input
+                      id="payee-contact-person"
+                      value={payeeContactPerson}
+                      onChange={e => { setPayeeContactPerson(e.target.value); setPayeeFormError(""); }}
+                      placeholder="Full legal name"
+                      className="h-10 rounded-md border-slate-200 dark:border-border"
+                      data-testid="input-payee-contact-person"
+                    />
+                  </div>
+                </>
+              )}
             </div>
             {payeeFormError && (
               <p role="alert" className="rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs font-medium text-destructive">
@@ -1516,7 +1807,7 @@ export default function TransfersPage() {
       <InstitutionalTransferModal
         open={showInstTransferModal}
         onClose={() => setShowInstTransferModal(false)}
-        accounts={accounts || []}
+        accounts={visibleAccounts}
         userId={user?.id || 0}
       />
     </LayoutShell>

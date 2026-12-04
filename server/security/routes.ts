@@ -10,6 +10,8 @@ import { comparePasswords, decryptSecret, digest, encryptSecret, generateSecret,
 import {
   audit,
   consumeFactor,
+  generateNumericOtp6,
+  getClientExtraVerificationConfig,
   getSecurity,
   listClientActiveSessions,
   rateLimit,
@@ -18,11 +20,14 @@ import {
   revokeSessions,
   revokeSingleClientSession,
   safeUser,
+  storeClientLoginOtp,
+  verifyAndClearExtraVerification,
   withSecurity,
 } from "./store";
-import { destroySession, finishLogin } from "./session";
+import { destroySession, finishLogin, saveSession } from "./session";
 import { isTrustedOrigin } from "./origins";
-import { getEffectiveClientControls } from "../admin-controls";
+import { getEffectiveClientControls, updateClientControlRecord } from "../admin-controls";
+import { dispatchSecurityVerificationOtp, getTransportStatus } from "../notifications";
 
 const reauthentication = z.object({
   currentPassword: z.string().min(1, "Enter your current password.").max(128, "Use no more than 128 characters."),
@@ -95,6 +100,12 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   admin_kyc_document_reviewed: "Compliance officer reviewed KYC document",
   admin_kyc_reviewed: "Compliance officer updated KYC verification status",
   admin_notification_dispatched: "Advisor sent client notification",
+  extra_login_verification_passed: "Completed extra login security verification",
+  extra_login_verification_failed: "Failed extra login security verification",
+  admin_extra_verification_updated: "Advisor updated extra login verification requirement",
+  admin_clearance_code_issued: "Advisor issued one-time login clearance code",
+  client_notice_acknowledged: "Client acknowledged advisor compliance notice",
+  admin_account_controls_updated: "Advisor updated per-account locks or visibility",
 };
 
 export function registerSecurityRoutes(app: Express) {
@@ -127,6 +138,10 @@ export function registerSecurityRoutes(app: Express) {
     }).refine(value => value.newPassword === value.confirmPassword, "The new passwords don’t match.").parse(req.body);
     const currentUser = req.user as User;
     const userId = currentUser.id;
+    const controls = await getEffectiveClientControls(pool, userId);
+    if (!controls.effective.canChangePassword) {
+      throw new SecurityError(403, "Password changes are currently locked by your administrator.");
+    }
     await rateLimit(`security:${userId}`);
     if (input.currentPassword === input.newPassword) throw new SecurityError(400, "Choose a different password.");
     const hash = await hashPassword(input.newPassword);
@@ -144,6 +159,14 @@ export function registerSecurityRoutes(app: Express) {
         targetClientRef: currentUser.clientRef ?? null,
       });
     });
+    if (controls.features.forcePasswordChange) {
+      await updateClientControlRecord(
+        pool,
+        userId,
+        { features: { forcePasswordChange: false } },
+        "System (Client completed required password update)",
+      ).catch(() => {});
+    }
     await destroySession(req);
     res.clearCookie("connect.sid", { path: "/" });
     res.json({ ok: true });
@@ -222,6 +245,10 @@ export function registerSecurityRoutes(app: Express) {
     app.post(securityPaths[operation], ...sensitive, securityHandler(async (req, res) => {
       const input = reauthentication.parse(req.body);
       const user = req.user as User;
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (operation === "disable" && (!controls.effective.canDisable2fa || controls.effective.lockSecurityPreferences)) {
+        throw new SecurityError(403, "Two-factor authentication is locked by your administrator.");
+      }
       await rateLimit(`security:${user.id}`);
       const codes: string[] = [];
       const version = await withSecurity(user.id, async (db, state, current) => {
@@ -307,6 +334,148 @@ export function registerSecurityRoutes(app: Express) {
     res.json(await safeUser(user));
   }));
 
+  app.post(securityPaths.loginVerifySendOtp, securityOrigin, securityHandler(async (req, res) => {
+    const pending = req.session.pendingExtraVerification;
+    if (!pending || pending.expiresAt <= Date.now()) {
+      await destroySession(req);
+      throw new SecurityError(401, "Your sign-in verification session expired. Please sign in again.");
+    }
+    const { channel } = z.object({
+      channel: z.enum(["email", "sms", "whatsapp"]).default("email"),
+    }).strict().parse(req.body ?? {});
+
+    await rateLimit(`login-otp-send:${pending.userId}`, 6);
+    const [extraConfig, user, transport] = await Promise.all([
+      getClientExtraVerificationConfig(pending.userId),
+      storage.getUser(pending.userId),
+      getTransportStatus(pool),
+    ]);
+    if (!user) throw new SecurityError(401, "Please sign in again.");
+    if (!extraConfig.required) {
+      throw new SecurityError(400, "Extra verification is not active for this profile.");
+    }
+    if (channel === "email" && !extraConfig.allowEmailOtp) {
+      throw new SecurityError(403, "Email one-time codes are disabled for this security check.");
+    }
+    if ((channel === "sms" || channel === "whatsapp") && !extraConfig.allowSmsOtp) {
+      throw new SecurityError(403, "SMS / WhatsApp one-time codes are disabled for this security check.");
+    }
+    if (channel === "email" && !transport.envStatus.smtpReady) {
+      return void res.status(503).json({ message: "Email OTP delivery is unavailable. Choose another verification method or use an Advisor Clearance Code." });
+    }
+    if (channel === "sms" && !transport.envStatus.twilioSmsReady) {
+      return void res.status(503).json({ message: "SMS OTP delivery is unavailable. Choose Email OTP, WhatsApp, or an Advisor Clearance Code." });
+    }
+    if (channel === "whatsapp" && !transport.envStatus.twilioWhatsappReady) {
+      return void res.status(503).json({ message: "WhatsApp OTP delivery is unavailable. Choose SMS, Email OTP, or an Advisor Clearance Code." });
+    }
+
+    const otpCode = generateNumericOtp6();
+    const delivery = await dispatchSecurityVerificationOtp(pool, user, channel, otpCode, extraConfig.noticeTitle);
+    if (delivery.status !== "sent") {
+      return void res.status(503).json({ message: delivery.detail || "Unable to send verification code right now." });
+    }
+    await storeClientLoginOtp(pending.userId, otpCode, channel, 10);
+
+    const maskEmail = (e?: string | null) => {
+      if (!e || !e.includes("@")) return null;
+      const [local, domain] = e.split("@");
+      return `${local.slice(0, 2)}***@${domain}`;
+    };
+    const maskPhone = (p?: string | null) => {
+      if (!p) return null;
+      const clean = p.trim();
+      return clean.length > 4 ? `***${clean.slice(-4)}` : clean;
+    };
+
+    res.json({
+      ok: true,
+      channel,
+      maskedTarget: channel === "email" ? maskEmail(user.email) : maskPhone(user.phoneNumber),
+    });
+  }));
+
+  app.post(securityPaths.loginVerifyComplete, securityOrigin, securityHandler(async (req, res) => {
+    const pending = req.session.pendingExtraVerification;
+    if (!pending || pending.expiresAt <= Date.now() || pending.attempts >= 6) {
+      if (pending?.userId) {
+        await recordComplianceAudit({
+          req,
+          category: "auth",
+          action: "extra_login_verification_failed",
+          outcome: "denied",
+          severity: "warning",
+          actorType: "client",
+          actorId: String(pending.userId),
+          targetUserId: pending.userId,
+          metadata: { reason: "expired_or_max_attempts" },
+        });
+      }
+      await destroySession(req);
+      throw new SecurityError(401, "Your security verification window expired. Please sign in again.");
+    }
+
+    const { method, code } = z.object({
+      method: z.enum(["email_otp", "sms_otp", "authenticator", "clearance_code"]),
+      code: z.string().trim().min(1, "Enter your verification code.").max(64),
+    }).strict().parse(req.body);
+
+    pending.attempts += 1;
+    await rateLimit(`extra-verify-login:${pending.userId}`, 12);
+
+    const [user, state, policy] = await Promise.all([
+      storage.getUser(pending.userId),
+      getSecurity(pending.userId),
+      resolveEffective2faPolicy(pending.userId),
+    ]);
+    if (!user || state.version !== pending.version || digest(user.password) !== pending.passwordStamp) {
+      await destroySession(req);
+      throw new SecurityError(401, "Please sign in again.");
+    }
+
+    try {
+      await verifyAndClearExtraVerification(pending.userId, method, code, policy.totpToleranceSeconds);
+    } catch (err) {
+      await audit(pool, pending.userId, "extra_login_verification_failed", {
+        req,
+        category: "auth",
+        outcome: "failed",
+        severity: "warning",
+        actorType: "client",
+        actorLabel: user.clientRef || user.name,
+        targetClientRef: user.clientRef ?? null,
+        metadata: { method, attempt: pending.attempts },
+      });
+      throw err;
+    }
+
+    await audit(pool, pending.userId, "extra_login_verification_passed", {
+      req,
+      category: "auth",
+      actorType: "client",
+      actorLabel: user.clientRef || user.name,
+      targetClientRef: user.clientRef ?? null,
+      metadata: { method },
+    });
+
+    if (pending.mfaAlsoRequired && state.mfa_enabled && method !== "authenticator") {
+      delete req.session.pendingExtraVerification;
+      const challengeTtlMinutes = Math.max(1, Number(policy.challengeTtlMinutes || 5));
+      req.session.pendingMfa = {
+        userId: user.id,
+        version: state.version,
+        passwordStamp: digest(user.password),
+        expiresAt: Date.now() + challengeTtlMinutes * 60 * 1000,
+        attempts: 0,
+      };
+      await saveSession(req);
+      return void res.status(202).json({ mfaRequired: true, extraVerificationCleared: true });
+    }
+
+    await finishLogin(req, user, state.version, method === "authenticator");
+    res.json(await safeUser(user));
+  }));
+
   app.get(securityPaths.activity, authenticated, securityHandler(async (req, res) => {
     const userId = (req.user as User).id;
     const controls = await getEffectiveClientControls(pool, userId);
@@ -370,6 +539,10 @@ export function registerSecurityRoutes(app: Express) {
   app.post("/api/security/sessions/:prefix/revoke", ...sensitive, securityHandler(async (req, res) => {
     const prefix = z.string().regex(/^[a-f0-9]{12}$/i, "Invalid session identifier.").parse(req.params.prefix).toLowerCase();
     const user = req.user as User;
+    const controls = await getEffectiveClientControls(pool, user.id);
+    if (!controls.effective.canManageSessions) {
+      throw new SecurityError(403, "Session management is disabled by your administrator.");
+    }
     if (req.sessionID && digest(req.sessionID).startsWith(prefix)) {
       throw new SecurityError(400, "Use Sign out to end your current session.");
     }
@@ -396,6 +569,10 @@ export function registerSecurityRoutes(app: Express) {
   app.post(securityPaths.revokeOtherSessions, ...sensitive, securityHandler(async (req, res) => {
     const user = req.user as User;
     const userId = user.id;
+    const controls = await getEffectiveClientControls(pool, userId);
+    if (!controls.effective.canManageSessions) {
+      throw new SecurityError(403, "Session management is disabled by your administrator.");
+    }
     await rateLimit(`revoke-sessions:${userId}`);
     await withSecurity(userId, async (db) => {
       await revokeSessions(db, userId, req.sessionID);

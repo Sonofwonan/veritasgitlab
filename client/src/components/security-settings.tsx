@@ -140,6 +140,8 @@ export function SecuritySettings() {
     staleTime: 15000,
   });
 
+  const canDisableTwoFactor = features.canDisable2fa && !features.lockSecurityPreferences;
+
   const passwordMutation = useMutation({
     gcTime: 0,
     mutationFn: async (payload: PasswordFields) => {
@@ -384,19 +386,25 @@ export function SecuritySettings() {
                   </p>
                 </div>
                 {status?.twoFactorEnabled ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="w-full shrink-0 rounded-md sm:w-auto"
-                    data-testid="security-disable-two-factor"
-                    onClick={() => {
-                      setError("");
-                      setReauthFields(emptyReauth);
-                      setDialog("disable");
-                    }}
-                  >
-                    Turn off 2FA
-                  </Button>
+                  canDisableTwoFactor ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="w-full shrink-0 rounded-md sm:w-auto"
+                      data-testid="security-disable-two-factor"
+                      onClick={() => {
+                        setError("");
+                        setReauthFields(emptyReauth);
+                        setDialog("disable");
+                      }}
+                    >
+                      Turn off 2FA
+                    </Button>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center rounded-md border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-muted-foreground">
+                      Required by security policy
+                    </span>
+                  )
                 ) : (
                   <Button
                     size="sm"
@@ -461,22 +469,26 @@ export function SecuritySettings() {
             <div>
               <p className="text-sm font-medium text-slate-900 dark:text-foreground">Account password</p>
               <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-muted-foreground">
-                Minimum 12 characters. Updating your password signs out all active sessions.
+                {features.canChangePassword
+                  ? "Minimum 12 characters. Updating your password signs out all active sessions."
+                  : "Password changes are currently managed by Private Client Operations."}
               </p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full shrink-0 rounded-md sm:w-auto"
-              data-testid="security-change-password"
-              onClick={() => {
-                setError("");
-                setPasswordFields(emptyPassword);
-                setDialog("password");
-              }}
-            >
-              Change password
-            </Button>
+            {features.canChangePassword && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="w-full shrink-0 rounded-md sm:w-auto"
+                data-testid="security-change-password"
+                onClick={() => {
+                  setError("");
+                  setPasswordFields(emptyPassword);
+                  setDialog("password");
+                }}
+              >
+                Change password
+              </Button>
+            )}
           </div>
         </div>
       </section>
@@ -495,25 +507,27 @@ export function SecuritySettings() {
               </p>
             </div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="w-full shrink-0 gap-2 rounded-md sm:w-auto"
-            data-testid="security-revoke-other-sessions"
-            disabled={revokeSessionsMutation.isPending}
-            onClick={() => {
-              setSessionsFeedback(null);
-              revokeSessionsMutation.mutate();
-            }}
-          >
-            {revokeSessionsMutation.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <LogOut className="h-3.5 w-3.5" />
-            )}
-            Sign out other sessions
-          </Button>
+          {features.canManageSessions && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full shrink-0 gap-2 rounded-md sm:w-auto"
+              data-testid="security-revoke-other-sessions"
+              disabled={revokeSessionsMutation.isPending}
+              onClick={() => {
+                setSessionsFeedback(null);
+                revokeSessionsMutation.mutate();
+              }}
+            >
+              {revokeSessionsMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LogOut className="h-3.5 w-3.5" />
+              )}
+              Sign out other sessions
+            </Button>
+          )}
         </div>
 
         <div className="divide-y divide-slate-100 dark:divide-border/60">
@@ -575,7 +589,7 @@ export function SecuritySettings() {
                       </div>
                     </div>
                   </div>
-                  {!session.current && (
+                  {features.canManageSessions && !session.current && (
                     <Button
                       type="button"
                       variant="outline"

@@ -21,6 +21,7 @@ import { accountLabel, transactionDate, maskAccountNumber, TOTAL_OWED_LABEL, typ
 import { TransactionAmountBalance } from "@/components/transaction-amount-balance";
 import { InitialDepositBanner } from "@/components/initial-deposit-banner";
 import { useClientControls } from "@/hooks/use-client-controls";
+import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
 
@@ -52,7 +53,7 @@ function categoryOf(type: string) {
 export default function DashboardPage() {
   const { user } = useAuth();
   const { platform, features } = useClientControls();
-  const liveValuationEnabled = Boolean(platform.liveMarketValuationEnabled);
+  const liveValuationEnabled = resolveEffectiveLiveValuation(platform, features);
   const currency = clientBalanceCurrency(user);
   const initialDepositRequired = user?.initialDepositStatus === "required";
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
@@ -60,7 +61,7 @@ export default function DashboardPage() {
   const access = useFundsAccess();
   const [, setLocation] = useLocation();
   const snapshot = useClientAccountSnapshot();
-  const accounts = snapshot.data?.accounts;
+  const accounts = (snapshot.data?.accounts ?? []).filter((a: any) => !a.isHiddenFromClient);
   const accountsLoading = snapshot.isLoading;
   const accountsError = snapshot.isError;
   const refetchAccounts = snapshot.refetch;
@@ -89,12 +90,15 @@ export default function DashboardPage() {
       ...(liveValuationEnabled ? fxSymbolsNeededForCurrency(currency) : []),
     ].filter(Boolean)),
   ).slice(0, 12);
-  const liveMarketQuery = useLiveMarketQuotes(liveMarketSymbols, Boolean(user && features.canViewInvestments));
+  const liveMarketQuery = useLiveMarketQuotes(
+    liveMarketSymbols,
+    Boolean(user && features.canViewInvestments && (features.canViewMarketWatch || liveValuationEnabled)),
+  );
   const liveQuoteMap = new Map(
     (liveMarketQuery.data?.quotes ?? []).map((q) => [q.symbol.toUpperCase(), q]),
   );
 
-  const fmt = (n: number | string) => formatBalance(n, currency);
+  const fmt = (n: number | string) => features.forceHideBalances ? "••••••" : formatBalance(n, currency);
   const investValue    = investments?.reduce((s, i) => s + evaluateHoldingValuation(i, liveQuoteMap, currency, liveValuationEnabled).marketValue, 0) ?? 0;
   const cashTotal      = accounts?.reduce((s, a) => s + Math.max(0, Number(a.balance)), 0) ?? 0;
   const overdraftTotal = accounts?.reduce((s, a) => s + Math.max(0, -Number(a.balance)), 0) ?? 0;
@@ -435,7 +439,7 @@ export default function DashboardPage() {
         </section>
 
         <DebtAccountSummary summary={feeSummary.data} accounts={accounts} variant="dashboard" loading={feeSummary.isLoading}
-          error={feeSummary.isError} retry={() => void feeSummary.refetch()} currency={currency} />
+          error={feeSummary.isError} retry={() => void feeSummary.refetch()} hidden={features.forceHideBalances} currency={currency} />
 
         {/* ── Portfolio in Transit Banner ─────────────────────────────────── */}
         {activeTransfer && (() => {
@@ -622,9 +626,21 @@ export default function DashboardPage() {
                                 >
                                   {accountLabel(acc)}
                                 </p>
-                                <p className="text-xs text-slate-500 dark:text-muted-foreground font-mono mt-0.5">
-                                  {maskAccountNumber(acc.accountNumber)}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                                  <span className="font-mono">{maskAccountNumber(acc.accountNumber)}</span>
+                                  {(acc as any).isFrozen && (
+                                    <span className="text-rose-700 dark:text-rose-300 font-medium">· Frozen</span>
+                                  )}
+                                  {!(acc as any).isFrozen && (acc as any).blockOutgoingTransfers && (
+                                    <span className="text-amber-700 dark:text-amber-300 font-medium">· Transfers paused</span>
+                                  )}
+                                  {(acc as any).blockTrading && (
+                                    <span className="text-amber-700 dark:text-amber-300 font-medium">· Trading paused</span>
+                                  )}
+                                  {(acc as any).statusNote && (
+                                    <span className="text-slate-600 dark:text-muted-foreground truncate max-w-[260px]">· {(acc as any).statusNote}</span>
+                                  )}
+                                </div>
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span
@@ -656,12 +672,14 @@ export default function DashboardPage() {
         )}
 
         {/* ── Lower Split: Recent Transactions & Holdings ─────────────────── */}
+        {(features.canViewTransactions || features.canViewInvestments) && (
         <div className={cn(
           "grid min-w-0 grid-cols-1 gap-4",
-          features.canViewInvestments && "xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]",
+          features.canViewTransactions && features.canViewInvestments && "xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]",
         )}>
 
           {/* Left: Recent Transactions Ledger */}
+          {features.canViewTransactions && (
           <div className="min-w-0 bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg overflow-hidden shadow-xs flex flex-col">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-border flex items-center justify-between">
               <div>
@@ -720,9 +738,9 @@ export default function DashboardPage() {
                     </div>
                     <div className="flex min-w-0 max-w-[46%] shrink-0 flex-col items-end gap-0.5">
                       <TransactionAmountBalance
-                        amount={`${internal ? "↔ " : isIn ? "+" : "−"}${fmt(Number(txn.amount))}`}
+                        amount={features.forceHideBalances ? "••••••" : `${internal ? "↔ " : isIn ? "+" : "−"}${fmt(Number(txn.amount))}`}
                         currency={currency}
-                        postings={(txn.cashPostings as CashPosting[] | undefined) || []}
+                        postings={features.forceHideBalances ? [] : ((txn.cashPostings as CashPosting[] | undefined) || [])}
                         amountClassName={cn(
                           'font-semibold text-sm',
                           isPending
@@ -746,6 +764,7 @@ export default function DashboardPage() {
               )}
             </div>
           </div>
+          )}
 
           {/* Right: Holdings */}
           {features.canViewInvestments && (
@@ -864,9 +883,10 @@ export default function DashboardPage() {
           </div>
           )}
         </div>
+        )}
 
-        {/* ── Live Market Watch (shown when public feed quotes load) ────── */}
-        {features.canViewInvestments && (liveMarketQuery.data?.quotes?.length ?? 0) > 0 && (
+        {/* ── Live Market Watch (shown when permitted and public feed quotes load) ────── */}
+        {features.canViewMarketWatch && (liveMarketQuery.data?.quotes?.length ?? 0) > 0 && (
           <section
             aria-label="Live Market Watch"
             data-testid="section-dashboard-live-markets"

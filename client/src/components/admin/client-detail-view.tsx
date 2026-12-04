@@ -54,12 +54,23 @@ import { formatOnboardingLabel } from "@shared/onboarding-options";
 import {
   formatPhoneHint,
   getBeneficiaryFieldHints,
+  getPostalHint,
   resolveCountryIso,
   validateBeneficiaryDetails,
+  validateCardExpiry,
+  validateCityName,
+  validateLast4Digits,
+  validatePersonName,
   validatePhoneForCountry,
+  validatePositiveAmount,
+  validatePostalCodeForCountry,
+  validateStreetAddress,
+  validateStrictEmail,
 } from "@shared/banking-validation";
 import { EditTransactionDialog } from "./edit-transaction-dialog";
 import {
+  CARD_KINDS,
+  DEFAULT_CLIENT_EXTRA_VERIFICATION,
   DEFAULT_CLIENT_FEATURE_FLAGS,
   DEFAULT_CLIENT_NOTICE,
   TOTP_TOLERANCE_SECONDS_OPTIONS,
@@ -67,6 +78,7 @@ import {
   type CardNetwork,
   type CardStatus,
   type ClientCardRecord,
+  type ClientExtraVerificationConfig,
   type ClientFeatureFlags,
   type ClientNotice,
   type NoticeSeverity,
@@ -122,6 +134,7 @@ type ClientDetailsResponse = {
     features: ClientFeatureFlags;
     notice: ClientNotice;
   };
+  extraVerification?: ClientExtraVerificationConfig;
   cards?: ClientCardRecord[];
   kyc?: ClientKycBundle;
   security: {
@@ -200,27 +213,85 @@ const ACCOUNT_TYPES = [
   "Trust Account",
 ] as const;
 
-const FEATURE_CONTROL_ROWS: Array<{
-  key: keyof ClientFeatureFlags;
-  label: string;
-  description: string;
+type BooleanFeatureKey = {
+  [K in keyof ClientFeatureFlags]: ClientFeatureFlags[K] extends boolean ? K : never;
+}[keyof ClientFeatureFlags];
+
+const FEATURE_GROUPS: Array<{
+  title: string;
+  subtitle: string;
+  rows: Array<{ key: BooleanFeatureKey; label: string; description: string }>;
 }> = [
-  { key: "canViewAccounts", label: "Accounts Workspace", description: "View account cards, balances, and individual ledgers." },
-  { key: "canOpenAccounts", label: "Open Account Requests", description: "Submit requests to open new investment or trust accounts." },
-  { key: "canTransferInternal", label: "Internal Transfers", description: "Move cash between client-owned accounts." },
-  { key: "canWireExternal", label: "External & SWIFT Wires", description: "Submit domestic and international wire disbursements." },
-  { key: "canAddBeneficiaries", label: "Beneficiary Management", description: "Add new wire payees and beneficiaries." },
-  { key: "canInstitutionalTransfer", label: "Institutional Transfers", description: "Submit ACAT / full-portfolio custody rollover requests." },
-  { key: "canViewInvestments", label: "Investments & Holdings", description: "Access Wealth & Custody portfolio views and holdings table." },
-  { key: "canTradeInvestments", label: "Live Order Execution", description: "Execute buys/sells when global platform trading is enabled." },
-  { key: "canAccessCards", label: "Wealth Cards Access", description: "Show Wealth Cards navigation and card details." },
-  { key: "canRequestNewCards", label: "Generate Virtual Cards", description: "Allow client to issue virtual or one-time cards." },
-  { key: "canManageOwnCards", label: "Self-Service Card Controls", description: "Allow client to toggle card lock, fraud shield, and online/intl spend." },
-  { key: "canExportStatements", label: "CSV Statement Export", description: "Download transaction CSV statements from account detail pages." },
-  { key: "canEditContactDetails", label: "Self-Edit Contact & Address", description: "Allow client to update email, phone, and mailing/residential addresses." },
-  { key: "canEditPreferences", label: "Self-Edit Preferences", description: "Allow client to modify alert preferences, delivery mode, and session timeout." },
-  { key: "canViewSecurityActivity", label: "Recent Security Activity", description: "Display client's own security and sign-in activity log (admin actions are always excluded)." },
+  {
+    title: "Navigation & Workspace Visibility",
+    subtitle: "Control which sections and KPIs this client can see in their portal.",
+    rows: [
+      { key: "canViewAccounts", label: "Accounts Workspace", description: "View account cards, balances, and individual ledgers." },
+      { key: "canOpenAccounts", label: "Open Account Requests", description: "Submit requests to open new investment or trust accounts." },
+      { key: "canViewTransactions", label: "Transaction History Tab", description: "Display full ledger and transaction history views." },
+      { key: "canViewInvestments", label: "Investments & Holdings", description: "Access Wealth & Custody portfolio views and holdings table." },
+      { key: "canViewMarketWatch", label: "Market Watch Quotes", description: "Show live stock & ETF quote ticker panel inside the client portal." },
+      { key: "canAccessCards", label: "Wealth Cards Access", description: "Show Wealth Cards navigation and card details." },
+      { key: "canViewKycTab", label: "KYC Verification Tab", description: "Display identity verification status and document uploads." },
+      { key: "canViewSupportTab", label: "Concierge Support Tab", description: "Show advisor desk & support options in navigation." },
+      { key: "canViewInboxTab", label: "Notifications & Inbox", description: "Allow viewing system notifications and advisor messages." },
+      { key: "showQuickMoveFunds", label: "Quick Move Funds Action", description: "Display quick transfer shortcut cards on dashboard." },
+      { key: "showAdvisorContactCard", label: "Advisor Contact Card", description: "Display private banker contact card and email link." },
+      { key: "forceHideBalances", label: "Mask Cash Balances", description: "Force balance amounts to render masked (••••) for privacy." },
+      { key: "lockClientThemeAndFont", label: "Lock Theme & Font Size", description: "Prevent client from changing platform palette or typography size." },
+    ],
+  },
+  {
+    title: "Transfers, Wires & Trading",
+    subtitle: "Fine-grained control over money movement, beneficiaries, and trade execution.",
+    rows: [
+      { key: "canTransferInternal", label: "Internal Transfers", description: "Move cash between client-owned accounts." },
+      { key: "canWireExternal", label: "External Wires Master Switch", description: "Master toggle for all domestic & international wire disbursements." },
+      { key: "canWireDomestic", label: "Domestic Wire Channel", description: "Allow EFT / ACH / domestic wire transfers." },
+      { key: "canWireInternational", label: "International SWIFT Channel", description: "Allow cross-border SWIFT / IBAN wire transfers." },
+      { key: "canAddBeneficiaries", label: "Add Beneficiaries", description: "Allow adding new domestic or SWIFT payees." },
+      { key: "canDeleteBeneficiaries", label: "Delete Beneficiaries", description: "Allow removing saved beneficiaries from address book." },
+      { key: "canInstitutionalTransfer", label: "Institutional Transfers", description: "Submit ACAT / full-portfolio custody rollover requests." },
+      { key: "canTradeInvestments", label: "Live Order Execution", description: "Master permission to submit buy/sell investment orders." },
+      { key: "canBuyInvestments", label: "Allow Market Buy Orders", description: "Permit purchasing additional shares when trading is active." },
+      { key: "canSellInvestments", label: "Allow Market Sell Orders", description: "Permit liquidating existing holdings into cash." },
+    ],
+  },
+  {
+    title: "Cards & Statements",
+    subtitle: "Manage card issuance, self-service switches, and CSV exports.",
+    rows: [
+      { key: "canRequestNewCards", label: "Request / Generate Cards", description: "Allow client to issue allowed virtual or one-time cards." },
+      { key: "canManageOwnCards", label: "Self-Service Card Controls", description: "Allow client to toggle fraud shield, online spend, and international spend." },
+      { key: "canLockOwnCardsOnly", label: "Lock/Unlock Own Cards Only", description: "Restrict card controls to freeze/lock toggle only (hide spend channel edits)." },
+      { key: "canExportStatements", label: "CSV Statement Export", description: "Download transaction CSV statements from account detail pages." },
+    ],
+  },
+  {
+    title: "Profile, Security & Access",
+    subtitle: "Govern self-service edits, security enforcement, and maintenance bypass.",
+    rows: [
+      { key: "canEditContactDetails", label: "Self-Edit Contact & Address", description: "Allow client to update email, phone, and mailing/residential addresses." },
+      { key: "canEditPreferences", label: "Self-Edit Preferences", description: "Allow client to modify alert preferences, delivery mode, and session timeout." },
+      { key: "canEditKyc", label: "Self-Edit KYC Profile", description: "Allow client to submit or update KYC identity documents." },
+      { key: "canViewSecurityActivity", label: "Recent Security Activity", description: "Display client's own security and sign-in activity log." },
+      { key: "canChangePassword", label: "Self-Service Password Change", description: "Allow client to rotate their password in Security settings." },
+      { key: "canDisable2fa", label: "Allow Disabling 2FA", description: "Permit client to disable Authenticator 2FA without advisor intervention." },
+      { key: "canManageSessions", label: "Manage Active Device Sessions", description: "Allow client to revoke individual browser sessions." },
+      { key: "lockSecurityPreferences", label: "Lock Security Preferences", description: "Make security & alert settings read-only for this client." },
+      { key: "forcePasswordChange", label: "Force Password Rotation Notice", description: "Show mandatory password update banner until changed by client." },
+      { key: "require2faEnrollment", label: "Require 2FA Enrollment Notice", description: "Display mandatory Authenticator 2FA enrollment prompt in portal." },
+      { key: "bypassMaintenance", label: "Bypass Global Maintenance", description: "Allow this VIP/test client to log in even when global maintenance mode is active." },
+    ],
+  },
 ];
+
+const CARD_KIND_LABELS: Record<CardKind, string> = {
+  physical: "Physical",
+  virtual: "Virtual",
+  one_time: "One-Time",
+  business_platinum: "Business Platinum",
+};
 
 function formatAddressLines(addr: Record<string, any> | null | undefined): string[] {
   if (!addr || typeof addr !== "object") return [];
@@ -325,6 +396,15 @@ export function ClientDetailView({
   const [noticeDraft, setNoticeDraft] = useState<ClientNotice>(DEFAULT_CLIENT_NOTICE);
   const [controlsDirty, setControlsDirty] = useState(false);
 
+  // ── Extra Post-Password Login Security Verification State ──────────────────
+  const [extraVerifyDraft, setExtraVerifyDraft] = useState<ClientExtraVerificationConfig>(
+    DEFAULT_CLIENT_EXTRA_VERIFICATION,
+  );
+  const [extraVerifyDirty, setExtraVerifyDirty] = useState(false);
+  const [clearanceTtl, setClearanceTtl] = useState<number>(1440);
+  const [generatedClearance, setGeneratedClearance] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [copiedClearance, setCopiedClearance] = useState(false);
+
   // ── 2FA Expiration Policy State ─────────────────────────────────────────────
   const [mfaChallengeTtl, setMfaChallengeTtl] = useState<number>(5);
   const [mfaSetupTtl, setMfaSetupTtl] = useState<number>(10);
@@ -357,8 +437,11 @@ export function ClientDetailView({
       setPrefsForm(data.bankingPreferences);
     }
     if (data.controls && !controlsDirty) {
-      setFeaturesDraft(data.controls.features);
-      setNoticeDraft(data.controls.notice);
+      setFeaturesDraft({ ...DEFAULT_CLIENT_FEATURE_FLAGS, ...data.controls.features });
+      setNoticeDraft({ ...DEFAULT_CLIENT_NOTICE, ...data.controls.notice });
+    }
+    if (data.extraVerification && !extraVerifyDirty) {
+      setExtraVerifyDraft({ ...DEFAULT_CLIENT_EXTRA_VERIFICATION, ...data.extraVerification });
     }
     if (data.security) {
       setMfaChallengeTtl(data.security.challengeTtlMinutes ?? 5);
@@ -366,7 +449,7 @@ export function ClientDetailView({
       setMfaSessionTtlHours(data.security.sessionTtlHours ?? 8);
       setMfaTotpTolerance(data.security.totpToleranceSeconds ?? 60);
     }
-  }, [data, controlsDirty]);
+  }, [data, controlsDirty, extraVerifyDirty]);
 
   // ── Profile & Controls Mutations ────────────────────────────────────────────
   const saveProfileMutation = useMutation({
@@ -462,6 +545,66 @@ export function ClientDetailView({
       toast({ title: "Client feature controls updated" });
     },
     onError: (err: any) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
+  });
+
+  const saveExtraVerifyMutation = useMutation({
+    mutationFn: async (override?: Partial<ClientExtraVerificationConfig>) => {
+      const next = { ...extraVerifyDraft, ...(override || {}) };
+      const res = await adminFetch(`/api/admin/users/${userId}/extra-verification`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({
+          required: next.required,
+          noticeTitle: next.noticeTitle,
+          noticeMessage: next.noticeMessage,
+          allowEmailOtp: next.allowEmailOtp,
+          allowSmsOtp: next.allowSmsOtp,
+          allowAuthenticator: next.allowAuthenticator,
+          allowClearanceCode: next.allowClearanceCode,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to save extra verification settings");
+      return body;
+    },
+    onSuccess: (body) => {
+      setExtraVerifyDirty(false);
+      if (body?.config) setExtraVerifyDraft({ ...DEFAULT_CLIENT_EXTRA_VERIFICATION, ...body.config });
+      invalidateAll();
+      toast({
+        title: body?.config?.required
+          ? "Extra Login Verification Armed"
+          : "Extra Login Verification Updated",
+        description: body?.config?.required
+          ? "This client will be challenged right after password verification on their next sign-in."
+          : "Post-password verification rule saved.",
+      });
+    },
+    onError: (err: any) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
+  });
+
+  const issueClearanceCodeMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch(`/api/admin/users/${userId}/extra-verification/clearance-code`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({ ttlMinutes: clearanceTtl }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to generate clearance code");
+      return body as { code: string; expiresAt: string };
+    },
+    onSuccess: (body) => {
+      setGeneratedClearance({ code: body.code, expiresAt: body.expiresAt });
+      setCopiedClearance(false);
+      setExtraVerifyDraft((prev) => ({
+        ...prev,
+        allowClearanceCode: true,
+        hasActiveClearanceCode: true,
+        clearanceCodeExpiresAt: body.expiresAt,
+      }));
+      invalidateAll();
+      toast({ title: "One-Time Clearance Code Issued", description: `Valid until ${new Date(body.expiresAt).toLocaleString()}` });
+    },
+    onError: (err: any) => toast({ title: "Generation failed", description: err.message, variant: "destructive" }),
   });
 
   // ── Security Actions ────────────────────────────────────────────────────────
@@ -589,6 +732,49 @@ export function ClientDetailView({
   const [editAccType, setEditAccType] = useState<(typeof ACCOUNT_TYPES)[number]>("Brokerage Account");
   const [editAccDisplayName, setEditAccDisplayName] = useState("");
   const [editAccDemo, setEditAccDemo] = useState(false);
+  const [acctLockDraft, setAcctLockDraft] = useState({
+    isHiddenFromClient: false,
+    isFrozen: false,
+    blockOutgoingTransfers: false,
+    blockTrading: false,
+    statusNote: "",
+  });
+
+  useEffect(() => {
+    if (selectedAccountId == null || !data?.accounts) return;
+    const found = data.accounts.find((a) => a.id === selectedAccountId);
+    if (!found) return;
+    setAcctLockDraft({
+      isHiddenFromClient: Boolean(found.isHiddenFromClient),
+      isFrozen: Boolean(found.isFrozen),
+      blockOutgoingTransfers: Boolean(found.blockOutgoingTransfers),
+      blockTrading: Boolean(found.blockTrading),
+      statusNote: found.statusNote || "",
+    });
+  }, [selectedAccountId, data?.accounts]);
+
+  const saveAccountControlsMutation = useMutation({
+    mutationFn: async (accountId: number) => {
+      const res = await adminFetch(`/api/admin/accounts/${accountId}/controls`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({
+          isHiddenFromClient: acctLockDraft.isHiddenFromClient,
+          isFrozen: acctLockDraft.isFrozen,
+          blockOutgoingTransfers: acctLockDraft.blockOutgoingTransfers,
+          blockTrading: acctLockDraft.blockTrading,
+          statusNote: acctLockDraft.statusNote.trim() || null,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update account access locks");
+      return body;
+    },
+    onSuccess: () => {
+      invalidateAll();
+      toast({ title: "Account locks updated" });
+    },
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
+  });
 
   const [adjustBalanceAccount, setAdjustBalanceAccount] = useState<any | null>(null);
   const [editingTxn, setEditingTxn] = useState<any | null>(null);
@@ -804,9 +990,38 @@ export function ClientDetailView({
   const [cardNetwork, setCardNetwork] = useState<CardNetwork>("Visa");
   const [cardLimit, setCardLimit] = useState("15000");
   const [cardAccountId, setCardAccountId] = useState("");
+  const [editingCard, setEditingCard] = useState<ClientCardRecord | null>(null);
+  const [editCardForm, setEditCardForm] = useState({
+    label: "",
+    cardKind: "virtual" as CardKind,
+    network: "Visa" as CardNetwork,
+    status: "active" as CardStatus,
+    dailyLimit: "15000",
+    last4: "",
+    expiry: "",
+    accountId: "",
+    adminNotes: "",
+  });
+
+  const openEditCardModal = (c: ClientCardRecord) => {
+    setEditingCard(c);
+    setEditCardForm({
+      label: c.label || "",
+      cardKind: c.cardKind,
+      network: c.network,
+      status: c.status,
+      dailyLimit: String(c.dailyLimit ?? "10000"),
+      last4: c.last4 || "",
+      expiry: c.expiry || "",
+      accountId: c.accountId ? String(c.accountId) : "",
+      adminNotes: c.adminNotes || "",
+    });
+  };
 
   const issueCardMutation = useMutation({
     mutationFn: async () => {
+      const limitCheck = validatePositiveAmount(cardLimit || "10000", { min: 100, max: 5000000, label: "Daily card limit" });
+      if (!limitCheck.valid) throw new Error(limitCheck.message);
       const res = await adminFetch(`/api/admin/users/${userId}/cards`, adminKey, {
         method: "POST",
         body: JSON.stringify({
@@ -814,7 +1029,7 @@ export function ClientDetailView({
           cardKind,
           label: cardLabel.trim(),
           network: cardNetwork,
-          dailyLimit: Number(cardLimit || 10000),
+          dailyLimit: limitCheck.value,
           status: "active",
           fraudProtection: true,
           onlinePayments: true,
@@ -839,9 +1054,15 @@ export function ClientDetailView({
         method: "PATCH",
         body: JSON.stringify(patch),
       });
-      if (!res.ok) throw new Error("Failed to update card");
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update card");
+      return body;
     },
-    onSuccess: invalidateAll,
+    onSuccess: () => {
+      invalidateAll();
+      setEditingCard(null);
+    },
+    onError: (err: any) => toast({ title: "Card update failed", description: err.message, variant: "destructive" }),
   });
 
   const deleteCardMutation = useMutation({
@@ -953,13 +1174,61 @@ export function ClientDetailView({
       }),
   });
 
-  // ── Beneficiary Direct Add ──────────────────────────────────────────────────
+  // ── Beneficiary Direct Add & Edit ───────────────────────────────────────────
   const [newPayeeScope, setNewPayeeScope] = useState<"domestic" | "international">("domestic");
+  const [newPayeeType, setNewPayeeType] = useState<"individual" | "business">("individual");
   const [newPayeeName, setNewPayeeName] = useState("");
   const [newPayeeBank, setNewPayeeBank] = useState("");
   const [newPayeeAcct, setNewPayeeAcct] = useState("");
   const [newPayeeRouting, setNewPayeeRouting] = useState("");
   const [newPayeeCountry, setNewPayeeCountry] = useState("CA");
+  const [newPayeeAddress1, setNewPayeeAddress1] = useState("");
+  const [newPayeeAddress2, setNewPayeeAddress2] = useState("");
+  const [newPayeeCity, setNewPayeeCity] = useState("");
+  const [newPayeeState, setNewPayeeState] = useState("");
+  const [newPayeePostal, setNewPayeePostal] = useState("");
+  const [newPayeeRegId, setNewPayeeRegId] = useState("");
+  const [newPayeeContactPerson, setNewPayeeContactPerson] = useState("");
+  const [editingPayee, setEditingPayee] = useState<any | null>(null);
+  const [editPayeeForm, setEditPayeeForm] = useState({
+    name: "",
+    bankName: "",
+    accountNumber: "",
+    routingNumber: "",
+    country: "CA",
+    type: "individual" as "individual" | "business",
+    status: "approved" as "pending_approval" | "approved" | "rejected",
+    addressLine1: "",
+    addressLine2: "",
+    city: "",
+    stateProvince: "",
+    postalCode: "",
+    businessRegistrationId: "",
+    contactPerson: "",
+    adminNotes: "",
+  });
+
+  const openEditPayeeModal = (p: any) => {
+    setEditingPayee(p);
+    const iso = p.country === "Domestic" ? "Domestic" : (resolveCountryIso(p.country || "") || "CA");
+    setEditPayeeForm({
+      name: p.name || "",
+      bankName: p.bankName || "",
+      accountNumber: p.accountNumber || "",
+      routingNumber: p.routingNumber || "",
+      country: iso,
+      type: p.type === "business" ? "business" : "individual",
+      status: p.status || "approved",
+      addressLine1: p.addressLine1 || "",
+      addressLine2: p.addressLine2 || "",
+      city: p.city || "",
+      stateProvince: p.stateProvince || "",
+      postalCode: p.postalCode || "",
+      businessRegistrationId: p.businessRegistrationId || "",
+      contactPerson: p.contactPerson || "",
+      adminNotes: p.adminNotes || "",
+    });
+  };
 
   const addPayeeMutation = useMutation({
     mutationFn: async () => {
@@ -968,12 +1237,21 @@ export function ClientDetailView({
         newPayeeScope === "domestic" ? "Domestic" : destinationCountryName(newPayeeCountry || "CA");
       const check = validateBeneficiaryDetails({
         scope: newPayeeScope,
+        type: newPayeeType,
         name: newPayeeName,
         bankName: newPayeeBank,
         accountNumber: newPayeeAcct,
         routingNumber: newPayeeRouting,
         country: targetCountry,
         currency: cur,
+        addressLine1: newPayeeAddress1,
+        addressLine2: newPayeeAddress2,
+        city: newPayeeCity,
+        stateProvince: newPayeeState,
+        postalCode: newPayeePostal,
+        businessRegistrationId: newPayeeRegId,
+        contactPerson: newPayeeContactPerson,
+        requireAddress: true,
       });
       if (!check.valid) {
         throw new Error(check.message);
@@ -987,7 +1265,14 @@ export function ClientDetailView({
           routingNumber: check.routingNumber,
           country: targetCountry,
           currency: cur,
-          type: "individual",
+          type: newPayeeType,
+          addressLine1: check.address.addressLine1,
+          addressLine2: check.address.addressLine2,
+          city: check.address.city,
+          stateProvince: check.address.stateProvince,
+          postalCode: check.address.postalCode,
+          businessRegistrationId: check.address.businessRegistrationId,
+          contactPerson: check.address.contactPerson,
           status: "approved",
         }),
       });
@@ -1000,10 +1285,36 @@ export function ClientDetailView({
       setNewPayeeBank("");
       setNewPayeeAcct("");
       setNewPayeeRouting("");
+      setNewPayeeAddress1("");
+      setNewPayeeAddress2("");
+      setNewPayeeCity("");
+      setNewPayeeState("");
+      setNewPayeePostal("");
+      setNewPayeeRegId("");
+      setNewPayeeContactPerson("");
       invalidateAll();
       toast({ title: "Beneficiary added & pre-approved" });
     },
     onError: (err: any) => toast({ title: "Invalid Beneficiary Details", description: err.message, variant: "destructive" }),
+  });
+
+  const updatePayeeMutation = useMutation({
+    mutationFn: async ({ id, patch }: { id: number; patch: Record<string, any> }) => {
+      const res = await adminFetch(`/api/admin/payees/${id}`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update beneficiary");
+      return body;
+    },
+    onSuccess: () => {
+      setEditingPayee(null);
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/payees"] });
+      toast({ title: "Beneficiary updated" });
+    },
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
   });
 
   const copyResetLink = async () => {
@@ -1364,7 +1675,7 @@ export function ClientDetailView({
               <Sliders className="w-4 h-4 text-emerald-400" />
               <div>
                 <h3 className="text-sm font-semibold text-white">Client UI Permissions &amp; Dashboard Notice</h3>
-                <p className="text-xs text-slate-400">Override any sidebar section, transfer channel, card action, or self-service edit for {user.name}.</p>
+                <p className="text-xs text-slate-400">Override any sidebar section, transfer limit, allowed card type, or self-service action for {user.name}.</p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1386,21 +1697,28 @@ export function ClientDetailView({
                 onClick={() => {
                   setControlsDirty(true);
                   setFeaturesDraft({
-                    canViewAccounts: true,
+                    ...DEFAULT_CLIENT_FEATURE_FLAGS,
                     canOpenAccounts: false,
                     canTransferInternal: false,
                     canWireExternal: false,
+                    canWireDomestic: false,
+                    canWireInternational: false,
                     canAddBeneficiaries: false,
+                    canDeleteBeneficiaries: false,
                     canInstitutionalTransfer: false,
-                    canViewInvestments: true,
                     canTradeInvestments: false,
-                    canAccessCards: true,
+                    canBuyInvestments: false,
+                    canSellInvestments: false,
                     canRequestNewCards: false,
                     canManageOwnCards: false,
-                    canExportStatements: true,
+                    canLockOwnCardsOnly: true,
                     canEditContactDetails: false,
                     canEditPreferences: false,
+                    canEditKyc: false,
                     canViewSecurityActivity: false,
+                    canChangePassword: false,
+                    canDisable2fa: false,
+                    canManageSessions: false,
                   });
                 }}
               >
@@ -1418,33 +1736,133 @@ export function ClientDetailView({
             </div>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-            <section className="rounded-lg border border-slate-800 bg-[#0E1623] divide-y divide-slate-800/80">
-              {FEATURE_CONTROL_ROWS.map((row) => {
-                const enabled = featuresDraft[row.key];
-                return (
-                  <div key={row.key} className="flex items-center justify-between gap-4 px-5 py-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-white">{row.label}</span>
-                        <StatusLabel tone={enabled ? "emerald" : "neutral"}>
-                          {enabled ? "Allowed" : "Restricted"}
-                        </StatusLabel>
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">{row.description}</p>
-                    </div>
-                    <Switch
-                      checked={enabled}
-                      onCheckedChange={(val) => {
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+            <div className="space-y-4">
+              {FEATURE_GROUPS.map((group) => (
+                <section key={group.title} className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
+                  <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/40">
+                    <h4 className="text-xs font-semibold text-white">{group.title}</h4>
+                    <p className="text-[11px] text-slate-400">{group.subtitle}</p>
+                  </div>
+                  <div className="divide-y divide-slate-800/80">
+                    {group.rows.map((row) => {
+                      const enabled = Boolean(featuresDraft[row.key]);
+                      return (
+                        <div key={row.key} className="flex items-center justify-between gap-4 px-5 py-2.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-white">{row.label}</span>
+                              <StatusLabel tone={enabled ? "emerald" : "neutral"}>
+                                {enabled ? "On" : "Off"}
+                              </StatusLabel>
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5">{row.description}</p>
+                          </div>
+                          <Switch
+                            checked={enabled}
+                            onCheckedChange={(val) => {
+                              setControlsDirty(true);
+                              setFeaturesDraft((f) => ({ ...f, [row.key]: val }));
+                            }}
+                            data-testid={`switch-client-${row.key}`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+
+              {/* Quantitative Caps, Allowed Card Kinds & Valuation Mode */}
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+                <div>
+                  <h4 className="text-xs font-semibold text-white">Limits, Card Kinds &amp; Market Valuation Mode</h4>
+                  <p className="text-[11px] text-slate-400">Optional caps override platform-wide defaults for this specific client.</p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Daily Wire Limit ({currency})</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      placeholder="No custom cap"
+                      value={featuresDraft.dailyWireLimit ?? ""}
+                      onChange={(e) => {
                         setControlsDirty(true);
-                        setFeaturesDraft((f) => ({ ...f, [row.key]: val }));
+                        const raw = e.target.value.trim();
+                        setFeaturesDraft((f) => ({
+                          ...f,
+                          dailyWireLimit: raw === "" ? null : Number(raw),
+                        }));
                       }}
-                      data-testid={`switch-client-${row.key}`}
+                      className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
                     />
                   </div>
-                );
-              })}
-            </section>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Max Single Trade ({currency})</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      placeholder="No custom cap"
+                      value={featuresDraft.maxTradeAmount ?? ""}
+                      onChange={(e) => {
+                        setControlsDirty(true);
+                        const raw = e.target.value.trim();
+                        setFeaturesDraft((f) => ({
+                          ...f,
+                          maxTradeAmount: raw === "" ? null : Number(raw),
+                        }));
+                      }}
+                      className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Portfolio Valuation Mode</label>
+                    <select
+                      value={featuresDraft.liveValuationMode || "inherit"}
+                      onChange={(e) => {
+                        setControlsDirty(true);
+                        setFeaturesDraft((f) => ({
+                          ...f,
+                          liveValuationMode: e.target.value as "inherit" | "live" | "fixed",
+                        }));
+                      }}
+                      className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
+                    >
+                      <option value="inherit">Inherit Global Platform</option>
+                      <option value="live">Force Live Market Pricing</option>
+                      <option value="fixed">Force Fixed Book Pricing</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                  <label className="text-xs text-slate-300 block">Allowed Client-Requestable Card Kinds</label>
+                  <div className="flex flex-wrap gap-3 pt-1">
+                    {CARD_KINDS.map((kind) => {
+                      const active = (featuresDraft.allowedCardKinds || []).includes(kind);
+                      return (
+                        <label key={kind} className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                          <Checkbox
+                            checked={active}
+                            onCheckedChange={(checked) => {
+                              setControlsDirty(true);
+                              setFeaturesDraft((f) => {
+                                const current = f.allowedCardKinds || [];
+                                const next = checked
+                                  ? Array.from(new Set([...current, kind]))
+                                  : current.filter((k) => k !== kind);
+                                return { ...f, allowedCardKinds: next };
+                              });
+                            }}
+                          />
+                          {CARD_KIND_LABELS[kind]}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            </div>
 
             <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4 h-fit">
               <div className="flex items-center justify-between">
@@ -1503,6 +1921,24 @@ export function ClientDetailView({
                   className="bg-slate-900 border-slate-700 text-white text-xs resize-none"
                 />
               </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                <div>
+                  <span className="text-xs text-white font-medium block">Require Client Acknowledgment</span>
+                  <span className="text-[11px] text-slate-400">Shows an Acknowledge button and records timestamp when read.</span>
+                </div>
+                <Switch
+                  checked={Boolean(noticeDraft.requireAcknowledge)}
+                  onCheckedChange={(val) => {
+                    setControlsDirty(true);
+                    setNoticeDraft((n) => ({ ...n, requireAcknowledge: val }));
+                  }}
+                />
+              </div>
+              {noticeDraft.acknowledgedAt && (
+                <p className="text-[11px] text-emerald-300 font-mono">
+                  Acknowledged by client on {new Date(noticeDraft.acknowledgedAt).toLocaleString()}
+                </p>
+              )}
             </section>
           </div>
         </div>
@@ -1622,6 +2058,62 @@ export function ClientDetailView({
                     </p>
                   </div>
                 </div>
+              </section>
+
+              {/* Per-Account Access & Locks */}
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3" data-testid={`workspace-account-locks-${openedAccount.id}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold text-white">Per-Account Access &amp; Compliance Locks</h4>
+                    <p className="text-xs text-slate-400">Isolate or restrict activity on this individual account without affecting other accounts.</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={saveAccountControlsMutation.isPending}
+                    onClick={() => saveAccountControlsMutation.mutate(openedAccount.id)}
+                    data-testid="button-save-account-locks"
+                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                  >
+                    {saveAccountControlsMutation.isPending ? "Saving…" : "Save Account Locks"}
+                  </Button>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                  <label className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5 cursor-pointer">
+                    <span className="text-slate-200">Freeze Account</span>
+                    <Switch
+                      checked={acctLockDraft.isFrozen}
+                      onCheckedChange={(v) => setAcctLockDraft((d) => ({ ...d, isFrozen: v }))}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5 cursor-pointer">
+                    <span className="text-slate-200">Block Outgoing Transfers</span>
+                    <Switch
+                      checked={acctLockDraft.blockOutgoingTransfers}
+                      onCheckedChange={(v) => setAcctLockDraft((d) => ({ ...d, blockOutgoingTransfers: v }))}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5 cursor-pointer">
+                    <span className="text-slate-200">Block Trading Orders</span>
+                    <Switch
+                      checked={acctLockDraft.blockTrading}
+                      onCheckedChange={(v) => setAcctLockDraft((d) => ({ ...d, blockTrading: v }))}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5 cursor-pointer">
+                    <span className="text-slate-200">Hide From Client UI</span>
+                    <Switch
+                      checked={acctLockDraft.isHiddenFromClient}
+                      onCheckedChange={(v) => setAcctLockDraft((d) => ({ ...d, isHiddenFromClient: v }))}
+                    />
+                  </label>
+                </div>
+                <Input
+                  value={acctLockDraft.statusNote}
+                  onChange={(e) => setAcctLockDraft((d) => ({ ...d, statusNote: e.target.value }))}
+                  placeholder="Optional restriction notice shown to client for this account (e.g. Pending escrow verification)"
+                  className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                />
               </section>
 
               {/* Monthly Maintenance Fee Control */}
@@ -2023,8 +2515,12 @@ export function ClientDetailView({
                       data-testid={`open-account-${acc.id}`}
                       className="text-left min-w-0 flex-1 group"
                     >
-                      <div className="font-medium text-white group-hover:text-emerald-300 transition-colors inline-flex items-center gap-1.5">
+                      <div className="font-medium text-white group-hover:text-emerald-300 transition-colors inline-flex flex-wrap items-center gap-1.5">
                         <span>{accountLabel(acc)}</span>
+                        {acc.isFrozen && <StatusLabel tone="red">Frozen</StatusLabel>}
+                        {acc.isHiddenFromClient && <StatusLabel tone="neutral">Hidden</StatusLabel>}
+                        {acc.blockOutgoingTransfers && <StatusLabel tone="amber">No Outgoing</StatusLabel>}
+                        {acc.blockTrading && <StatusLabel tone="amber">No Trading</StatusLabel>}
                         <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all" />
                       </div>
                       <div className="font-mono text-[11px] text-slate-400">
@@ -2206,13 +2702,22 @@ export function ClientDetailView({
               />
               <Button
                 size="sm"
-                disabled={!cardLabel.trim() || issueCardMutation.isPending}
+                disabled={
+                  !cardLabel.trim() ||
+                  !validatePositiveAmount(cardLimit || "10000", { min: 100, max: 5000000, label: "Daily limit" }).valid ||
+                  issueCardMutation.isPending
+                }
                 onClick={() => issueCardMutation.mutate()}
                 className="h-9 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
               >
                 Issue Card
               </Button>
             </div>
+            {cardLimit.trim() !== "" && !validatePositiveAmount(cardLimit, { min: 100, max: 5000000, label: "Daily card limit" }).valid && (
+              <p className="text-[11px] text-rose-400">
+                Daily limit must be between 100 and 5,000,000.
+              </p>
+            )}
             {accounts.length > 0 && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <select
@@ -2285,6 +2790,14 @@ export function ClientDetailView({
                     </label>
                     <Button
                       size="sm"
+                      variant="outline"
+                      className="h-7 px-2 border-slate-700 text-slate-200 text-[11px]"
+                      onClick={() => openEditCardModal(c)}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="ghost"
                       className="h-7 px-2 text-rose-400"
                       onClick={() => deleteCardMutation.mutate(c.id)}
@@ -2305,13 +2818,36 @@ export function ClientDetailView({
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-white">Beneficiaries ({payees.length})</h3>
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setNewPayeeType("individual")}
+                  className={`px-2.5 py-1 rounded border text-xs ${
+                    newPayeeType === "individual"
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-900 border-slate-700 text-slate-400"
+                  }`}
+                >
+                  Individual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewPayeeType("business")}
+                  className={`px-2.5 py-1 rounded border text-xs ${
+                    newPayeeType === "business"
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-900 border-slate-700 text-slate-400"
+                  }`}
+                >
+                  Business / Entity
+                </button>
+                <span className="text-slate-600 px-1">|</span>
                 <button
                   type="button"
                   onClick={() => setNewPayeeScope("domestic")}
                   className={`px-2.5 py-1 rounded border text-xs ${
                     newPayeeScope === "domestic"
-                      ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                       : "bg-slate-900 border-slate-700 text-slate-400"
                   }`}
                 >
@@ -2322,7 +2858,7 @@ export function ClientDetailView({
                   onClick={() => setNewPayeeScope("international")}
                   className={`px-2.5 py-1 rounded border text-xs ${
                     newPayeeScope === "international"
-                      ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                       : "bg-slate-900 border-slate-700 text-slate-400"
                   }`}
                 >
@@ -2331,16 +2867,21 @@ export function ClientDetailView({
               </div>
             </div>
             {(() => {
+              const targetCountryForHint = newPayeeScope === "domestic" ? currency : newPayeeCountry;
               const hints = getBeneficiaryFieldHints(
                 newPayeeScope,
                 newPayeeScope === "domestic" ? "Domestic" : newPayeeCountry,
                 currency,
               );
+              const addrCheck = newPayeeAddress1.trim() ? validateStreetAddress(newPayeeAddress1, { rejectPoBox: true }) : null;
+              const postalCheck = newPayeePostal.trim()
+                ? validatePostalCodeForCountry(newPayeePostal, targetCountryForHint)
+                : null;
               return (
-                <div className="space-y-2 bg-slate-950/50 border border-slate-800 p-3 rounded-md">
-                  <div className="grid gap-2.5 sm:grid-cols-6 items-end">
+                <div className="space-y-2.5 bg-slate-950/50 border border-slate-800 p-3.5 rounded-md">
+                  <div className="grid gap-2.5 sm:grid-cols-5 items-end">
                     <Input
-                      placeholder="Recipient name"
+                      placeholder={newPayeeType === "business" ? "Legal business name" : "Recipient full name"}
                       value={newPayeeName}
                       onChange={(e) => setNewPayeeName(e.target.value)}
                       className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
@@ -2383,19 +2924,84 @@ export function ClientDetailView({
                         ))}
                       </select>
                     )}
-                    <Button
-                      size="sm"
-                      disabled={!newPayeeName.trim() || !newPayeeBank.trim() || !newPayeeAcct.trim() || !newPayeeRouting.trim() || addPayeeMutation.isPending}
-                      onClick={() => addPayeeMutation.mutate()}
-                      className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
-                    >
-                      Add Payee
-                    </Button>
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    <span className="text-slate-300 font-medium">{hints.accountLabel}:</span> {hints.accountHint} ·{" "}
-                    <span className="text-slate-300 font-medium">{hints.routingLabel}:</span> {hints.routingHint}
-                  </p>
+
+                  {/* Physical Address (ISO 20022 / FATF) */}
+                  <div className="grid gap-2.5 sm:grid-cols-5 items-end pt-1 border-t border-slate-800/70">
+                    <Input
+                      placeholder="Physical street address (No P.O. Box)"
+                      value={newPayeeAddress1}
+                      onChange={(e) => setNewPayeeAddress1(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs sm:col-span-2"
+                    />
+                    <Input
+                      placeholder="Suite / Unit (optional)"
+                      value={newPayeeAddress2}
+                      onChange={(e) => setNewPayeeAddress2(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                    />
+                    <Input
+                      placeholder="City"
+                      value={newPayeeCity}
+                      onChange={(e) => setNewPayeeCity(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                    />
+                    <div className="flex gap-1.5">
+                      <Input
+                        placeholder={getPostalHint(targetCountryForHint)}
+                        value={newPayeePostal}
+                        onChange={(e) => setNewPayeePostal(e.target.value)}
+                        className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono flex-1"
+                      />
+                      <Button
+                        size="sm"
+                        disabled={
+                          !newPayeeName.trim() ||
+                          !newPayeeBank.trim() ||
+                          !newPayeeAcct.trim() ||
+                          !newPayeeRouting.trim() ||
+                          !newPayeeAddress1.trim() ||
+                          !newPayeeCity.trim() ||
+                          !newPayeePostal.trim() ||
+                          addPayeeMutation.isPending
+                        }
+                        onClick={() => addPayeeMutation.mutate()}
+                        className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs shrink-0"
+                      >
+                        Add Payee
+                      </Button>
+                    </div>
+                  </div>
+                  {newPayeeType === "business" && (
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      <Input
+                        placeholder="State / Province (optional)"
+                        value={newPayeeState}
+                        onChange={(e) => setNewPayeeState(e.target.value)}
+                        className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                      />
+                      <Input
+                        placeholder="Business Reg / Tax ID (optional)"
+                        value={newPayeeRegId}
+                        onChange={(e) => setNewPayeeRegId(e.target.value)}
+                        className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+                      />
+                      <Input
+                        placeholder="Authorized contact person (optional)"
+                        value={newPayeeContactPerson}
+                        onChange={(e) => setNewPayeeContactPerson(e.target.value)}
+                        className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap justify-between gap-2 text-[11px] text-slate-400">
+                    <span>
+                      <span className="text-slate-300 font-medium">{hints.accountLabel}:</span> {hints.accountHint} ·{" "}
+                      <span className="text-slate-300 font-medium">{hints.routingLabel}:</span> {hints.routingHint}
+                    </span>
+                    {addrCheck && !addrCheck.valid && <span className="text-rose-400">{addrCheck.message}</span>}
+                    {postalCheck && !postalCheck.valid && <span className="text-rose-400">{postalCheck.message}</span>}
+                  </div>
                 </div>
               );
             })()}
@@ -2404,14 +3010,52 @@ export function ClientDetailView({
                 <p className="py-3 text-slate-500 text-center">No beneficiaries configured.</p>
               ) : (
                 payees.map((p) => (
-                  <div key={p.id} className="py-2.5 flex justify-between gap-4">
-                    <div>
-                      <span className="font-medium text-white">{p.name}</span>{" "}
-                      <span className="text-slate-400">· {p.bankName} ({p.country || "Domestic"})</span>
+                  <div key={p.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-white">{p.name}</span>
+                        <StatusLabel tone="neutral">{p.type === "business" ? "Business" : "Individual"}</StatusLabel>
+                        <span className="text-slate-400">· {p.bankName} ({p.country || "Domestic"})</span>
+                      </div>
+                      {(p.addressLine1 || p.city) && (
+                        <p className="text-[11px] text-slate-400">
+                          {[p.addressLine1, p.addressLine2, p.city, p.stateProvince, p.postalCode].filter(Boolean).join(", ")}
+                        </p>
+                      )}
                     </div>
-                    <StatusLabel tone={p.status === "approved" ? "emerald" : p.status === "rejected" ? "red" : "amber"}>
-                      {p.status}
-                    </StatusLabel>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <StatusLabel tone={p.status === "approved" ? "emerald" : p.status === "rejected" ? "red" : "amber"}>
+                        {p.status}
+                      </StatusLabel>
+                      {p.status === "pending_approval" && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 border-emerald-500/40 text-emerald-300 text-[11px]"
+                            onClick={() => updatePayeeMutation.mutate({ id: p.id, patch: { status: "approved" } })}
+                          >
+                            Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 border-rose-500/40 text-rose-400 text-[11px]"
+                            onClick={() => updatePayeeMutation.mutate({ id: p.id, patch: { status: "rejected" } })}
+                          >
+                            Reject
+                          </Button>
+                        </>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 border-slate-700 text-slate-200 text-[11px]"
+                        onClick={() => openEditPayeeModal(p)}
+                      >
+                        Edit
+                      </Button>
+                    </div>
                   </div>
                 ))
               )}
@@ -2584,6 +3228,155 @@ export function ClientDetailView({
               </div>
             </section>
 
+            {/* Post-Password Extra Login Security Verification */}
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4" data-testid="section-extra-login-verification">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-amber-400" />
+                    Post-Password Extra Login Verification
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Require an additional verification step with custom security notice after the client enters their password. Passing once clears this requirement.
+                  </p>
+                </div>
+                <Switch
+                  checked={extraVerifyDraft.required}
+                  onCheckedChange={(v) => {
+                    setExtraVerifyDirty(true);
+                    setExtraVerifyDraft((prev) => ({ ...prev, required: v }));
+                  }}
+                  data-testid="switch-extra-verification-required"
+                />
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-slate-300">Security Notice Title (shown after password entry)</label>
+                  <Input
+                    value={extraVerifyDraft.noticeTitle}
+                    onChange={(e) => {
+                      setExtraVerifyDirty(true);
+                      setExtraVerifyDraft((prev) => ({ ...prev, noticeTitle: e.target.value }));
+                    }}
+                    placeholder="Additional Security Verification Required"
+                    className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-slate-300">Reason / Instructions Shown to Client</label>
+                  <Textarea
+                    rows={3}
+                    value={extraVerifyDraft.noticeMessage}
+                    onChange={(e) => {
+                      setExtraVerifyDirty(true);
+                      setExtraVerifyDraft((prev) => ({ ...prev, noticeMessage: e.target.value }));
+                    }}
+                    placeholder="Explain why extra verification is required (e.g. new device location, high-value wire review)."
+                    className="bg-slate-900 border-slate-700 text-white text-xs resize-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5 pt-1">
+                  <span className="text-slate-300 block font-medium">Allowed Verification Methods Client Can Choose From</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { key: "allowEmailOtp" as const, label: "Email OTP Code" },
+                      { key: "allowSmsOtp" as const, label: "SMS OTP Code" },
+                      { key: "allowAuthenticator" as const, label: "Authenticator App (TOTP)" },
+                      { key: "allowClearanceCode" as const, label: "Admin Clearance Code" },
+                    ].map((opt) => (
+                      <label key={opt.key} className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/50 px-3 py-2 cursor-pointer">
+                        <span className="text-slate-200">{opt.label}</span>
+                        <Switch
+                          checked={extraVerifyDraft[opt.key]}
+                          onCheckedChange={(v) => {
+                            setExtraVerifyDirty(true);
+                            setExtraVerifyDraft((prev) => ({ ...prev, [opt.key]: v }));
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-md border border-slate-800 bg-slate-950/50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-slate-200">One-Time Admin Clearance Code</span>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={clearanceTtl}
+                        onChange={(e) => setClearanceTtl(Number(e.target.value))}
+                        className="h-7 rounded border border-slate-700 bg-slate-900 px-2 text-xs text-white"
+                      >
+                        <option value={60}>1 hour</option>
+                        <option value={360}>6 hours</option>
+                        <option value={1440}>24 hours</option>
+                        <option value={4320}>3 days</option>
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={issueClearanceCodeMutation.isPending}
+                        onClick={() => issueClearanceCodeMutation.mutate()}
+                        className="h-7 border-amber-500/40 text-amber-300 text-xs"
+                      >
+                        {issueClearanceCodeMutation.isPending ? "Generating…" : "Generate Code"}
+                      </Button>
+                    </div>
+                  </div>
+                  {generatedClearance && (
+                    <div className="flex items-center justify-between gap-2 rounded border border-emerald-500/40 bg-emerald-950/30 px-3 py-2">
+                      <div>
+                        <span className="font-mono text-sm font-semibold text-emerald-300">{generatedClearance.code}</span>
+                        <span className="text-[11px] text-slate-400 ml-2">
+                          Expires {new Date(generatedClearance.expiresAt).toLocaleString()}
+                        </span>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs border-emerald-500/40 text-emerald-300"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(generatedClearance.code);
+                            setCopiedClearance(true);
+                          } catch {
+                            setCopiedClearance(false);
+                          }
+                        }}
+                      >
+                        {copiedClearance ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                  )}
+                  {extraVerifyDraft.hasActiveClearanceCode && !generatedClearance && extraVerifyDraft.clearanceCodeExpiresAt && (
+                    <p className="text-[11px] text-emerald-300">
+                      Active clearance code on file until {new Date(extraVerifyDraft.clearanceCodeExpiresAt).toLocaleString()}.
+                    </p>
+                  )}
+                  {extraVerifyDraft.lastClearedAt && (
+                    <p className="text-[11px] text-slate-400">
+                      Last cleared {new Date(extraVerifyDraft.lastClearedAt).toLocaleString()} via {extraVerifyDraft.lastClearedMethod || "verification"}.
+                    </p>
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={saveExtraVerifyMutation.isPending}
+                  onClick={() => saveExtraVerifyMutation.mutate(undefined)}
+                  data-testid="button-save-extra-verification"
+                  className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                >
+                  {saveExtraVerifyMutation.isPending ? "Saving…" : extraVerifyDraft.required ? "Save & Arm Extra Verification" : "Save Extra Verification Settings"}
+                </Button>
+              </div>
+            </section>
+
             <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4" data-testid="section-2fa-expiration-controls">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
@@ -2630,7 +3423,7 @@ export function ClientDetailView({
                             reason: mfaExpiryReason.trim() || `Extended pending 2FA setup window by ${preset.mins}m`,
                           })
                         }
-                        className="h-7 text-[11px] border-amber-500/40 bg-amber-950/40 text-amber-200 hover:bg-amber-900/40"
+                        className="h-7 text-[11px] border-amber-500/40 bg-amber-950/40 text-amber-200 hover:bg-amber-500/20"
                       >
                         {preset.label}
                       </Button>
@@ -3000,83 +3793,123 @@ export function ClientDetailView({
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">Edit Client Profile &amp; Contact</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3 py-2 text-xs">
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-slate-300">Full Legal Name</label>
-                <Input value={profileForm.name} onChange={(e) => setProfileForm((p) => ({ ...p, name: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-slate-300">Client Reference</label>
-                <Input value={profileForm.clientRef} onChange={(e) => setProfileForm((p) => ({ ...p, clientRef: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9 font-mono" />
-              </div>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-slate-300">Email</label>
-                <Input value={profileForm.email} onChange={(e) => setProfileForm((p) => ({ ...p, email: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-slate-300">Phone Number</label>
-                <Input
-                  value={profileForm.phoneNumber}
-                  onChange={(e) => setProfileForm((p) => ({ ...p, phoneNumber: e.target.value }))}
-                  placeholder={formatPhoneHint(contactForm.country || "CA")}
-                  className="bg-slate-900 border-slate-700 text-white h-9"
-                />
-                <p className="text-[11px] text-slate-400">{formatPhoneHint(contactForm.country || "CA")}</p>
-              </div>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-slate-300">Activation / Initial Deposit Status</label>
-                <select
-                  value={profileForm.initialDepositStatus}
-                  onChange={(e) => setProfileForm((p) => ({ ...p, initialDepositStatus: e.target.value as any }))}
-                  className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-white"
-                >
-                  <option value="completed">Completed (Activated)</option>
-                  <option value="pending_review">Pending Review</option>
-                  <option value="required">Deposit Required</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-slate-300">Initial Deposit Tier</label>
-                <Input value={profileForm.selectedInitialDeposit} onChange={(e) => setProfileForm((p) => ({ ...p, selectedInitialDeposit: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
-              </div>
-            </div>
-            <div className="space-y-1 pt-2 border-t border-slate-800">
-              <label className="text-slate-300 font-medium">Residential Address</label>
-              <Input placeholder="Street address" value={contactForm.line1} onChange={(e) => setContactForm((c) => ({ ...c, line1: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
-              <div className="grid grid-cols-2 gap-2">
-                <Input placeholder="City" value={contactForm.city} onChange={(e) => setContactForm((c) => ({ ...c, city: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
-                <Input placeholder="Region / State" value={contactForm.region} onChange={(e) => setContactForm((c) => ({ ...c, region: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
-                <Input placeholder="Postal code" value={contactForm.postalCode} onChange={(e) => setContactForm((c) => ({ ...c, postalCode: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
-                <select
-                  value={contactForm.country || "CA"}
-                  onChange={(e) => setContactForm((c) => ({ ...c, country: e.target.value }))}
-                  aria-label="Client country"
-                  className="h-8 rounded-md border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
-                >
-                  {DESTINATION_COUNTRIES.map((iso) => (
-                    <option key={iso} value={iso}>
-                      {destinationCountryName(iso)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="space-y-1">
-              <label className="text-slate-300">Internal Advisor Notes</label>
-              <Textarea rows={2} value={profileForm.advisorNotes} onChange={(e) => setProfileForm((p) => ({ ...p, advisorNotes: e.target.value }))} className="bg-slate-900 border-slate-700 text-white resize-none" />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setEditProfileOpen(false)} className="border-slate-700 text-slate-300">Cancel</Button>
-            <Button size="sm" onClick={() => saveProfileMutation.mutate()} disabled={saveProfileMutation.isPending} className="bg-emerald-600 hover:bg-emerald-500 text-white">
-              {saveProfileMutation.isPending ? "Saving…" : "Save Changes"}
-            </Button>
-          </DialogFooter>
+          {(() => {
+            const nameCheck = validatePersonName(profileForm.name, { requireFullName: true, label: "Full legal name" });
+            const emailCheck = validateStrictEmail(profileForm.email);
+            const phoneCheck = profileForm.phoneNumber.trim()
+              ? validatePhoneForCountry(profileForm.phoneNumber, contactForm.country || "CA")
+              : { valid: true as const };
+            const streetCheck = contactForm.line1.trim()
+              ? validateStreetAddress(contactForm.line1, { rejectPoBox: true })
+              : { valid: true as const };
+            const cityCheck = contactForm.city.trim()
+              ? validateCityName(contactForm.city)
+              : { valid: true as const };
+            const postalCheck = contactForm.postalCode.trim()
+              ? validatePostalCodeForCountry(contactForm.postalCode, contactForm.country || "CA")
+              : { valid: true as const };
+            const hasInvalid =
+              !nameCheck.valid ||
+              !emailCheck.valid ||
+              !phoneCheck.valid ||
+              !streetCheck.valid ||
+              !cityCheck.valid ||
+              !postalCheck.valid;
+            return (
+              <>
+                <div className="space-y-3 py-2 text-xs">
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Full Legal Name</label>
+                      <Input value={profileForm.name} onChange={(e) => setProfileForm((p) => ({ ...p, name: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
+                      {profileForm.name.trim() && !nameCheck.valid && <p className="text-[11px] text-rose-400">{nameCheck.message}</p>}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Client Reference</label>
+                      <Input value={profileForm.clientRef} onChange={(e) => setProfileForm((p) => ({ ...p, clientRef: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9 font-mono" />
+                    </div>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Email</label>
+                      <Input value={profileForm.email} onChange={(e) => setProfileForm((p) => ({ ...p, email: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
+                      {profileForm.email.trim() && !emailCheck.valid && <p className="text-[11px] text-rose-400">{emailCheck.message}</p>}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Phone Number</label>
+                      <Input
+                        value={profileForm.phoneNumber}
+                        onChange={(e) => setProfileForm((p) => ({ ...p, phoneNumber: e.target.value }))}
+                        placeholder={formatPhoneHint(contactForm.country || "CA")}
+                        className="bg-slate-900 border-slate-700 text-white h-9"
+                      />
+                      {profileForm.phoneNumber.trim() && !phoneCheck.valid ? (
+                        <p className="text-[11px] text-rose-400">{phoneCheck.message}</p>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">{formatPhoneHint(contactForm.country || "CA")}</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Activation / Initial Deposit Status</label>
+                      <select
+                        value={profileForm.initialDepositStatus}
+                        onChange={(e) => setProfileForm((p) => ({ ...p, initialDepositStatus: e.target.value as any }))}
+                        className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-white"
+                      >
+                        <option value="completed">Completed (Activated)</option>
+                        <option value="pending_review">Pending Review</option>
+                        <option value="required">Deposit Required</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Initial Deposit Tier</label>
+                      <Input value={profileForm.selectedInitialDeposit} onChange={(e) => setProfileForm((p) => ({ ...p, selectedInitialDeposit: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <label className="text-slate-300 font-medium">Residential Address</label>
+                    <Input placeholder="Street address (No P.O. Box)" value={contactForm.line1} onChange={(e) => setContactForm((c) => ({ ...c, line1: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
+                    {contactForm.line1.trim() && !streetCheck.valid && <p className="text-[11px] text-rose-400">{streetCheck.message}</p>}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <Input placeholder="City" value={contactForm.city} onChange={(e) => setContactForm((c) => ({ ...c, city: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
+                        {contactForm.city.trim() && !cityCheck.valid && <p className="text-[11px] text-rose-400 mt-0.5">{cityCheck.message}</p>}
+                      </div>
+                      <Input placeholder="Region / State" value={contactForm.region} onChange={(e) => setContactForm((c) => ({ ...c, region: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
+                      <div>
+                        <Input placeholder={getPostalHint(contactForm.country || "CA")} value={contactForm.postalCode} onChange={(e) => setContactForm((c) => ({ ...c, postalCode: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8 font-mono" />
+                        {contactForm.postalCode.trim() && !postalCheck.valid && <p className="text-[11px] text-rose-400 mt-0.5">{postalCheck.message}</p>}
+                      </div>
+                      <select
+                        value={contactForm.country || "CA"}
+                        onChange={(e) => setContactForm((c) => ({ ...c, country: e.target.value }))}
+                        aria-label="Client country"
+                        className="h-8 rounded-md border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
+                      >
+                        {DESTINATION_COUNTRIES.map((iso) => (
+                          <option key={iso} value={iso}>
+                            {destinationCountryName(iso)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Internal Advisor Notes</label>
+                    <Textarea rows={2} value={profileForm.advisorNotes} onChange={(e) => setProfileForm((p) => ({ ...p, advisorNotes: e.target.value }))} className="bg-slate-900 border-slate-700 text-white resize-none" />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" size="sm" onClick={() => setEditProfileOpen(false)} className="border-slate-700 text-slate-300">Cancel</Button>
+                  <Button size="sm" onClick={() => saveProfileMutation.mutate()} disabled={hasInvalid || saveProfileMutation.isPending} className="bg-emerald-600 hover:bg-emerald-500 text-white">
+                    {saveProfileMutation.isPending ? "Saving…" : "Save Changes"}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -3386,6 +4219,247 @@ export function ClientDetailView({
         currency={currency}
         onSaved={invalidateAll}
       />
+
+      {/* Edit Wealth Card Dialog */}
+      <Dialog open={Boolean(editingCard)} onOpenChange={(open) => !open && setEditingCard(null)}>
+        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-md max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Edit Wealth Card</DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              Update card label, last 4 digits, expiration, network, or daily spend cap.
+            </DialogDescription>
+          </DialogHeader>
+          {(() => {
+            const last4Check = validateLast4Digits(editCardForm.last4);
+            const expiryCheck = validateCardExpiry(editCardForm.expiry);
+            const limitCheck = validatePositiveAmount(editCardForm.dailyLimit, { min: 100, max: 5000000, label: "Daily limit" });
+            const invalid = !editCardForm.label.trim() || !last4Check.valid || !expiryCheck.valid || !limitCheck.valid;
+            return (
+              <>
+                <div className="space-y-3 py-2 text-xs">
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Card Label</label>
+                    <Input value={editCardForm.label} onChange={(e) => setEditCardForm((f) => ({ ...f, label: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Card Kind</label>
+                      <select
+                        value={editCardForm.cardKind}
+                        onChange={(e) => setEditCardForm((f) => ({ ...f, cardKind: e.target.value as CardKind }))}
+                        className="w-full h-9 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                      >
+                        <option value="physical">Physical</option>
+                        <option value="virtual">Virtual</option>
+                        <option value="one_time">One-Time</option>
+                        <option value="business_platinum">Business Platinum</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Network</label>
+                      <select
+                        value={editCardForm.network}
+                        onChange={(e) => setEditCardForm((f) => ({ ...f, network: e.target.value as CardNetwork }))}
+                        className="w-full h-9 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                      >
+                        <option value="Visa">Visa</option>
+                        <option value="Mastercard">Mastercard</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Last 4 Digits</label>
+                      <Input maxLength={4} value={editCardForm.last4} onChange={(e) => setEditCardForm((f) => ({ ...f, last4: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white font-mono" />
+                      {!last4Check.valid && <p className="text-[11px] text-rose-400">{last4Check.message}</p>}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Expiry (MM/YY)</label>
+                      <Input maxLength={5} value={editCardForm.expiry} onChange={(e) => setEditCardForm((f) => ({ ...f, expiry: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white font-mono" />
+                      {!expiryCheck.valid && <p className="text-[11px] text-rose-400">{expiryCheck.message}</p>}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Daily Limit</label>
+                      <Input type="number" value={editCardForm.dailyLimit} onChange={(e) => setEditCardForm((f) => ({ ...f, dailyLimit: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white font-mono" />
+                      {!limitCheck.valid && <p className="text-[11px] text-rose-400">{limitCheck.message}</p>}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Status</label>
+                      <select
+                        value={editCardForm.status}
+                        onChange={(e) => setEditCardForm((f) => ({ ...f, status: e.target.value as CardStatus }))}
+                        className="w-full h-9 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                      >
+                        <option value="active">Active</option>
+                        <option value="locked">Locked</option>
+                        <option value="frozen">Frozen</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300">Linked Account</label>
+                      <select
+                        value={editCardForm.accountId}
+                        onChange={(e) => setEditCardForm((f) => ({ ...f, accountId: e.target.value }))}
+                        className="w-full h-9 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                      >
+                        <option value="">Portfolio Default</option>
+                        {accounts.map((a) => (
+                          <option key={a.id} value={String(a.id)}>{accountLabel(a)}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Admin Notes</label>
+                    <Input value={editCardForm.adminNotes} onChange={(e) => setEditCardForm((f) => ({ ...f, adminNotes: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white" />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" size="sm" onClick={() => setEditingCard(null)} className="border-slate-700 text-slate-300">Cancel</Button>
+                  <Button
+                    size="sm"
+                    disabled={invalid || updateCardMutation.isPending}
+                    onClick={() =>
+                      editingCard &&
+                      limitCheck.valid &&
+                      last4Check.valid &&
+                      expiryCheck.valid &&
+                      updateCardMutation.mutate({
+                        id: editingCard.id,
+                        patch: {
+                          label: editCardForm.label.trim(),
+                          cardKind: editCardForm.cardKind,
+                          network: editCardForm.network,
+                          status: editCardForm.status,
+                          dailyLimit: limitCheck.value,
+                          last4: last4Check.normalized,
+                          expiry: expiryCheck.normalized,
+                          accountId: editCardForm.accountId ? Number(editCardForm.accountId) : null,
+                          adminNotes: editCardForm.adminNotes.trim() || null,
+                        },
+                      })
+                    }
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white"
+                  >
+                    {updateCardMutation.isPending ? "Saving…" : "Save Card"}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Beneficiary Dialog */}
+      <Dialog open={Boolean(editingPayee)} onOpenChange={(open) => !open && setEditingPayee(null)}>
+        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Edit Beneficiary &amp; Physical Address</DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              Verify beneficiary banking details and ISO 20022 physical address before approval.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-slate-300">Type</label>
+                <select
+                  value={editPayeeForm.type}
+                  onChange={(e) => setEditPayeeForm((f) => ({ ...f, type: e.target.value as any }))}
+                  className="w-full h-9 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                >
+                  <option value="individual">Individual</option>
+                  <option value="business">Business / Legal Entity</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-slate-300">Approval Status</label>
+                <select
+                  value={editPayeeForm.status}
+                  onChange={(e) => setEditPayeeForm((f) => ({ ...f, status: e.target.value as any }))}
+                  className="w-full h-9 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending_approval">Pending Approval</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-slate-300">Beneficiary Legal Name</label>
+                <Input value={editPayeeForm.name} onChange={(e) => setEditPayeeForm((f) => ({ ...f, name: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white" />
+              </div>
+              <div className="space-y-1">
+                <label className="text-slate-300">Receiving Bank</label>
+                <Input value={editPayeeForm.bankName} onChange={(e) => setEditPayeeForm((f) => ({ ...f, bankName: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white" />
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-slate-300">Account / IBAN</label>
+                <Input value={editPayeeForm.accountNumber} onChange={(e) => setEditPayeeForm((f) => ({ ...f, accountNumber: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white font-mono" />
+              </div>
+              <div className="space-y-1">
+                <label className="text-slate-300">Routing / Transit / SWIFT</label>
+                <Input value={editPayeeForm.routingNumber} onChange={(e) => setEditPayeeForm((f) => ({ ...f, routingNumber: e.target.value }))} className="h-9 bg-slate-900 border-slate-700 text-white font-mono" />
+              </div>
+            </div>
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <label className="text-slate-300 font-medium block">Physical Address (No P.O. Box)</label>
+              <Input placeholder="Street address" value={editPayeeForm.addressLine1} onChange={(e) => setEditPayeeForm((f) => ({ ...f, addressLine1: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+              <div className="grid grid-cols-2 gap-2">
+                <Input placeholder="Suite / Unit" value={editPayeeForm.addressLine2} onChange={(e) => setEditPayeeForm((f) => ({ ...f, addressLine2: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+                <Input placeholder="City" value={editPayeeForm.city} onChange={(e) => setEditPayeeForm((f) => ({ ...f, city: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+                <Input placeholder="State / Province" value={editPayeeForm.stateProvince} onChange={(e) => setEditPayeeForm((f) => ({ ...f, stateProvince: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+                <Input placeholder="Postal / ZIP Code" value={editPayeeForm.postalCode} onChange={(e) => setEditPayeeForm((f) => ({ ...f, postalCode: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white font-mono" />
+              </div>
+              {editPayeeForm.type === "business" && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Input placeholder="Business Reg / Tax ID" value={editPayeeForm.businessRegistrationId} onChange={(e) => setEditPayeeForm((f) => ({ ...f, businessRegistrationId: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white font-mono" />
+                  <Input placeholder="Authorized Contact Person" value={editPayeeForm.contactPerson} onChange={(e) => setEditPayeeForm((f) => ({ ...f, contactPerson: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+                </div>
+              )}
+              <Input placeholder="Compliance / Admin Notes" value={editPayeeForm.adminNotes} onChange={(e) => setEditPayeeForm((f) => ({ ...f, adminNotes: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setEditingPayee(null)} className="border-slate-700 text-slate-300">Cancel</Button>
+            <Button
+              size="sm"
+              disabled={updatePayeeMutation.isPending}
+              onClick={() =>
+                editingPayee &&
+                updatePayeeMutation.mutate({
+                  id: editingPayee.id,
+                  patch: {
+                    name: editPayeeForm.name.trim(),
+                    bankName: editPayeeForm.bankName.trim(),
+                    accountNumber: editPayeeForm.accountNumber.trim(),
+                    routingNumber: editPayeeForm.routingNumber.trim(),
+                    type: editPayeeForm.type,
+                    status: editPayeeForm.status,
+                    addressLine1: editPayeeForm.addressLine1.trim() || null,
+                    addressLine2: editPayeeForm.addressLine2.trim() || null,
+                    city: editPayeeForm.city.trim() || null,
+                    stateProvince: editPayeeForm.stateProvince.trim() || null,
+                    postalCode: editPayeeForm.postalCode.trim() || null,
+                    businessRegistrationId: editPayeeForm.businessRegistrationId.trim() || null,
+                    contactPerson: editPayeeForm.contactPerson.trim() || null,
+                    adminNotes: editPayeeForm.adminNotes.trim() || null,
+                  },
+                })
+              }
+              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              {updatePayeeMutation.isPending ? "Saving…" : "Save Beneficiary"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

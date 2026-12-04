@@ -21,7 +21,8 @@ import {
   invalidateAllAdminQueries,
   notifyAdminDeleteSuccess,
 } from "./admin-bulk-undo";
-import { CreditCard, Plus, Trash2, TrendingUp } from "lucide-react";
+import { CreditCard, PencilLine, Plus, Trash2, TrendingUp } from "lucide-react";
+import { validateCardExpiry, validateLast4Digits, validatePositiveAmount } from "@shared/banking-validation";
 
 type AdminHolding = {
   id: number;
@@ -56,6 +57,28 @@ export function HoldingsAndCardsPanel({
   const [cardLabel, setCardLabel] = useState("");
   const [cardNetwork, setCardNetwork] = useState<CardNetwork>("Visa");
   const [cardDailyLimit, setCardDailyLimit] = useState("15000");
+
+  const [editingCard, setEditingCard] = useState<ClientCardRecord | null>(null);
+  const [editLabel, setEditLabel] = useState("");
+  const [editKind, setEditKind] = useState<CardKind>("virtual");
+  const [editNetwork, setEditNetwork] = useState<CardNetwork>("Visa");
+  const [editStatus, setEditStatus] = useState<CardStatus>("active");
+  const [editLast4, setEditLast4] = useState("");
+  const [editExpiry, setEditExpiry] = useState("");
+  const [editLimit, setEditLimit] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+
+  const openEditCard = (card: ClientCardRecord) => {
+    setEditingCard(card);
+    setEditLabel(card.label || "");
+    setEditKind(card.cardKind);
+    setEditNetwork(card.network);
+    setEditStatus(card.status);
+    setEditLast4(card.last4 || "");
+    setEditExpiry(card.expiry || "");
+    setEditLimit(String(Number(card.dailyLimit || 10000)));
+    setEditNotes(card.adminNotes || "");
+  };
 
   const cardsQuery = useQuery<ClientCardRecord[]>({
     queryKey: ["/api/admin/cards"],
@@ -222,9 +245,9 @@ export function HoldingsAndCardsPanel({
           <button
             type="button"
             onClick={() => setSubTab("cards")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               subTab === "cards"
-                ? "bg-emerald-600/20 text-emerald-300 border border-emerald-500/30"
+                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
                 : "text-slate-400 hover:text-white border border-transparent"
             }`}
           >
@@ -234,9 +257,9 @@ export function HoldingsAndCardsPanel({
           <button
             type="button"
             onClick={() => setSubTab("holdings")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               subTab === "holdings"
-                ? "bg-emerald-600/20 text-emerald-300 border border-emerald-500/30"
+                ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
                 : "text-slate-400 hover:text-white border border-transparent"
             }`}
           >
@@ -378,15 +401,27 @@ export function HoldingsAndCardsPanel({
                           </label>
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
-                          onClick={() => deleteCardMutation.mutate(c.id)}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-emerald-400 hover:text-emerald-300"
+                            onClick={() => openEditCard(c)}
+                            aria-label={`Edit card ${c.label}`}
+                            data-testid={`button-edit-card-${c.id}`}
+                          >
+                            <PencilLine className="w-3.5 h-3.5" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
+                            onClick={() => deleteCardMutation.mutate(c.id)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -516,79 +551,244 @@ export function HoldingsAndCardsPanel({
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">Issue Wealth Card</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3 py-2 text-xs">
-            <div className="space-y-1">
-              <label className="text-slate-300 font-medium">Client</label>
-              <select
-                value={cardUserId}
-                onChange={(e) => setCardUserId(e.target.value)}
-                className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-white"
-              >
-                {allUsers.map((u: any) => (
-                  <option key={u.id} value={String(u.id)}>
-                    {u.name} ({u.clientRef || `#${u.id}`})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-slate-300 font-medium">Card Label</label>
-              <Input
-                value={cardLabel}
-                onChange={(e) => setCardLabel(e.target.value)}
-                placeholder="e.g. Private Metal Black"
-                className="bg-slate-900 border-slate-700 text-white h-9"
-              />
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <div className="space-y-1">
-                <label className="text-slate-300 font-medium">Type</label>
-                <select
-                  value={cardKind}
-                  onChange={(e) => setCardKind(e.target.value as CardKind)}
-                  className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
-                >
-                  <option value="physical">Physical</option>
-                  <option value="virtual">Virtual</option>
-                  <option value="one_time">One-Time</option>
-                  <option value="business_platinum">Platinum</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-slate-300 font-medium">Network</label>
-                <select
-                  value={cardNetwork}
-                  onChange={(e) => setCardNetwork(e.target.value as CardNetwork)}
-                  className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
-                >
-                  <option value="Visa">Visa</option>
-                  <option value="Mastercard">Mastercard</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-slate-300 font-medium">Daily Limit</label>
-                <Input
-                  type="number"
-                  value={cardDailyLimit}
-                  onChange={(e) => setCardDailyLimit(e.target.value)}
-                  className="bg-slate-900 border-slate-700 text-white h-9 font-mono"
-                />
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setIssueDialogOpen(false)} className="border-slate-700 text-slate-300">
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={!cardUserId || !cardLabel.trim() || issueCardMutation.isPending}
-              onClick={() => issueCardMutation.mutate()}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white"
-            >
-              {issueCardMutation.isPending ? "Issuing…" : "Issue Card"}
-            </Button>
-          </DialogFooter>
+          {(() => {
+            const limitCheck = validatePositiveAmount(cardDailyLimit, { min: 100, max: 10_000_000, label: "Daily limit" });
+            const labelValid = cardLabel.trim().length >= 2;
+            return (
+              <>
+                <div className="space-y-3 py-2 text-xs">
+                  <div className="space-y-1">
+                    <label className="text-slate-300 font-medium">Client</label>
+                    <select
+                      value={cardUserId}
+                      onChange={(e) => setCardUserId(e.target.value)}
+                      className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-white"
+                    >
+                      {allUsers.map((u: any) => (
+                        <option key={u.id} value={String(u.id)}>
+                          {u.name} ({u.clientRef || `#${u.id}`})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300 font-medium">Card Label</label>
+                    <Input
+                      value={cardLabel}
+                      onChange={(e) => setCardLabel(e.target.value)}
+                      placeholder="e.g. Private Metal Black"
+                      className="bg-slate-900 border-slate-700 text-white h-9"
+                    />
+                    {cardLabel.length > 0 && !labelValid && (
+                      <p className="text-[11px] text-rose-400">Card label must be at least 2 characters.</p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Type</label>
+                      <select
+                        value={cardKind}
+                        onChange={(e) => setCardKind(e.target.value as CardKind)}
+                        className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
+                      >
+                        <option value="physical">Physical</option>
+                        <option value="virtual">Virtual</option>
+                        <option value="one_time">One-Time</option>
+                        <option value="business_platinum">Platinum</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Network</label>
+                      <select
+                        value={cardNetwork}
+                        onChange={(e) => setCardNetwork(e.target.value as CardNetwork)}
+                        className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
+                      >
+                        <option value="Visa">Visa</option>
+                        <option value="Mastercard">Mastercard</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Daily Limit</label>
+                      <Input
+                        type="text"
+                        inputMode="decimal"
+                        value={cardDailyLimit}
+                        onChange={(e) => setCardDailyLimit(e.target.value)}
+                        className="bg-slate-900 border-slate-700 text-white h-9 font-mono"
+                      />
+                    </div>
+                  </div>
+                  {!limitCheck.valid && (
+                    <p className="text-[11px] text-rose-400">{limitCheck.message}</p>
+                  )}
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" size="sm" onClick={() => setIssueDialogOpen(false)} className="border-slate-700 text-slate-300">
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={!cardUserId || !labelValid || !limitCheck.valid || issueCardMutation.isPending}
+                    onClick={() => issueCardMutation.mutate()}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white"
+                  >
+                    {issueCardMutation.isPending ? "Issuing…" : "Issue Card"}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(editingCard)} onOpenChange={(open) => !open && setEditingCard(null)}>
+        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-md" data-testid="dialog-edit-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Edit Wealth Card</DialogTitle>
+          </DialogHeader>
+          {editingCard && (() => {
+            const l4Check = validateLast4Digits(editLast4);
+            const expCheck = validateCardExpiry(editExpiry);
+            const limitCheck = validatePositiveAmount(editLimit, { min: 100, max: 10_000_000, label: "Daily limit" });
+            const labelOk = editLabel.trim().length >= 2;
+            const canSave = labelOk && l4Check.valid && expCheck.valid && limitCheck.valid && !updateCardMutation.isPending;
+            return (
+              <>
+                <div className="space-y-3 py-2 text-xs">
+                  <div className="space-y-1">
+                    <label className="text-slate-300 font-medium">Card Label</label>
+                    <Input
+                      value={editLabel}
+                      onChange={(e) => setEditLabel(e.target.value)}
+                      className="bg-slate-900 border-slate-700 text-white h-9"
+                    />
+                    {!labelOk && <p className="text-[11px] text-rose-400">Card label must be at least 2 characters.</p>}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Last 4 Digits</label>
+                      <Input
+                        value={editLast4}
+                        maxLength={4}
+                        inputMode="numeric"
+                        onChange={(e) => setEditLast4(e.target.value)}
+                        placeholder="e.g. 4821"
+                        className="bg-slate-900 border-slate-700 text-white h-9 font-mono"
+                      />
+                      {!l4Check.valid && <p className="text-[11px] text-rose-400">{l4Check.message}</p>}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Expiry (MM/YY)</label>
+                      <Input
+                        value={editExpiry}
+                        maxLength={5}
+                        onChange={(e) => setEditExpiry(e.target.value)}
+                        placeholder="08/29"
+                        className="bg-slate-900 border-slate-700 text-white h-9 font-mono"
+                      />
+                      {!expCheck.valid && <p className="text-[11px] text-rose-400">{expCheck.message}</p>}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Type</label>
+                      <select
+                        value={editKind}
+                        onChange={(e) => setEditKind(e.target.value as CardKind)}
+                        className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
+                      >
+                        <option value="physical">Physical</option>
+                        <option value="virtual">Virtual</option>
+                        <option value="one_time">One-Time</option>
+                        <option value="business_platinum">Platinum</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Network</label>
+                      <select
+                        value={editNetwork}
+                        onChange={(e) => setEditNetwork(e.target.value as CardNetwork)}
+                        className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
+                      >
+                        <option value="Visa">Visa</option>
+                        <option value="Mastercard">Mastercard</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-slate-300 font-medium">Status</label>
+                      <select
+                        value={editStatus}
+                        onChange={(e) => setEditStatus(e.target.value as CardStatus)}
+                        className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-white"
+                      >
+                        <option value="active">Active</option>
+                        <option value="locked">Locked</option>
+                        <option value="frozen">Frozen</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300 font-medium">Daily Limit (CAD)</label>
+                    <Input
+                      type="text"
+                      inputMode="decimal"
+                      value={editLimit}
+                      onChange={(e) => setEditLimit(e.target.value)}
+                      className="bg-slate-900 border-slate-700 text-white h-9 font-mono"
+                    />
+                    {!limitCheck.valid && <p className="text-[11px] text-rose-400">{limitCheck.message}</p>}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300 font-medium">Internal Admin Notes (optional)</label>
+                    <Input
+                      value={editNotes}
+                      onChange={(e) => setEditNotes(e.target.value)}
+                      placeholder="Compliance or custody note…"
+                      className="bg-slate-900 border-slate-700 text-white h-9"
+                    />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" size="sm" onClick={() => setEditingCard(null)} className="border-slate-700 text-slate-300">
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={!canSave}
+                    onClick={() => {
+                      if (!l4Check.valid || !expCheck.valid || !limitCheck.valid) return;
+                      updateCardMutation.mutate(
+                        {
+                          id: editingCard.id,
+                          patch: {
+                            label: editLabel.trim(),
+                            last4: l4Check.normalized,
+                            expiry: expCheck.normalized,
+                            cardKind: editKind,
+                            network: editNetwork,
+                            status: editStatus,
+                            dailyLimit: limitCheck.value,
+                            adminNotes: editNotes.trim() || null,
+                          },
+                        },
+                        {
+                          onSuccess: () => {
+                            setEditingCard(null);
+                            toast({ title: "Card updated" });
+                          },
+                        },
+                      );
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white"
+                  >
+                    {updateCardMutation.isPending ? "Saving…" : "Save Card"}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>

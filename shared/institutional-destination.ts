@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { validateEntityName, validatePersonName } from "./banking-validation";
 
 // ISO 3166-1 countries and territories; these are destinations, not supported
 // providers or a statement of regulatory/settlement coverage.
@@ -12,7 +13,7 @@ const field = (label: string, max: number) => z.string()
 
 export const institutionalDestinationSchema = z.object({
   institutionName: field("Institution name", 200)
-    .refine(v => v.length >= 2 && /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(v), "Enter a valid financial institution name"),
+    .refine(v => validateEntityName(v, "Receiving financial institution").valid, "Enter a valid financial institution name"),
   institutionAccountNumber: field("Receiving account or portfolio ID", 100)
     .refine(v => /^[A-Za-z0-9][A-Za-z0-9\s-]{3,49}$/.test(v) && /[0-9]/.test(v), "Receiving account or portfolio ID must contain 4–50 alphanumeric characters including digits"),
   institutionCountry: z.string().refine(code => DESTINATION_COUNTRIES.includes(code), "Select a destination country"),
@@ -22,7 +23,14 @@ export const institutionalDestinationSchema = z.object({
   accountHolderType: z.enum(["own", "other"]).default("own"),
   accountHolderName: field("Account holder name", 200).nullable().optional(),
 }).superRefine((data, ctx) => {
-  if (data.accountHolderType === "other" && !data.accountHolderName) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["accountHolderName"], message: "Account holder name is required" });
+  if (data.accountHolderType === "other") {
+    if (!data.accountHolderName) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["accountHolderName"], message: "Account holder name is required" });
+    } else {
+      const holderCheck = validatePersonName(data.accountHolderName, { label: "Account holder name" });
+      if (!holderCheck.valid) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["accountHolderName"], message: holderCheck.message });
+      }
+    }
   }
 });

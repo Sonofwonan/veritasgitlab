@@ -2,7 +2,16 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type InsertUser } from "@shared/routes";
 import { z } from "zod";
 import { apiRequest } from "@/lib/queryClient";
-import { securityPaths, type MfaChallenge } from "@shared/security";
+import { securityPaths, type ExtraVerificationChallenge, type ExtraVerificationMethod, type MfaChallenge } from "@shared/security";
+
+export type LoginResult =
+  | z.infer<typeof api.auth.login.responses[200]>
+  | MfaChallenge
+  | ExtraVerificationChallenge;
+
+export type ExtraVerifyResult =
+  | z.infer<typeof api.auth.me.responses[200]>
+  | (MfaChallenge & { extraVerificationCleared?: boolean });
 
 export function useAuth() {
   const queryClient = useQueryClient();
@@ -30,13 +39,40 @@ export function useAuth() {
 
   const loginMutation = useMutation({
     gcTime: 0,
-    mutationFn: async (credentials: z.infer<typeof api.auth.login.input>) => {
+    mutationFn: async (credentials: z.infer<typeof api.auth.login.input>): Promise<LoginResult> => {
       const res = await apiRequest(api.auth.login.method, api.auth.login.path, credentials);
-      if (res.status === 202) return await res.json() as MfaChallenge;
+      if (res.status === 202) {
+        return (await res.json()) as MfaChallenge | ExtraVerificationChallenge;
+      }
       return api.auth.login.responses[200].parse(await res.json());
     },
     onSuccess: (user) => {
-      queryClient.setQueryData([api.auth.me.path], "mfaRequired" in user ? null : user);
+      const isPendingChallenge = "mfaRequired" in user || "extraVerificationRequired" in user;
+      queryClient.setQueryData([api.auth.me.path], isPendingChallenge ? null : user);
+    },
+  });
+
+  const sendExtraOtpMutation = useMutation({
+    gcTime: 0,
+    mutationFn: async ({ channel }: { channel: "email" | "sms" | "whatsapp" }) => {
+      const res = await apiRequest("POST", securityPaths.loginVerifySendOtp, { channel });
+      return (await res.json()) as { ok: boolean; channel: string; maskedTarget: string | null };
+    },
+  });
+
+  const verifyExtraChallengeMutation = useMutation({
+    gcTime: 0,
+    mutationFn: async ({ method, code }: { method: ExtraVerificationMethod; code: string }): Promise<ExtraVerifyResult> => {
+      const res = await apiRequest("POST", securityPaths.loginVerifyComplete, { method, code });
+      if (res.status === 202) {
+        return (await res.json()) as MfaChallenge & { extraVerificationCleared?: boolean };
+      }
+      return api.auth.me.responses[200].parse(await res.json());
+    },
+    onSuccess: (result) => {
+      if (!("mfaRequired" in result)) {
+        queryClient.setQueryData([api.auth.me.path], result);
+      }
     },
   });
 
@@ -75,6 +111,8 @@ export function useAuth() {
     hasSessionError: userQuery.isError && userQuery.data === undefined,
     retrySession: () => { void userQuery.refetch(); },
     login: loginMutation,
+    sendExtraOtp: sendExtraOtpMutation,
+    verifyExtraChallenge: verifyExtraChallengeMutation,
     verifyMfa: verifyMfaMutation,
     register: registerMutation,
     logout: logoutMutation,

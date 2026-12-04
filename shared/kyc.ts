@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlaceholderText, validateDateOfBirthAdult, validatePersonName } from "./banking-validation";
 
 export const KYC_STATUSES = [
   "unverified",
@@ -76,7 +77,20 @@ export const kycProfileSubmissionSchema = z
       errorMap: () => ({ message: "Confirm that the information and documents provided are accurate." }),
     }),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    const nameRes = validatePersonName(val.legalFullName, { requireFullName: true, label: "Legal full name" });
+    if (!nameRes.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["legalFullName"], message: nameRes.message });
+    }
+    const dobRes = validateDateOfBirthAdult(val.dateOfBirth);
+    if (!dobRes.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["dateOfBirth"], message: dobRes.message });
+    }
+    if (isPlaceholderText(val.occupation)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["occupation"], message: "Enter your real occupation or business role." });
+    }
+  });
 
 export const kycDocumentUploadSchema = z
   .object({

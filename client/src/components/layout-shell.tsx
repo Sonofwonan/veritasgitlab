@@ -3,11 +3,11 @@ import { useAuth } from "@/hooks/use-auth";
 import { useInactivityLogout } from "@/hooks/use-inactivity-logout";
 import { useActiveLiquidation } from "@/hooks/use-liquidation-status";
 import { useFundsAccess } from "@/hooks/use-funds-access";
-import { useClientControls } from "@/hooks/use-client-controls";
+import { useClientControls, CLIENT_CONTROLS_QUERY_KEY } from "@/hooks/use-client-controls";
 import { fundsActionFeedback } from "@shared/funds-access";
 import { LIQUIDATION_STATUS_UNAVAILABLE } from "@shared/liquidation";
 import { FundsActionDialog } from "@/components/fees/funds-action-dialog";
-import { ShieldAlert, Snowflake, AlertTriangle, Info, Wrench } from "lucide-react";
+import { ShieldAlert, Snowflake, AlertTriangle, Info, Wrench, Check, KeyRound, ShieldCheck } from "lucide-react";
 import { SlideOutNavigation, DesktopSidebar } from "@/components/navigation/slide-out-navigation";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +19,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { useState, useCallback, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bankingPreferencesPath, DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/client-settings";
 import { apiRequest } from "@/lib/queryClient";
 
@@ -36,8 +36,19 @@ function noticeBannerStyles(severity: "info" | "warning" | "critical") {
 export function LayoutShell({ children }: { children: React.ReactNode }) {
   const [location, setLocation] = useLocation();
   const { user, logout } = useAuth();
-  const { platform, notice } = useClientControls();
+  const { platform, features, notice } = useClientControls();
+  const queryClient = useQueryClient();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const acknowledgeNotice = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/client/notice/acknowledge");
+      return res.json();
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: CLIENT_CONTROLS_QUERY_KEY });
+    },
+  });
   const access = useFundsAccess();
   const { isUnderLiquidation, statusUnavailable, isError: liquidationError, refetch: refetchLiquidation } = useActiveLiquidation();
   const [fundsDialogOpen, setFundsDialogOpen] = useState(false);
@@ -70,7 +81,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   const sessionMinutes = preferencesQuery.data?.sessionTimeoutMinutes ?? platform.defaultSessionTimeoutMinutes ?? DEFAULT_BANKING_PREFERENCES.sessionTimeoutMinutes;
   const { showWarning, secondsLeft, dismiss } = useInactivityLogout(handleAutoLogout, sessionMinutes);
 
-  if (platform.maintenanceMode) {
+  if (platform.maintenanceMode && !features.bypassMaintenance) {
     return (
       <div className="min-h-[100dvh] bg-[var(--site-brand)] text-white flex items-center justify-center p-6" data-testid="maintenance-mode-gate">
         <div className="max-w-lg w-full border border-[var(--site-brand-border)] bg-[var(--site-brand-hover)] rounded-xl p-8 space-y-4 shadow-xl">
@@ -116,12 +127,78 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           )}
 
           {notice.enabled && (notice.message || notice.title) && (
-            <div data-testid="client-advisor-notice" className={`${noticeBannerStyles(notice.severity)} px-6 py-3 flex items-start gap-3`}>
-              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-              <div>
-                {notice.title && <p className="text-sm font-semibold">{notice.title}</p>}
-                {notice.message && <p className="text-xs opacity-90 mt-0.5">{notice.message}</p>}
+            <div data-testid="client-advisor-notice" className={`${noticeBannerStyles(notice.severity)} px-6 py-3 flex flex-wrap items-center justify-between gap-3`}>
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  {notice.title && <p className="text-sm font-semibold">{notice.title}</p>}
+                  {notice.message && <p className="text-xs opacity-90 mt-0.5">{notice.message}</p>}
+                </div>
               </div>
+              {notice.requireAcknowledge && (
+                notice.acknowledgedAt ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded border border-current/25 opacity-90 shrink-0 whitespace-nowrap">
+                    <Check className="w-3 h-3" /> Acknowledged
+                  </span>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={acknowledgeNotice.isPending}
+                    onClick={() => acknowledgeNotice.mutate()}
+                    data-testid="button-acknowledge-notice"
+                    className="h-8 text-xs font-semibold border-current/35 bg-white/15 hover:bg-white/25 text-current shrink-0 whitespace-nowrap"
+                  >
+                    {acknowledgeNotice.isPending ? "Confirming..." : "Acknowledge notice"}
+                  </Button>
+                )
+              )}
+            </div>
+          )}
+
+          {features.forcePasswordChange && (
+            <div data-testid="force-password-change-banner" className="bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/50 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <KeyRound className="w-4 h-4 text-amber-700 dark:text-amber-300 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-amber-950 dark:text-amber-100">Password update requested</p>
+                  <p className="text-xs text-amber-900/80 dark:text-amber-200/85 mt-0.5">
+                    Your security policy requests updating your portal password before continuing sensitive operations.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setLocation("/settings?tab=security")}
+                className="h-8 text-xs font-medium bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white whitespace-nowrap shrink-0"
+              >
+                Update password
+              </Button>
+            </div>
+          )}
+
+          {features.require2faEnrollment && !(user as any)?.twoFactorEnabled && (
+            <div data-testid="require-2fa-banner" className="bg-slate-900 text-white border-b border-slate-800 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold">Two-factor authentication enrollment required</p>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Please bind an authenticator app in Security settings to satisfy your account protection policy.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setLocation("/settings?tab=security")}
+                className="h-8 text-xs font-medium border-white/25 text-white hover:bg-white/10 whitespace-nowrap shrink-0"
+              >
+                Enroll 2FA
+              </Button>
             </div>
           )}
 

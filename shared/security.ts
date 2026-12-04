@@ -80,6 +80,60 @@ export type ComplianceAuditSummary = {
   criticalEvents24h: number;
 };
 
+export type ExtraVerificationMethod =
+  | "email_otp"
+  | "sms_otp"
+  | "authenticator"
+  | "clearance_code";
+
+export type ClientExtraVerificationConfig = {
+  required: boolean;
+  noticeTitle: string;
+  noticeMessage: string;
+  allowEmailOtp: boolean;
+  allowSmsOtp: boolean;
+  allowAuthenticator: boolean;
+  allowClearanceCode: boolean;
+  hasActiveClearanceCode: boolean;
+  clearanceCodeExpiresAt: string | null;
+  updatedByStaffName: string | null;
+  updatedAt: string | null;
+  lastClearedAt: string | null;
+  lastClearedMethod: ExtraVerificationMethod | null;
+};
+
+export const DEFAULT_CLIENT_EXTRA_VERIFICATION: ClientExtraVerificationConfig = {
+  required: false,
+  noticeTitle: "Additional Security Verification Required",
+  noticeMessage: "",
+  allowEmailOtp: true,
+  allowSmsOtp: true,
+  allowAuthenticator: true,
+  allowClearanceCode: true,
+  hasActiveClearanceCode: false,
+  clearanceCodeExpiresAt: null,
+  updatedByStaffName: null,
+  updatedAt: null,
+  lastClearedAt: null,
+  lastClearedMethod: null,
+};
+
+export type ExtraVerificationChallenge = {
+  extraVerificationRequired: true;
+  mfaAlsoRequired?: boolean;
+  noticeTitle: string;
+  noticeMessage: string;
+  availableMethods: ExtraVerificationMethod[];
+  maskedEmail: string | null;
+  maskedPhone: string | null;
+  deliveryCapabilities: {
+    emailReady: boolean;
+    smsReady: boolean;
+    authenticatorReady: boolean;
+    clearanceReady: boolean;
+  };
+};
+
 export const securityPaths = {
   status: "/api/security/status",
   password: "/api/security/password",
@@ -88,6 +142,8 @@ export const securityPaths = {
   disable: "/api/security/two-factor/disable",
   recovery: "/api/security/two-factor/recovery",
   challenge: "/api/security/two-factor/challenge",
+  loginVerifySendOtp: "/api/security/login-verification/send-otp",
+  loginVerifyComplete: "/api/security/login-verification/verify",
   activity: "/api/security/activity",
   sessions: "/api/security/sessions",
   revokeSession: (prefix: string) => `/api/security/sessions/${encodeURIComponent(prefix)}/revoke`,

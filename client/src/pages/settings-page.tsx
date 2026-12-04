@@ -37,7 +37,16 @@ import {
 import { clientBalanceCurrency } from "@shared/balance-currency";
 import { securityPaths } from "@shared/security";
 import { ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
-import { formatPhoneHint, getPhoneFormatRule, validatePhoneForCountry } from "@shared/banking-validation";
+import {
+  formatPhoneHint,
+  getPhoneFormatRule,
+  getPostalHint,
+  validateCityName,
+  validatePhoneForCountry,
+  validatePostalCodeForCountry,
+  validateStreetAddress,
+  validateStrictEmail,
+} from "@shared/banking-validation";
 import { CLIENT_FONT_SIZES, type ClientFontSize } from "@shared/client-controls";
 import { useAuth } from "@/hooks/use-auth";
 import { useClientControls } from "@/hooks/use-client-controls";
@@ -62,22 +71,25 @@ type UserPreferences = {
 
 type SettingsTab = "contact" | "kyc" | "security" | "notifications" | "preferences" | "support";
 
-function parseSettingsTab(canEditPreferences: boolean): SettingsTab {
+function parseSettingsTab(opts: {
+  canViewKycTab: boolean;
+  canViewNotificationsTab: boolean;
+  canEditPreferences: boolean;
+  canViewSupportTab: boolean;
+}): SettingsTab {
   if (typeof window === "undefined") return "contact";
   const raw = new URLSearchParams(window.location.search).get("tab");
-  if (raw === "kyc" || raw === "security" || raw === "notifications" || raw === "support") {
-    return raw;
-  }
-  if (raw === "preferences" && canEditPreferences) {
-    return "preferences";
-  }
+  if (raw === "kyc" && opts.canViewKycTab) return "kyc";
+  if (raw === "security") return "security";
+  if (raw === "notifications" && opts.canViewNotificationsTab) return "notifications";
+  if (raw === "preferences" && opts.canEditPreferences) return "preferences";
+  if (raw === "support" && opts.canViewSupportTab) return "support";
   return "contact";
 }
 
 type ContactPayload = ContactDetails & { currentPassword: string; code?: string };
 const blankAddress = (): Address => ({ line1: "", line2: "", city: "", region: "", postalCode: "", country: "" });
 const emptyContact = (): ContactDetails => ({ email: "", phoneNumber: "", residentialAddress: null, mailingAddress: null });
-const advisorEmail = "veritaswealth@accountant.com";
 
 const TIMEOUT_OPTIONS: Array<{ value: BankingPreferences["sessionTimeoutMinutes"]; label: string; note: string }> = [
   { value: 5, label: "5 minutes", note: "Highest security for shared environments" },
@@ -198,14 +210,17 @@ function AddressFields({
           onChange={(value) => change("region", value)}
           error={errors[`${prefix}.region`]}
         />
-        <ContactInput
-          id={`${prefix}-postal`}
-          label="Postal / ZIP code"
-          autoComplete="postal-code"
-          value={address.postalCode}
-          onChange={(value) => change("postalCode", value)}
-          error={errors[`${prefix}.postalCode`]}
-        />
+        <div>
+          <ContactInput
+            id={`${prefix}-postal`}
+            label="Postal / ZIP code"
+            autoComplete="postal-code"
+            value={address.postalCode}
+            onChange={(value) => change("postalCode", value)}
+            error={errors[`${prefix}.postalCode`]}
+          />
+          <p className="mt-1 text-[11px] text-slate-600 dark:text-muted-foreground">{getPostalHint(address.country)}</p>
+        </div>
         <ContactInput
           id={`${prefix}-country`}
           label="Country"
@@ -221,24 +236,63 @@ function AddressFields({
 
 export default function SettingsPage({ profile = false }: { profile?: boolean } = {}) {
   const { user, logout } = useAuth();
-  const { features } = useClientControls();
+  const { platform, features } = useClientControls();
   const [location] = useLocation();
   const queryClient = useQueryClient();
   const currency = clientBalanceCurrency(user);
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() => parseSettingsTab(features.canEditPreferences));
+  const advisorEmail = platform.advisorEmail || "veritaswealth@accountant.com";
+  const canViewNotificationsTab = features.canViewInboxTab || features.canEditPreferences;
+  const tabFlags = {
+    canViewKycTab: features.canViewKycTab,
+    canViewNotificationsTab,
+    canEditPreferences: features.canEditPreferences,
+    canViewSupportTab: features.canViewSupportTab,
+  };
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => parseSettingsTab(tabFlags));
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const raw = new URLSearchParams(window.location.search).get("tab");
-    if (raw) {
-      setActiveTab(parseSettingsTab(features.canEditPreferences));
-    } else if (!features.canEditPreferences && activeTab === "preferences") {
+    const allowed =
+      activeTab === "contact" ||
+      activeTab === "security" ||
+      (activeTab === "kyc" && features.canViewKycTab) ||
+      (activeTab === "notifications" && canViewNotificationsTab) ||
+      (activeTab === "preferences" && features.canEditPreferences) ||
+      (activeTab === "support" && features.canViewSupportTab);
+    if (typeof window !== "undefined") {
+      const raw = new URLSearchParams(window.location.search).get("tab");
+      if (raw) {
+        setActiveTab(
+          parseSettingsTab({
+            canViewKycTab: features.canViewKycTab,
+            canViewNotificationsTab,
+            canEditPreferences: features.canEditPreferences,
+            canViewSupportTab: features.canViewSupportTab,
+          }),
+        );
+        return;
+      }
+    }
+    if (!allowed) {
       setActiveTab("contact");
     }
-  }, [location, features.canEditPreferences, activeTab]);
+  }, [
+    location,
+    features.canViewKycTab,
+    canViewNotificationsTab,
+    features.canEditPreferences,
+    features.canViewSupportTab,
+    activeTab,
+  ]);
 
   const handleTabChange = (next: string) => {
-    const valid = (next === "preferences" && !features.canEditPreferences ? "contact" : next) as SettingsTab;
+    const allowed =
+      next === "contact" ||
+      next === "security" ||
+      (next === "kyc" && features.canViewKycTab) ||
+      (next === "notifications" && canViewNotificationsTab) ||
+      (next === "preferences" && features.canEditPreferences) ||
+      (next === "support" && features.canViewSupportTab);
+    const valid = (allowed ? next : "contact") as SettingsTab;
     setActiveTab(valid);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -398,6 +452,12 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     if (saveContact.isPending) return;
     setContactError("");
     setFieldErrors({});
+    const emailCheck = validateStrictEmail(draft.email);
+    if (!emailCheck.valid) {
+      setFieldErrors({ email: emailCheck.message });
+      setContactError(emailCheck.message);
+      return;
+    }
     const parsed = contactDetailsSchema.safeParse({ ...draft, phoneCountry });
     if (!parsed.success) {
       const errors: Record<string, string> = {};
@@ -408,6 +468,30 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
       setFieldErrors(errors);
       setContactError("Please review the highlighted contact details.");
       return;
+    }
+    for (const [kind, addr] of [
+      ["residentialAddress", parsed.data.residentialAddress],
+      ["mailingAddress", parsed.data.mailingAddress],
+    ] as const) {
+      if (!addr) continue;
+      const streetCheck = validateStreetAddress(addr.line1, { rejectPoBox: kind === "residentialAddress", label: "Street address" });
+      if (!streetCheck.valid) {
+        setFieldErrors({ [`${kind}.line1`]: streetCheck.message });
+        setContactError(streetCheck.message);
+        return;
+      }
+      const cityCheck = validateCityName(addr.city, "City");
+      if (!cityCheck.valid) {
+        setFieldErrors({ [`${kind}.city`]: cityCheck.message });
+        setContactError(cityCheck.message);
+        return;
+      }
+      const postalCheck = validatePostalCodeForCountry(addr.postalCode, addr.country);
+      if (!postalCheck.valid) {
+        setFieldErrors({ [`${kind}.postalCode`]: postalCheck.message });
+        setContactError(postalCheck.message);
+        return;
+      }
     }
     if (parsed.data.phoneNumber.trim()) {
       const phoneCheck = validatePhoneForCountry(parsed.data.phoneNumber, phoneCountry);
@@ -529,7 +613,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
 
         {/* ── Banking Settings Workspace (Rail + Detail Panels) ─────────── */}
         <Tabs
-          value={!features.canEditPreferences && activeTab === "preferences" ? "contact" : activeTab}
+          value={activeTab}
           onValueChange={handleTabChange}
           className="grid grid-cols-1 gap-5 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start"
         >
@@ -539,13 +623,13 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           >
             {[
               { value: "contact", label: "Profile & Contact", icon: UserRound },
-              { value: "kyc", label: "KYC Verification", icon: FileCheck2 },
+              ...(features.canViewKycTab ? [{ value: "kyc", label: "KYC Verification", icon: FileCheck2 }] : []),
               { value: "security", label: "Security & Sessions", icon: Shield },
-              { value: "notifications", label: "Inbox & Alerts", icon: Bell },
+              ...(canViewNotificationsTab ? [{ value: "notifications", label: "Inbox & Alerts", icon: Bell }] : []),
               ...(features.canEditPreferences
                 ? [{ value: "preferences", label: "Portal & Display", icon: SlidersHorizontal }]
                 : []),
-              { value: "support", label: "Private Advisor", icon: Headphones },
+              ...(features.canViewSupportTab ? [{ value: "support", label: "Private Advisor", icon: Headphones }] : []),
             ].map(({ value, label, icon: Icon }) => (
               <TabsTrigger
                 key={value}
@@ -859,9 +943,11 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           </TabsContent>
 
           {/* ── 2. KYC Verification ─────────────────────────────────────── */}
-          <TabsContent value="kyc" className="m-0">
-            <ClientKycPanel />
-          </TabsContent>
+          {features.canViewKycTab && (
+            <TabsContent value="kyc" className="m-0">
+              <ClientKycPanel />
+            </TabsContent>
+          )}
 
           {/* ── 3. Security & Sessions ──────────────────────────────────── */}
           <TabsContent value="security" className="m-0">
@@ -869,8 +955,9 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           </TabsContent>
 
           {/* ── 4. Notifications & Statements ───────────────────────────── */}
+          {canViewNotificationsTab && (
           <TabsContent value="notifications" className="m-0 space-y-5">
-            <ClientNotificationsInbox />
+            {features.canViewInboxTab && <ClientNotificationsInbox />}
             {features.canEditPreferences && (
               <>
                 <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
@@ -1050,10 +1137,22 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
               </>
             )}
           </TabsContent>
+          )}
 
           {/* ── 4. Portal & Display ─────────────────────────────────────── */}
           {features.canEditPreferences && (
             <TabsContent value="preferences" className="m-0 space-y-5">
+              {features.lockClientThemeAndFont && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+                >
+                  <p className="font-semibold">Display Theme &amp; Font Size Locked</p>
+                  <p className="mt-0.5 opacity-90">
+                    Portal appearance and display text size are currently standardized by Private Client Operations. Session inactivity lock remains adjustable below.
+                  </p>
+                </div>
+              )}
               <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
                 <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
@@ -1075,16 +1174,18 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       <button
                         key={opt.value}
                         type="button"
+                        disabled={features.lockClientThemeAndFont}
                         data-testid={`theme-option-${opt.value}`}
                         aria-pressed={active}
                         onClick={() => {
+                          if (features.lockClientThemeAndFont) return;
                           setUserPrefs((v) => ({ ...v, theme: opt.value }));
                           applyThemeMode(opt.value);
                           setPortalSaved(false);
                           setPortalError("");
                         }}
                         className={cn(
-                          "flex flex-col items-start rounded-md border p-3.5 text-left transition-colors",
+                          "flex flex-col items-start rounded-md border p-3.5 text-left transition-colors disabled:opacity-60 disabled:cursor-not-allowed",
                           active
                             ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
                             : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
@@ -1125,9 +1226,11 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       <button
                         key={sz}
                         type="button"
+                        disabled={features.lockClientThemeAndFont}
                         data-testid={`client-font-size-${sz}`}
                         aria-pressed={active}
                         onClick={() => {
+                          if (features.lockClientThemeAndFont) return;
                           setClientFontSize(sz);
                           if (typeof window !== "undefined") {
                             window.localStorage.setItem("vw-client-font-size", sz);
@@ -1135,7 +1238,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                           }
                         }}
                         className={cn(
-                          "flex flex-col items-start rounded-md border p-3 text-left transition-colors",
+                          "flex flex-col items-start rounded-md border p-3 text-left transition-colors disabled:opacity-60 disabled:cursor-not-allowed",
                           active
                             ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10"
                             : "border-slate-200 dark:border-border hover:border-slate-300 dark:hover:border-primary/40",
@@ -1265,6 +1368,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           )}
 
           {/* ── 5. Private Advisor ──────────────────────────────────────── */}
+          {features.canViewSupportTab && (
           <TabsContent value="support" className="m-0 space-y-5">
             <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
               <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
@@ -1273,7 +1377,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                 </div>
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                    Private Client Advisory Desk
+                    {platform.advisorName ? `${platform.advisorName} — Advisory Desk` : "Private Client Advisory Desk"}
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
                     Direct institutional support for record amendments, custody inquiries, and wire verification.
@@ -1331,6 +1435,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
               </div>
             </section>
           </TabsContent>
+          )}
         </Tabs>
       </div>
     </LayoutShell>
