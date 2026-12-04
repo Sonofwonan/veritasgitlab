@@ -282,9 +282,10 @@ async function deliverEmailChannel(
   toEmail: string | null | undefined,
   subject: string,
   body: string,
+  ignoreChannelToggle = false,
 ): Promise<ChannelDeliveryResult> {
   const now = new Date().toISOString();
-  if (!config.emailEnabled) {
+  if (!ignoreChannelToggle && !config.emailEnabled) {
     return { status: "skipped", target: toEmail ?? null, detail: "Email channel is disabled in settings.", timestamp: now };
   }
   if (!toEmail || !toEmail.includes("@")) {
@@ -345,12 +346,13 @@ async function deliverSmsOrWhatsappChannel(
   rawPhone: string | null | undefined,
   subject: string,
   body: string,
+  ignoreChannelToggle = false,
 ): Promise<ChannelDeliveryResult> {
   const now = new Date().toISOString();
-  if (channel === "sms" && !config.smsEnabled) {
+  if (!ignoreChannelToggle && channel === "sms" && !config.smsEnabled) {
     return { status: "skipped", target: rawPhone ?? null, detail: "SMS channel is disabled in settings.", timestamp: now };
   }
-  if (channel === "whatsapp" && !config.whatsappEnabled) {
+  if (!ignoreChannelToggle && channel === "whatsapp" && !config.whatsappEnabled) {
     return { status: "skipped", target: rawPhone ?? null, detail: "WhatsApp channel is disabled in settings.", timestamp: now };
   }
 
@@ -563,6 +565,27 @@ export async function sendTemplatedNotification(
   } catch {
     return null;
   }
+}
+
+export async function dispatchSecurityVerificationOtp(
+  pool: Pool,
+  targetUser: { id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null },
+  channel: "email" | "sms" | "whatsapp",
+  otpCode: string,
+  noticeTitle: string,
+): Promise<ChannelDeliveryResult> {
+  const config = await getChannelConfig(pool);
+  const clientLabel = targetUser.clientRef || `Client #${targetUser.id}`;
+  const subject = `Veritas Wealth Security Verification Code (${clientLabel})`;
+  const body =
+    `Hello ${targetUser.name || "Valued Client"},\n\n` +
+    `Notice: ${noticeTitle}\n\n` +
+    `Your one-time security verification code is: ${otpCode}\n\n` +
+    `This code expires in 10 minutes. Never share this code with anyone, including staff.`;
+  if (channel === "email") {
+    return deliverEmailChannel(config, targetUser.email, subject, body, true);
+  }
+  return deliverSmsOrWhatsappChannel(channel, config, targetUser.phoneNumber, subject, body, true);
 }
 
 export function registerNotificationRoutes(

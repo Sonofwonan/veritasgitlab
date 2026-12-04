@@ -1,8 +1,18 @@
 import type { Request } from "express";
 import type { PoolClient } from "pg";
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { hasDatabaseConfig, pool } from "../db";
 import type { User } from "@shared/schema";
-import type { ClientSessionItem, ComplianceAuditItem, ComplianceAuditSummary, SecurityActorType, SecurityOutcome, SecuritySeverity } from "@shared/security";
+import type {
+  ClientExtraVerificationConfig,
+  ClientSessionItem,
+  ComplianceAuditItem,
+  ComplianceAuditSummary,
+  ExtraVerificationMethod,
+  SecurityActorType,
+  SecurityOutcome,
+  SecuritySeverity,
+} from "@shared/security";
 import { decryptSecret, digest, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
 import { extractRequestAuditContext, sanitizeAuditMetadata } from "./audit-context";
 
@@ -239,6 +249,26 @@ export async function initializeSecurity() {
       bucket TEXT PRIMARY KEY,
       attempts INTEGER NOT NULL,
       expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS client_login_verifications (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      required BOOLEAN NOT NULL DEFAULT FALSE,
+      notice_title TEXT NOT NULL DEFAULT 'Additional Security Verification Required',
+      notice_message TEXT NOT NULL DEFAULT 'For your account protection, your private advisor requires an additional verification step before granting portal access.',
+      allow_email_otp BOOLEAN NOT NULL DEFAULT TRUE,
+      allow_sms_otp BOOLEAN NOT NULL DEFAULT TRUE,
+      allow_authenticator BOOLEAN NOT NULL DEFAULT TRUE,
+      allow_clearance_code BOOLEAN NOT NULL DEFAULT TRUE,
+      clearance_code_hash TEXT,
+      clearance_code_expires_at TIMESTAMPTZ,
+      otp_hash TEXT,
+      otp_channel TEXT,
+      otp_expires_at TIMESTAMPTZ,
+      otp_attempts INTEGER NOT NULL DEFAULT 0,
+      updated_by_staff_name TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_cleared_at TIMESTAMPTZ,
+      last_cleared_method TEXT
     );
     CREATE TABLE IF NOT EXISTS session (
       sid VARCHAR PRIMARY KEY, sess JSON NOT NULL, expire TIMESTAMP NOT NULL
@@ -873,7 +903,7 @@ export async function revokeSessions(db: PoolClient, userId: number, keepSid?: s
     return;
   }
   await db.query(`DELETE FROM session WHERE
-    (sess::jsonb->'passport'->>'user'=$1 OR sess::jsonb->'pendingMfa'->>'userId'=$1)
+    (sess::jsonb->'passport'->>'user'=$1 OR sess::jsonb->'pendingMfa'->>'userId'=$1 OR sess::jsonb->'pendingExtraVerification'->>'userId'=$1)
     AND ($2::TEXT IS NULL OR sid<>$2)`, [String(userId), keepSid || null]);
   const { rows: revokedRows } = await db.query(
     `UPDATE client_active_sessions
@@ -1154,4 +1184,444 @@ export async function queryComplianceAuditLogs(filters: {
       criticalEvents24h: Number(sumRes.rows[0]?.criticalEvents24h ?? 0),
     },
   };
+}
+
+// ─── Extra Login Security Verification (Admin-Triggered Step-Up) ──────────────
+
+const DEFAULT_EXTRA_VERIFICATION_TITLE = "Additional Security Verification Required";
+const DEFAULT_EXTRA_VERIFICATION_MESSAGE =
+  "For your account protection, our security desk requires an additional one-time verification check before signing in.";
+
+type MemoryExtraVerificationRecord = ClientExtraVerificationConfig & {
+  clearanceCodeHash: string | null;
+  otpHash: string | null;
+  otpChannel: string | null;
+  otpExpiresAt: string | null;
+  otpAttempts: number;
+};
+
+const memoryLoginVerifications = new Map<number, MemoryExtraVerificationRecord>();
+
+function defaultExtraVerificationRecord(): MemoryExtraVerificationRecord {
+  return {
+    required: false,
+    noticeTitle: DEFAULT_EXTRA_VERIFICATION_TITLE,
+    noticeMessage: DEFAULT_EXTRA_VERIFICATION_MESSAGE,
+    allowEmailOtp: true,
+    allowSmsOtp: true,
+    allowAuthenticator: true,
+    allowClearanceCode: true,
+    hasActiveClearanceCode: false,
+    clearanceCodeExpiresAt: null,
+    updatedByStaffName: null,
+    updatedAt: null,
+    lastClearedAt: null,
+    lastClearedMethod: null,
+    clearanceCodeHash: null,
+    otpHash: null,
+    otpChannel: null,
+    otpExpiresAt: null,
+    otpAttempts: 0,
+  };
+}
+
+function toPublicExtraConfig(rec: MemoryExtraVerificationRecord): ClientExtraVerificationConfig {
+  const clearanceValid =
+    Boolean(rec.clearanceCodeHash) &&
+    Boolean(rec.clearanceCodeExpiresAt) &&
+    new Date(rec.clearanceCodeExpiresAt!).getTime() > Date.now();
+  return {
+    required: Boolean(rec.required),
+    noticeTitle: rec.noticeTitle || DEFAULT_EXTRA_VERIFICATION_TITLE,
+    noticeMessage: rec.noticeMessage || DEFAULT_EXTRA_VERIFICATION_MESSAGE,
+    allowEmailOtp: Boolean(rec.allowEmailOtp),
+    allowSmsOtp: Boolean(rec.allowSmsOtp),
+    allowAuthenticator: Boolean(rec.allowAuthenticator),
+    allowClearanceCode: Boolean(rec.allowClearanceCode),
+    hasActiveClearanceCode: clearanceValid,
+    clearanceCodeExpiresAt: clearanceValid ? rec.clearanceCodeExpiresAt : null,
+    updatedByStaffName: rec.updatedByStaffName ?? null,
+    updatedAt: rec.updatedAt ?? null,
+    lastClearedAt: rec.lastClearedAt ?? null,
+    lastClearedMethod: rec.lastClearedMethod ?? null,
+  };
+}
+
+function safeDigestMatch(expectedHex: string | null | undefined, actualHex: string): boolean {
+  if (!expectedHex || expectedHex.length !== actualHex.length) return false;
+  try {
+    return timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(actualHex, "hex"));
+  } catch {
+    return false;
+  }
+}
+
+export async function getClientExtraVerificationConfig(userId: number): Promise<ClientExtraVerificationConfig> {
+  if (!hasDatabaseConfig) {
+    return toPublicExtraConfig(memoryLoginVerifications.get(userId) ?? defaultExtraVerificationRecord());
+  }
+  try {
+    const { rows: [row] } = await pool.query(
+      `SELECT required, notice_title AS "noticeTitle", notice_message AS "noticeMessage",
+              allow_email_otp AS "allowEmailOtp", allow_sms_otp AS "allowSmsOtp",
+              allow_authenticator AS "allowAuthenticator", allow_clearance_code AS "allowClearanceCode",
+              clearance_code_hash AS "clearanceCodeHash", clearance_code_expires_at AS "clearanceCodeExpiresAt",
+              updated_by_staff_name AS "updatedByStaffName", updated_at AS "updatedAt",
+              last_cleared_at AS "lastClearedAt", last_cleared_method AS "lastClearedMethod"
+       FROM client_login_verifications WHERE user_id = $1`,
+      [userId],
+    );
+    if (!row) return toPublicExtraConfig(defaultExtraVerificationRecord());
+    const clearanceValid =
+      Boolean(row.clearanceCodeHash) &&
+      Boolean(row.clearanceCodeExpiresAt) &&
+      new Date(row.clearanceCodeExpiresAt).getTime() > Date.now();
+    return {
+      required: Boolean(row.required),
+      noticeTitle: row.noticeTitle || DEFAULT_EXTRA_VERIFICATION_TITLE,
+      noticeMessage: row.noticeMessage || DEFAULT_EXTRA_VERIFICATION_MESSAGE,
+      allowEmailOtp: Boolean(row.allowEmailOtp),
+      allowSmsOtp: Boolean(row.allowSmsOtp),
+      allowAuthenticator: Boolean(row.allowAuthenticator),
+      allowClearanceCode: Boolean(row.allowClearanceCode),
+      hasActiveClearanceCode: clearanceValid,
+      clearanceCodeExpiresAt: clearanceValid ? new Date(row.clearanceCodeExpiresAt).toISOString() : null,
+      updatedByStaffName: row.updatedByStaffName ?? null,
+      updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+      lastClearedAt: row.lastClearedAt ? new Date(row.lastClearedAt).toISOString() : null,
+      lastClearedMethod: (row.lastClearedMethod as ExtraVerificationMethod) ?? null,
+    };
+  } catch {
+    return toPublicExtraConfig(memoryLoginVerifications.get(userId) ?? defaultExtraVerificationRecord());
+  }
+}
+
+export async function updateClientExtraVerificationConfig(
+  userId: number,
+  patch: Partial<{
+    required: boolean;
+    noticeTitle: string;
+    noticeMessage: string;
+    allowEmailOtp: boolean;
+    allowSmsOtp: boolean;
+    allowAuthenticator: boolean;
+    allowClearanceCode: boolean;
+  }>,
+  staffName: string,
+): Promise<ClientExtraVerificationConfig> {
+  const current = await getClientExtraVerificationConfig(userId);
+  const next = {
+    required: patch.required ?? current.required,
+    noticeTitle: (patch.noticeTitle ?? current.noticeTitle).trim() || DEFAULT_EXTRA_VERIFICATION_TITLE,
+    noticeMessage: (patch.noticeMessage ?? current.noticeMessage).trim() || DEFAULT_EXTRA_VERIFICATION_MESSAGE,
+    allowEmailOtp: patch.allowEmailOtp ?? current.allowEmailOtp,
+    allowSmsOtp: patch.allowSmsOtp ?? current.allowSmsOtp,
+    allowAuthenticator: patch.allowAuthenticator ?? current.allowAuthenticator,
+    allowClearanceCode: patch.allowClearanceCode ?? current.allowClearanceCode,
+  };
+  if (next.required && !next.allowEmailOtp && !next.allowSmsOtp && !next.allowAuthenticator && !next.allowClearanceCode) {
+    next.allowClearanceCode = true;
+  }
+
+  if (!hasDatabaseConfig) {
+    const existing = memoryLoginVerifications.get(userId) ?? defaultExtraVerificationRecord();
+    const updated: MemoryExtraVerificationRecord = {
+      ...existing,
+      ...next,
+      updatedByStaffName: staffName,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryLoginVerifications.set(userId, updated);
+    return toPublicExtraConfig(updated);
+  }
+
+  await pool.query(
+    `INSERT INTO client_login_verifications (
+       user_id, required, notice_title, notice_message,
+       allow_email_otp, allow_sms_otp, allow_authenticator, allow_clearance_code,
+       updated_by_staff_name, updated_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       required = $2,
+       notice_title = $3,
+       notice_message = $4,
+       allow_email_otp = $5,
+       allow_sms_otp = $6,
+       allow_authenticator = $7,
+       allow_clearance_code = $8,
+       updated_by_staff_name = $9,
+       updated_at = NOW()`,
+    [
+      userId,
+      next.required,
+      next.noticeTitle,
+      next.noticeMessage,
+      next.allowEmailOtp,
+      next.allowSmsOtp,
+      next.allowAuthenticator,
+      next.allowClearanceCode,
+      staffName,
+    ],
+  );
+  return getClientExtraVerificationConfig(userId);
+}
+
+export async function issueAdminClearanceCode(
+  userId: number,
+  ttlMinutes: number,
+  staffName: string,
+): Promise<{ code: string; expiresAt: string; config: ClientExtraVerificationConfig }> {
+  const rawHex = randomBytes(4).toString("hex").toUpperCase();
+  const formattedCode = `VW-${rawHex.slice(0, 4)}-${rawHex.slice(4, 8)}`;
+  const normalizedForDigest = formattedCode.replace(/[^A-Z0-9]/g, "").toUpperCase();
+  const codeHash = digest(`${userId}:clearance:${normalizedForDigest}`);
+  const expiresAt = new Date(Date.now() + Math.min(Math.max(ttlMinutes, 5), 10080) * 60 * 1000);
+
+  if (!hasDatabaseConfig) {
+    const existing = memoryLoginVerifications.get(userId) ?? defaultExtraVerificationRecord();
+    const updated: MemoryExtraVerificationRecord = {
+      ...existing,
+      required: true,
+      allowClearanceCode: true,
+      clearanceCodeHash: codeHash,
+      clearanceCodeExpiresAt: expiresAt.toISOString(),
+      updatedByStaffName: staffName,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryLoginVerifications.set(userId, updated);
+    return { code: formattedCode, expiresAt: expiresAt.toISOString(), config: toPublicExtraConfig(updated) };
+  }
+
+  await pool.query(
+    `INSERT INTO client_login_verifications (
+       user_id, required, allow_clearance_code, clearance_code_hash, clearance_code_expires_at,
+       updated_by_staff_name, updated_at
+     ) VALUES ($1, TRUE, TRUE, $2, $3, $4, NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       required = TRUE,
+       allow_clearance_code = TRUE,
+       clearance_code_hash = $2,
+       clearance_code_expires_at = $3,
+       updated_by_staff_name = $4,
+       updated_at = NOW()`,
+    [userId, codeHash, expiresAt, staffName],
+  );
+  return {
+    code: formattedCode,
+    expiresAt: expiresAt.toISOString(),
+    config: await getClientExtraVerificationConfig(userId),
+  };
+}
+
+export function generateNumericOtp6(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+export async function storeClientLoginOtp(
+  userId: number,
+  code: string,
+  channel: "email" | "sms" | "whatsapp",
+  ttlMinutes = 10,
+): Promise<void> {
+  const otpHash = digest(`${userId}:login-otp:${code.trim()}`);
+  const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000);
+
+  if (!hasDatabaseConfig) {
+    const existing = memoryLoginVerifications.get(userId) ?? defaultExtraVerificationRecord();
+    memoryLoginVerifications.set(userId, {
+      ...existing,
+      otpHash,
+      otpChannel: channel,
+      otpExpiresAt: expiresAt.toISOString(),
+      otpAttempts: 0,
+    });
+    return;
+  }
+
+  await pool.query(
+    `INSERT INTO client_login_verifications (user_id, otp_hash, otp_channel, otp_expires_at, otp_attempts)
+     VALUES ($1, $2, $3, $4, 0)
+     ON CONFLICT (user_id) DO UPDATE SET
+       otp_hash = $2,
+       otp_channel = $3,
+       otp_expires_at = $4,
+       otp_attempts = 0`,
+    [userId, otpHash, channel, expiresAt],
+  );
+}
+
+export async function verifyAndClearExtraVerification(
+  userId: number,
+  method: ExtraVerificationMethod,
+  code: string,
+  toleranceSeconds = 60,
+): Promise<void> {
+  const trimmed = (code || "").trim();
+  if (!trimmed) {
+    throw new SecurityError(400, "Enter your verification code.");
+  }
+
+  if (!hasDatabaseConfig) {
+    const rec = memoryLoginVerifications.get(userId);
+    if (!rec || !rec.required) {
+      throw new SecurityError(400, "No pending verification requirement found.");
+    }
+    if (method === "email_otp" || method === "sms_otp") {
+      if ((method === "email_otp" && !rec.allowEmailOtp) || (method === "sms_otp" && !rec.allowSmsOtp)) {
+        throw new SecurityError(403, "This verification method is not enabled for your account.");
+      }
+      if (!rec.otpHash || !rec.otpExpiresAt || new Date(rec.otpExpiresAt).getTime() <= Date.now()) {
+        throw new SecurityError(400, "Your one-time code has expired. Request a new code.");
+      }
+      if (rec.otpAttempts >= 5) {
+        throw new SecurityError(429, "Too many verification attempts. Request a new code.");
+      }
+      const actual = digest(`${userId}:login-otp:${trimmed}`);
+      if (!safeDigestMatch(rec.otpHash, actual)) {
+        rec.otpAttempts += 1;
+        throw new SecurityError(400, "The verification code is incorrect.");
+      }
+      rec.otpHash = null;
+      rec.otpExpiresAt = null;
+      rec.otpAttempts = 0;
+    } else if (method === "clearance_code") {
+      if (!rec.allowClearanceCode) {
+        throw new SecurityError(403, "Admin clearance code verification is disabled.");
+      }
+      if (!rec.clearanceCodeHash || !rec.clearanceCodeExpiresAt || new Date(rec.clearanceCodeExpiresAt).getTime() <= Date.now()) {
+        throw new SecurityError(400, "No valid advisor clearance code is active or it has expired.");
+      }
+      const norm = trimmed.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      const actual = digest(`${userId}:clearance:${norm}`);
+      if (!safeDigestMatch(rec.clearanceCodeHash, actual)) {
+        throw new SecurityError(400, "Invalid advisor clearance code.");
+      }
+      rec.clearanceCodeHash = null;
+      rec.clearanceCodeExpiresAt = null;
+    } else {
+      throw new SecurityError(400, "Authenticator verification is unavailable in memory mode.");
+    }
+    rec.required = false;
+    rec.lastClearedAt = new Date().toISOString();
+    rec.lastClearedMethod = method;
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [row] } = await client.query(
+      `SELECT * FROM client_login_verifications WHERE user_id = $1 FOR UPDATE`,
+      [userId],
+    );
+    if (!row || !row.required) {
+      throw new SecurityError(400, "No pending extra verification requirement found.");
+    }
+
+    if (method === "email_otp" || method === "sms_otp") {
+      if ((method === "email_otp" && !row.allow_email_otp) || (method === "sms_otp" && !row.allow_sms_otp)) {
+        throw new SecurityError(403, "This verification method is not enabled for your account.");
+      }
+      if (!row.otp_hash || !row.otp_expires_at || new Date(row.otp_expires_at).getTime() <= Date.now()) {
+        throw new SecurityError(400, "Your one-time verification code has expired. Request a new code.");
+      }
+      if (Number(row.otp_attempts || 0) >= 5) {
+        throw new SecurityError(429, "Too many failed verification code attempts. Request a new code.");
+      }
+      const expectedChannelMatch =
+        (method === "email_otp" && row.otp_channel === "email") ||
+        (method === "sms_otp" && (row.otp_channel === "sms" || row.otp_channel === "whatsapp"));
+      const actual = digest(`${userId}:login-otp:${trimmed}`);
+      if (!expectedChannelMatch || !safeDigestMatch(row.otp_hash, actual)) {
+        await client.query(
+          `UPDATE client_login_verifications SET otp_attempts = otp_attempts + 1 WHERE user_id = $1`,
+          [userId],
+        );
+        await client.query("COMMIT");
+        throw new SecurityError(400, "The verification code you entered is incorrect.");
+      }
+      await client.query(
+        `UPDATE client_login_verifications
+         SET required = FALSE,
+             otp_hash = NULL,
+             otp_channel = NULL,
+             otp_expires_at = NULL,
+             otp_attempts = 0,
+             last_cleared_at = NOW(),
+             last_cleared_method = $2
+         WHERE user_id = $1`,
+        [userId, method],
+      );
+    } else if (method === "clearance_code") {
+      if (!row.allow_clearance_code) {
+        throw new SecurityError(403, "Advisor clearance code verification is disabled for your profile.");
+      }
+      if (!row.clearance_code_hash || !row.clearance_code_expires_at || new Date(row.clearance_code_expires_at).getTime() <= Date.now()) {
+        throw new SecurityError(400, "No active advisor clearance code is valid or it has expired.");
+      }
+      const norm = trimmed.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      const actual = digest(`${userId}:clearance:${norm}`);
+      if (!safeDigestMatch(row.clearance_code_hash, actual)) {
+        await client.query("COMMIT");
+        throw new SecurityError(400, "Invalid advisor one-time clearance code.");
+      }
+      await client.query(
+        `UPDATE client_login_verifications
+         SET required = FALSE,
+             clearance_code_hash = NULL,
+             clearance_code_expires_at = NULL,
+             last_cleared_at = NOW(),
+             last_cleared_method = $2
+         WHERE user_id = $1`,
+        [userId, method],
+      );
+    } else if (method === "authenticator") {
+      if (!row.allow_authenticator) {
+        throw new SecurityError(403, "Authenticator verification is disabled for this step-up check.");
+      }
+      const { rows: [secState] } = await client.query(
+        `SELECT * FROM client_security WHERE user_id = $1 FOR UPDATE`,
+        [userId],
+      );
+      if (!secState || !secState.mfa_enabled || !secState.secret) {
+        throw new SecurityError(409, "Two-factor authenticator app is not enrolled on this profile.");
+      }
+      if (/^\d{6}$/.test(trimmed)) {
+        const step = await verifyTotp(
+          decryptSecret(secState.secret, userId),
+          trimmed,
+          Number(secState.last_totp_step),
+          Math.floor(Date.now() / 1000),
+          toleranceSeconds,
+        );
+        if (step === null) {
+          throw new SecurityError(400, "Enter a fresh 6-digit code from your authenticator app.");
+        }
+        await client.query(`UPDATE client_security SET last_totp_step = $2 WHERE user_id = $1`, [userId, step]);
+      } else {
+        await consumeFactor(client, secState, trimmed, toleranceSeconds);
+      }
+      await client.query(
+        `UPDATE client_login_verifications
+         SET required = FALSE,
+             last_cleared_at = NOW(),
+             last_cleared_method = $2
+         WHERE user_id = $1`,
+        [userId, method],
+      );
+    } else {
+      throw new SecurityError(400, "Unsupported verification method.");
+    }
+
+    await client.query("COMMIT");
+  } catch (err) {
+    if (err instanceof SecurityError && (err.message.includes("incorrect") || err.message.includes("Invalid advisor"))) {
+      // already committed attempt counter if needed
+      throw err;
+    }
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }

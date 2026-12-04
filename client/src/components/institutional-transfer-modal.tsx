@@ -13,6 +13,8 @@ import { apiRequest } from "@/lib/queryClient";
 import { Search, ArrowRight, Building2, CheckCircle2, X } from "lucide-react";
 import type { Account } from "@shared/schema";
 import { DESTINATION_COUNTRIES, destinationCountryName, institutionalDestinationSchema } from "@shared/institutional-destination";
+import { validateEntityName, validatePersonName } from "@shared/banking-validation";
+import { useClientControls } from "@/hooks/use-client-controls";
 import { Textarea } from "@/components/ui/textarea";
 
 type Institution = { name: string; short: string; color: string; custom?: boolean };
@@ -110,6 +112,7 @@ function TransferForm({
 }) {
   const [portfolioId, setPortfolioId] = useState("");
   const { user } = useAuth();
+  const { features } = useClientControls();
   const currency = clientBalanceCurrency(user);
   const access = useFundsAccess();
   const [transferType, setTransferType] = useState<"cash" | "in-kind">("in-kind");
@@ -123,12 +126,17 @@ function TransferForm({
     institutionAccountNumber: portfolioId, accountHolderType: holderType,
     accountHolderName: holderType === "own" ? null : holderName };
 
-  const totalValue = useMemo(() =>
-    accounts.reduce((sum, a) => sum + Number(a.balance), 0),
-    [accounts]
+  const visibleAccounts = useMemo(
+    () => accounts.filter((a: any) => !a.isHiddenFromClient),
+    [accounts],
   );
 
-  const portfolioSnapshot = accounts.map(a => ({
+  const totalValue = useMemo(() =>
+    visibleAccounts.reduce((sum, a) => sum + Number(a.balance), 0),
+    [visibleAccounts]
+  );
+
+  const portfolioSnapshot = visibleAccounts.map(a => ({
     id: a.id,
     accountType: a.accountType,
     balance: Number(a.balance),
@@ -176,15 +184,15 @@ function TransferForm({
         <div className="bg-muted/40 px-4 py-2.5 flex items-center justify-between border-b border-border">
           <span className="text-xs font-medium text-muted-foreground">Accounts to transfer</span>
           <span className="text-xs font-semibold tabular-nums text-foreground">
-            {formatBalance(totalValue,currency)} total
+            {features.forceHideBalances ? "••••••" : `${formatBalance(totalValue,currency)} total`}
           </span>
         </div>
         <div className="divide-y divide-border/60">
-          {accounts.map(a => (
+          {visibleAccounts.map(a => (
             <div key={a.id} className="px-4 py-2.5 flex items-center justify-between" data-testid={`portfolio-account-row-${a.id}`}>
               <span className="text-sm text-foreground">{accountLabel(a)}</span>
               <span className="text-sm font-medium tabular-nums">
-                {formatBalance(a.balance,currency)}
+                {features.forceHideBalances ? "••••••" : formatBalance(a.balance,currency)}
               </span>
             </div>
           ))}
@@ -272,6 +280,26 @@ function TransferForm({
         data-funds-action=""
         disabled={isPending}
         onClick={() => {
+          const instCheck = validateEntityName(institutionName, "Receiving financial institution");
+          if (!instCheck.valid && !access.blocked) {
+            setValidationError(instCheck.message);
+            return;
+          }
+          const cleanPortfolioId = portfolioId.replace(/[\s-]/g, "");
+          if (!/^[A-Za-z0-9]{4,34}$/.test(cleanPortfolioId) && !access.blocked) {
+            setValidationError("Receiving account or portfolio ID must be 4 to 34 alphanumeric characters.");
+            return;
+          }
+          if (holderType === "other" && !access.blocked) {
+            const holderCheck = validatePersonName(holderName, {
+              requireFullName: true,
+              label: "Account holder name",
+            });
+            if (!holderCheck.valid) {
+              setValidationError(holderCheck.message);
+              return;
+            }
+          }
           const parsed = institutionalDestinationSchema.safeParse(destination);
           if (!parsed.success && !access.blocked) {
             setValidationError(parsed.error.issues[0].message);
@@ -288,7 +316,7 @@ function TransferForm({
         }); }}
         data-testid="button-submit-institutional-transfer"
       >
-        {isPending ? "Submitting…" : access.blocked ? "Transfer on hold" : `Submit Transfer — ${formatBalance(totalValue,currency)}`}
+        {isPending ? "Submitting…" : access.blocked ? "Transfer on hold" : features.forceHideBalances ? "Submit Transfer" : `Submit Transfer — ${formatBalance(totalValue,currency)}`}
       </Button>
     </div>
   );

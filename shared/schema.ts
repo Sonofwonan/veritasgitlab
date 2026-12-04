@@ -63,6 +63,11 @@ export const accounts = pgTable("accounts", {
   accountType: text("account_type").notNull(),
   displayName: text("display_name"),
   balance: numeric("balance").notNull().default("0"),
+  isHiddenFromClient: boolean("is_hidden_from_client").notNull().default(false),
+  isFrozen: boolean("is_frozen").notNull().default(false),
+  blockOutgoingTransfers: boolean("block_outgoing_transfers").notNull().default(false),
+  blockTrading: boolean("block_trading").notNull().default(false),
+  statusNote: text("status_note"),
   isDemo: boolean("is_demo").default(true),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -156,6 +161,13 @@ export const payees = pgTable("payees", {
   country: text("country"),
   currency: text("currency"),
   type: text("type").notNull().default("individual"), // individual, business
+  addressLine1: text("address_line_1"),
+  addressLine2: text("address_line_2"),
+  city: text("city"),
+  stateProvince: text("state_province"),
+  postalCode: text("postal_code"),
+  businessRegistrationId: text("business_registration_id"),
+  contactPerson: text("contact_person"),
   status: text("status").notNull().default("pending_approval"), // pending_approval | approved | rejected
   adminNotes: text("admin_notes"),
   createdAt: timestamp("created_at").defaultNow(),

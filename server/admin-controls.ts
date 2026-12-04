@@ -12,6 +12,7 @@ import {
   DEFAULT_CLIENT_FEATURE_FLAGS,
   DEFAULT_CLIENT_NOTICE,
   DEFAULT_PLATFORM_SETTINGS,
+  accountControlsSchema,
   cardKindSchema,
   cardNetworkSchema,
   cardStatusSchema,
@@ -41,11 +42,14 @@ import { hashPassword } from "./security/crypto";
 import {
   audit,
   extendClient2faExpiration,
+  getClientExtraVerificationConfig,
+  issueAdminClearanceCode,
   queryComplianceAuditLogs,
   recordComplianceAudit,
   revokeSessions,
   revokeSingleClientSession,
   syncGlobalMfaDefaults,
+  updateClientExtraVerificationConfig,
 } from "./security/store";
 import { formatComplianceAuditCsv } from "./security/audit-context";
 import { accountLabel } from "@shared/account-display";
@@ -53,7 +57,11 @@ import { sendTemplatedNotification } from "./notifications";
 import {
   generateNumericAccountNumber,
   validateBeneficiaryDetails,
+  validateCardExpiry,
+  validateLast4Digits,
+  validatePersonName,
   validatePhoneForCountry,
+  validateStrictEmail,
 } from "@shared/banking-validation";
 import { archiveStandaloneDelete } from "./admin-delete";
 
@@ -271,9 +279,20 @@ export async function updateClientControlRecord(
     ...existing.features,
     ...(input.features ?? {}),
   });
+  const noticePatch = input.notice ?? {};
+  const noticeContentChanged =
+    (noticePatch.title !== undefined && noticePatch.title.trim() !== existing.notice.title) ||
+    (noticePatch.message !== undefined && noticePatch.message.trim() !== existing.notice.message) ||
+    (noticePatch.requireAcknowledge === true && !existing.notice.requireAcknowledge);
   const nextNotice = clientNoticeSchema.parse({
     ...existing.notice,
-    ...(input.notice ?? {}),
+    ...noticePatch,
+    acknowledgedAt:
+      noticePatch.acknowledgedAt !== undefined
+        ? noticePatch.acknowledgedAt
+        : noticeContentChanged
+          ? null
+          : existing.notice.acknowledgedAt,
   });
   if (!hasDatabaseConfig) {
     const record = { features: nextFeatures, notice: nextNotice };
@@ -472,6 +491,30 @@ export function registerAdminControlRoutes(
     }
   });
 
+  app.post("/api/client/notice/acknowledge", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as User;
+      const acknowledgedAt = new Date().toISOString();
+      const updated = await updateClientControlRecord(
+        pool,
+        user.id,
+        { notice: { acknowledgedAt } },
+        `Client (${user.clientRef || user.name})`,
+      );
+      await audit(pool, user.id, "client_notice_acknowledged", {
+        req,
+        category: "kyc_profile",
+        actorType: "client",
+        actorLabel: user.clientRef || user.name,
+        targetClientRef: user.clientRef ?? null,
+        metadata: { title: updated.notice.title, acknowledgedAt },
+      });
+      res.json({ ok: true, notice: updated.notice });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to acknowledge notice" });
+    }
+  });
+
   // ─── Client Cards API (Persisted + Feature-Enforced) ────────────────────────
   app.get("/api/cards", requireAuth, async (req, res) => {
     try {
@@ -509,6 +552,12 @@ export function registerAdminControlRoutes(
           })
           .strict()
           .parse(req.body);
+
+        if (!controls.effective.allowedCardKinds.includes(input.cardKind)) {
+          return res.status(403).json({
+            message: `This card tier (${input.cardKind.replace(/_/g, " ")}) is not enabled for your profile.`,
+          });
+        }
 
         let accountLabelStr: string | null = null;
         if (input.accountId != null && hasDatabaseConfig) {
@@ -602,6 +651,17 @@ export function registerAdminControlRoutes(
           })
           .strict()
           .parse(req.body);
+
+        if (
+          controls.effective.canLockOwnCardsOnly &&
+          (input.fraudProtection !== undefined ||
+            input.onlinePayments !== undefined ||
+            input.internationalSpend !== undefined)
+        ) {
+          return res.status(403).json({
+            message: "Spend and channel toggles are locked by your advisor; you may only lock or unlock your card.",
+          });
+        }
 
         if (!hasDatabaseConfig) {
           const card = memoryCards.get(cardId);
@@ -744,6 +804,15 @@ export function registerAdminControlRoutes(
         .strict()
         .parse(req.body);
 
+      const nameCheck = validatePersonName(input.name, { requireFullName: true, label: "Client full name" });
+      if (!nameCheck.valid) {
+        return res.status(400).json({ message: nameCheck.message });
+      }
+      const emailCheck = validateStrictEmail(input.email);
+      if (!emailCheck.valid) {
+        return res.status(400).json({ message: emailCheck.message });
+      }
+
       let normalizedPhone: string | null = input.phoneNumber?.trim() || null;
       if (normalizedPhone) {
         const phoneCountry = input.country?.trim() || (normalizedPhone.startsWith("+") ? undefined : "Canada");
@@ -754,7 +823,8 @@ export function registerAdminControlRoutes(
         normalizedPhone = phoneRes.normalized;
       }
 
-      const normalizedEmail = input.email.toLowerCase();
+      const normalizedName = nameCheck.normalized;
+      const normalizedEmail = emailCheck.normalized;
       const rawPassword = input.password || randomBytes(32).toString("base64url");
       const passwordHash = await hashPassword(rawPassword);
       const clientRef = `VW-${randomBytes(4).toString("hex").toUpperCase()}`;
@@ -830,7 +900,7 @@ export function registerAdminControlRoutes(
                      created_at AS "createdAt"`,
           [
             clientRef,
-            input.name,
+            normalizedName,
             normalizedEmail,
             normalizedPhone,
             passwordHash,
@@ -931,6 +1001,17 @@ export function registerAdminControlRoutes(
         })
         .strict()
         .parse(req.body);
+
+      if (input.name !== undefined) {
+        const nameCheck = validatePersonName(input.name, { requireFullName: true, label: "Client full name" });
+        if (!nameCheck.valid) return res.status(400).json({ message: nameCheck.message });
+        input.name = nameCheck.normalized;
+      }
+      if (input.email !== undefined) {
+        const emailCheck = validateStrictEmail(input.email);
+        if (!emailCheck.valid) return res.status(400).json({ message: emailCheck.message });
+        input.email = emailCheck.normalized;
+      }
 
       let validatedPhone = input.phoneNumber;
       if (typeof input.phoneNumber === "string" && input.phoneNumber.trim()) {
@@ -1448,6 +1529,45 @@ export function registerAdminControlRoutes(
     }
   });
 
+  app.patch("/api/admin/accounts/:id/controls", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid account ID" });
+    const accountId = parsedId.data;
+    try {
+      const input = accountControlsSchema.partial().strict().parse(req.body);
+      if (!hasDatabaseConfig) {
+        const existing = memoryAccountsFallback.get(accountId);
+        if (!existing) return res.status(404).json({ message: "Account not found" });
+        const updated = { ...existing, ...input };
+        memoryAccountsFallback.set(accountId, updated);
+        return res.json({ ok: true, account: updated });
+      }
+      const updates: Record<string, any> = {};
+      if (input.isHiddenFromClient !== undefined) updates.isHiddenFromClient = input.isHiddenFromClient;
+      if (input.isFrozen !== undefined) updates.isFrozen = input.isFrozen;
+      if (input.blockOutgoingTransfers !== undefined) updates.blockOutgoingTransfers = input.blockOutgoingTransfers;
+      if (input.blockTrading !== undefined) updates.blockTrading = input.blockTrading;
+      if (input.statusNote !== undefined) updates.statusNote = input.statusNote || null;
+
+      const [updated] = await db.update(accounts).set(updates).where(eq(accounts.id, accountId)).returning();
+      if (!updated) return res.status(404).json({ message: "Account not found" });
+      await audit(pool, updated.userId, "admin_account_controls_updated", {
+        req,
+        category: "admin_action",
+        severity: "warning",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: { accountId, accountNumber: updated.accountNumber, ...input },
+      });
+      return res.json({ ok: true, account: updated });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid account controls" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update account controls" });
+    }
+  });
+
   app.patch("/api/admin/accounts/:id/balance", requireAdmin, async (req, res) => {
     const parsedId = z.coerce.number().int().positive().max(2147483647).safeParse(req.params.id);
     if (!parsedId.success) return res.status(400).json({ message: "Invalid account ID" });
@@ -1920,6 +2040,8 @@ export function registerAdminControlRoutes(
           accountId: z.coerce.number().int().positive().nullable().optional(),
           cardKind: cardKindSchema.optional(),
           label: z.string().trim().min(2).max(80).optional(),
+          last4: z.string().trim().max(8).optional(),
+          expiry: z.string().trim().max(8).optional(),
           network: cardNetworkSchema.optional(),
           status: cardStatusSchema.optional(),
           dailyLimit: z.coerce.number().min(100).max(5000000).optional(),
@@ -1930,6 +2052,17 @@ export function registerAdminControlRoutes(
         })
         .strict()
         .parse(req.body);
+
+      if (input.last4 !== undefined) {
+        const l4 = validateLast4Digits(input.last4);
+        if (!l4.valid) return res.status(400).json({ message: l4.message });
+        input.last4 = l4.normalized;
+      }
+      if (input.expiry !== undefined) {
+        const exp = validateCardExpiry(input.expiry);
+        if (!exp.valid) return res.status(400).json({ message: exp.message });
+        input.expiry = exp.normalized;
+      }
 
       if (!hasDatabaseConfig) {
         const existing = memoryCards.get(cardId);
@@ -1957,7 +2090,9 @@ export function registerAdminControlRoutes(
              fraud_protection = COALESCE($8, fraud_protection),
              online_payments = COALESCE($9, online_payments),
              international_spend = COALESCE($10, international_spend),
-             admin_notes = $11
+             admin_notes = $11,
+             last4 = COALESCE($12, last4),
+             expiry = COALESCE($13, expiry)
          WHERE id = $1
          RETURNING id, user_id AS "userId", account_id AS "accountId", card_kind AS "cardKind",
                    label, last4, expiry, network, status, fraud_protection AS "fraudProtection",
@@ -1976,6 +2111,8 @@ export function registerAdminControlRoutes(
           input.onlinePayments ?? null,
           input.internationalSpend ?? null,
           input.adminNotes !== undefined ? input.adminNotes : existing.admin_notes,
+          input.last4 ?? null,
+          input.expiry ?? null,
         ],
       );
       return res.json({
@@ -2031,6 +2168,13 @@ export function registerAdminControlRoutes(
           country: z.string().trim().min(2).max(120).default("Canada"),
           currency: z.enum(BALANCE_CURRENCIES).default("CAD"),
           type: z.enum(["individual", "business"]).default("individual"),
+          addressLine1: z.string().trim().min(4, "Physical street address is required").max(140),
+          addressLine2: z.string().trim().max(120).optional().default(""),
+          city: z.string().trim().min(2, "City is required").max(80),
+          stateProvince: z.string().trim().max(80).optional().default(""),
+          postalCode: z.string().trim().min(2, "Postal / ZIP code is required").max(20),
+          businessRegistrationId: z.string().trim().max(40).optional().default(""),
+          contactPerson: z.string().trim().max(120).optional().default(""),
           status: z.enum(["pending_approval", "approved", "rejected"]).default("approved"),
           adminNotes: z.string().trim().max(400).nullable().optional(),
         })
@@ -2039,12 +2183,21 @@ export function registerAdminControlRoutes(
 
       const payeeCheck = validateBeneficiaryDetails({
         scope: input.country === "Domestic" ? "domestic" : "international",
+        type: input.type,
         country: input.country,
         currency: input.currency,
         name: input.name,
         bankName: input.bankName,
         accountNumber: input.accountNumber,
         routingNumber: input.routingNumber,
+        addressLine1: input.addressLine1,
+        addressLine2: input.addressLine2,
+        city: input.city,
+        stateProvince: input.stateProvince,
+        postalCode: input.postalCode,
+        businessRegistrationId: input.businessRegistrationId,
+        contactPerson: input.contactPerson,
+        requireAddress: true,
       });
       if (!payeeCheck.valid) {
         return res.status(400).json({ message: payeeCheck.message });
@@ -2057,6 +2210,13 @@ export function registerAdminControlRoutes(
           ...input,
           accountNumber: payeeCheck.accountNumber,
           routingNumber: payeeCheck.routingNumber,
+          addressLine1: payeeCheck.address.addressLine1,
+          addressLine2: payeeCheck.address.addressLine2 || null,
+          city: payeeCheck.address.city,
+          stateProvince: payeeCheck.address.stateProvince || null,
+          postalCode: payeeCheck.address.postalCode,
+          businessRegistrationId: payeeCheck.address.businessRegistrationId || null,
+          contactPerson: payeeCheck.address.contactPerson || null,
           createdAt: new Date().toISOString(),
         };
         memoryPayeesFallback.set(created.id, created);
@@ -2074,6 +2234,13 @@ export function registerAdminControlRoutes(
           country: input.country,
           currency: input.currency,
           type: input.type,
+          addressLine1: payeeCheck.address.addressLine1,
+          addressLine2: payeeCheck.address.addressLine2 || null,
+          city: payeeCheck.address.city,
+          stateProvince: payeeCheck.address.stateProvince || null,
+          postalCode: payeeCheck.address.postalCode,
+          businessRegistrationId: payeeCheck.address.businessRegistrationId || null,
+          contactPerson: payeeCheck.address.contactPerson || null,
           status: input.status,
           adminNotes: input.adminNotes ?? null,
         } as any)
@@ -2101,6 +2268,13 @@ export function registerAdminControlRoutes(
           country: z.string().trim().min(2).max(120).optional(),
           currency: z.enum(BALANCE_CURRENCIES).optional(),
           type: z.enum(["individual", "business"]).optional(),
+          addressLine1: z.string().trim().max(140).nullable().optional(),
+          addressLine2: z.string().trim().max(120).nullable().optional(),
+          city: z.string().trim().max(80).nullable().optional(),
+          stateProvince: z.string().trim().max(80).nullable().optional(),
+          postalCode: z.string().trim().max(20).nullable().optional(),
+          businessRegistrationId: z.string().trim().max(40).nullable().optional(),
+          contactPerson: z.string().trim().max(120).nullable().optional(),
           status: z.enum(["pending_approval", "approved", "rejected"]).optional(),
           adminNotes: z.string().trim().max(400).nullable().optional(),
         })
@@ -2111,44 +2285,89 @@ export function registerAdminControlRoutes(
         const existing = memoryPayeesFallback.get(payeeId);
         if (!existing) return res.status(404).json({ message: "Beneficiary not found" });
         const merged = { ...existing, ...input };
+        const hasAddressEdit =
+          input.addressLine1 !== undefined ||
+          input.city !== undefined ||
+          input.postalCode !== undefined;
         const check = validateBeneficiaryDetails({
           scope: merged.country === "Domestic" ? "domestic" : "international",
+          type: merged.type,
           country: merged.country || "Canada",
           currency: merged.currency || "CAD",
           name: merged.name,
           bankName: merged.bankName || "",
           accountNumber: merged.accountNumber || "",
           routingNumber: merged.routingNumber || "",
+          addressLine1: merged.addressLine1 || "",
+          addressLine2: merged.addressLine2 || "",
+          city: merged.city || "",
+          stateProvince: merged.stateProvince || "",
+          postalCode: merged.postalCode || "",
+          businessRegistrationId: merged.businessRegistrationId || "",
+          contactPerson: merged.contactPerson || "",
+          requireAddress: hasAddressEdit,
         });
         if (!check.valid) return res.status(400).json({ message: check.message });
-        const updated = { ...merged, accountNumber: check.accountNumber, routingNumber: check.routingNumber };
+        const updated = {
+          ...merged,
+          accountNumber: check.accountNumber,
+          routingNumber: check.routingNumber,
+          ...(check.address.addressLine1 ? { addressLine1: check.address.addressLine1, city: check.address.city, postalCode: check.address.postalCode } : {}),
+        };
         memoryPayeesFallback.set(payeeId, updated);
         return res.json({ ok: true, payee: updated });
       }
 
       const [existingRow] = await db.select().from(payees).where(eq(payees.id, payeeId));
       if (!existingRow) return res.status(404).json({ message: "Beneficiary not found" });
-      if (
+      const touchedBankOrIdentity =
         input.accountNumber !== undefined ||
         input.routingNumber !== undefined ||
         input.country !== undefined ||
         input.name !== undefined ||
-        input.bankName !== undefined
-      ) {
+        input.bankName !== undefined ||
+        input.type !== undefined ||
+        input.addressLine1 !== undefined ||
+        input.city !== undefined ||
+        input.postalCode !== undefined ||
+        input.stateProvince !== undefined ||
+        input.contactPerson !== undefined ||
+        input.businessRegistrationId !== undefined;
+
+      if (touchedBankOrIdentity) {
         const nextCountry = input.country ?? existingRow.country ?? "Canada";
         const nextCurrency = input.currency ?? existingRow.currency ?? "CAD";
+        const nextType = input.type ?? existingRow.type ?? "individual";
+        const hasAddressEdit =
+          input.addressLine1 !== undefined ||
+          input.city !== undefined ||
+          input.postalCode !== undefined;
         const check = validateBeneficiaryDetails({
           scope: nextCountry === "Domestic" ? "domestic" : "international",
+          type: nextType,
           country: nextCountry,
           currency: nextCurrency,
           name: input.name ?? existingRow.name,
           bankName: input.bankName ?? existingRow.bankName ?? "",
           accountNumber: input.accountNumber ?? existingRow.accountNumber ?? "",
           routingNumber: input.routingNumber ?? existingRow.routingNumber ?? "",
+          addressLine1: input.addressLine1 !== undefined ? (input.addressLine1 ?? "") : (existingRow as any).addressLine1 ?? "",
+          addressLine2: input.addressLine2 !== undefined ? (input.addressLine2 ?? "") : (existingRow as any).addressLine2 ?? "",
+          city: input.city !== undefined ? (input.city ?? "") : (existingRow as any).city ?? "",
+          stateProvince: input.stateProvince !== undefined ? (input.stateProvince ?? "") : (existingRow as any).stateProvince ?? "",
+          postalCode: input.postalCode !== undefined ? (input.postalCode ?? "") : (existingRow as any).postalCode ?? "",
+          businessRegistrationId: input.businessRegistrationId !== undefined ? (input.businessRegistrationId ?? "") : (existingRow as any).businessRegistrationId ?? "",
+          contactPerson: input.contactPerson !== undefined ? (input.contactPerson ?? "") : (existingRow as any).contactPerson ?? "",
+          requireAddress: hasAddressEdit,
         });
         if (!check.valid) return res.status(400).json({ message: check.message });
         input.accountNumber = check.accountNumber;
         input.routingNumber = check.routingNumber;
+        if (hasAddressEdit) {
+          input.addressLine1 = check.address.addressLine1;
+          input.city = check.address.city;
+          input.postalCode = check.address.postalCode;
+        }
       }
 
       const [updated] = await db.update(payees).set(input as any).where(eq(payees.id, payeeId)).returning();
@@ -2158,6 +2377,86 @@ export function registerAdminControlRoutes(
         return res.status(400).json({ message: err.errors[0]?.message || "Invalid beneficiary updates" });
       }
       return res.status(500).json({ message: err?.message || "Failed to update beneficiary" });
+    }
+  });
+
+  // ─── Admin Extra Login Security Verification Controls ───────────────────────
+  app.get("/api/admin/users/:id/extra-verification", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    try {
+      res.json(await getClientExtraVerificationConfig(parsedId.data));
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load extra verification settings" });
+    }
+  });
+
+  app.patch("/api/admin/users/:id/extra-verification", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      const input = z
+        .object({
+          required: z.boolean().optional(),
+          noticeTitle: z.string().trim().max(160).optional(),
+          noticeMessage: z.string().trim().max(1000).optional(),
+          allowEmailOtp: z.boolean().optional(),
+          allowSmsOtp: z.boolean().optional(),
+          allowAuthenticator: z.boolean().optional(),
+          allowClearanceCode: z.boolean().optional(),
+        })
+        .strict()
+        .parse(req.body);
+
+      const updated = await updateClientExtraVerificationConfig(userId, input, staffActorLabel(req));
+      await audit(pool, userId, "admin_extra_verification_updated", {
+        req,
+        category: "mfa",
+        severity: updated.required ? "warning" : "info",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: {
+          required: updated.required,
+          allowEmailOtp: updated.allowEmailOtp,
+          allowSmsOtp: updated.allowSmsOtp,
+          allowAuthenticator: updated.allowAuthenticator,
+          allowClearanceCode: updated.allowClearanceCode,
+        },
+      });
+      res.json({ ok: true, config: updated });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid verification configuration" });
+      }
+      res.status(500).json({ message: err?.message || "Failed to update extra verification settings" });
+    }
+  });
+
+  app.post("/api/admin/users/:id/extra-verification/clearance-code", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      const { ttlMinutes } = z
+        .object({ ttlMinutes: z.coerce.number().int().min(5).max(10080).default(1440) })
+        .strict()
+        .parse(req.body ?? {});
+      const result = await issueAdminClearanceCode(userId, ttlMinutes, staffActorLabel(req));
+      await audit(pool, userId, "admin_clearance_code_issued", {
+        req,
+        category: "mfa",
+        severity: "warning",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: { ttlMinutes, expiresAt: result.expiresAt },
+      });
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid clearance code TTL" });
+      }
+      res.status(500).json({ message: err?.message || "Failed to generate clearance code" });
     }
   });
 

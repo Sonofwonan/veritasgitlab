@@ -27,6 +27,13 @@ import {
 } from "@shared/kyc";
 import { apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientControls } from "@/hooks/use-client-controls";
+import {
+  isPlaceholderText,
+  validateDateOfBirthAdult,
+  validateEntityName,
+  validatePersonName,
+} from "@shared/banking-validation";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,8 +65,10 @@ function formatBytes(bytes: number): string {
 
 export function ClientKycPanel() {
   const { user } = useAuth();
+  const { features } = useClientControls();
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
+  const kycEditable = features.canEditKyc;
 
   const kycQuery = useQuery<ClientKycBundle>({
     queryKey: ["/api/kyc"],
@@ -185,6 +194,54 @@ export function ClientKycPanel() {
     },
   });
 
+  const handleSubmitKyc = () => {
+    if (!kycEditable) return;
+    setProfileError("");
+    setProfileSaved("");
+
+    const nameCheck = validatePersonName(form.legalFullName, {
+      requireFullName: true,
+      label: "Full legal name",
+    });
+    if (!nameCheck.valid) {
+      setProfileError(nameCheck.message);
+      return;
+    }
+    const dobCheck = validateDateOfBirthAdult(form.dateOfBirth);
+    if (!dobCheck.valid) {
+      setProfileError(dobCheck.message);
+      return;
+    }
+    const natCheck = validateEntityName(form.nationality, "Nationality / Citizenship");
+    if (!natCheck.valid) {
+      setProfileError(natCheck.message);
+      return;
+    }
+    const taxCheck = validateEntityName(form.taxResidencyCountry, "Country of tax residency");
+    if (!taxCheck.valid) {
+      setProfileError(taxCheck.message);
+      return;
+    }
+    const idClean = form.idNumberLast4.replace(/[^A-Za-z0-9]/g, "");
+    if (idClean.length < 2 || isPlaceholderText(idClean)) {
+      setProfileError("Enter the last 4 characters of your valid government ID.");
+      return;
+    }
+    if (form.occupation.trim().length < 2 || isPlaceholderText(form.occupation)) {
+      setProfileError("Enter a valid occupation or business role.");
+      return;
+    }
+    if (form.sourceOfWealth.trim().length < 2 || isPlaceholderText(form.sourceOfWealth)) {
+      setProfileError("Enter a valid primary source of wealth.");
+      return;
+    }
+    if (!form.attested) {
+      setProfileError("Please confirm the accuracy attestation checkbox before submitting.");
+      return;
+    }
+    submitProfileMutation.mutate(true);
+  };
+
   const profile = kycQuery.data?.profile;
   const documents = kycQuery.data?.documents ?? [];
   const status: KycStatus = profile?.status || "unverified";
@@ -193,6 +250,17 @@ export function ClientKycPanel() {
 
   return (
     <div className="space-y-5" data-testid="client-kyc-panel">
+      {!kycEditable && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <p className="font-semibold">KYC Editing Locked</p>
+          <p className="mt-0.5 opacity-90">
+            Compliance profile amendments and document uploads are currently locked by your administrator.
+          </p>
+        </div>
+      )}
       {needsInitialDeposit && (
         <section
           data-testid="kyc-onboarding-priority-banner"
@@ -352,6 +420,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-legal-name"
+                disabled={!kycEditable}
                 value={form.legalFullName}
                 onChange={(e) => setForm((f) => ({ ...f, legalFullName: e.target.value }))}
                 className="h-10 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background"
@@ -364,6 +433,7 @@ export function ClientKycPanel() {
               <Input
                 id="kyc-dob"
                 type="date"
+                disabled={!kycEditable}
                 value={form.dateOfBirth}
                 onChange={(e) => setForm((f) => ({ ...f, dateOfBirth: e.target.value }))}
                 className="h-10 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background"
@@ -375,6 +445,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-nationality"
+                disabled={!kycEditable}
                 value={form.nationality}
                 onChange={(e) => setForm((f) => ({ ...f, nationality: e.target.value }))}
                 placeholder="e.g. Canadian"
@@ -387,6 +458,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-tax-country"
+                disabled={!kycEditable}
                 value={form.taxResidencyCountry}
                 onChange={(e) => setForm((f) => ({ ...f, taxResidencyCountry: e.target.value }))}
                 placeholder="e.g. Canada"
@@ -399,9 +471,10 @@ export function ClientKycPanel() {
               </Label>
               <select
                 id="kyc-id-type"
+                disabled={!kycEditable}
                 value={form.idDocumentType}
                 onChange={(e) => setForm((f) => ({ ...f, idDocumentType: e.target.value as any }))}
-                className="h-10 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-sm"
+                className="h-10 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-sm disabled:opacity-60"
               >
                 <option value="passport">Passport</option>
                 <option value="drivers_license">Driver&apos;s License / State ID</option>
@@ -415,6 +488,7 @@ export function ClientKycPanel() {
               <Input
                 id="kyc-id-last4"
                 maxLength={8}
+                disabled={!kycEditable}
                 value={form.idNumberLast4}
                 onChange={(e) => setForm((f) => ({ ...f, idNumberLast4: e.target.value.toUpperCase() }))}
                 placeholder="e.g. 8492"
@@ -427,6 +501,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-occupation"
+                disabled={!kycEditable}
                 value={form.occupation}
                 onChange={(e) => setForm((f) => ({ ...f, occupation: e.target.value }))}
                 placeholder="e.g. Managing Director / Private Investor"
@@ -439,6 +514,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-sow"
+                disabled={!kycEditable}
                 value={form.sourceOfWealth}
                 onChange={(e) => setForm((f) => ({ ...f, sourceOfWealth: e.target.value }))}
                 placeholder="e.g. Executive Compensation, Estate Inheritance, Investments"
@@ -451,9 +527,10 @@ export function ClientKycPanel() {
               </Label>
               <select
                 id="kyc-volume"
+                disabled={!kycEditable}
                 value={form.expectedAnnualVolume}
                 onChange={(e) => setForm((f) => ({ ...f, expectedAnnualVolume: e.target.value }))}
-                className="h-10 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-sm"
+                className="h-10 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-sm disabled:opacity-60"
               >
                 <option value="Under $100,000">Under $100,000</option>
                 <option value="$100,000 – $500,000">$100,000 – $500,000</option>
@@ -467,6 +544,7 @@ export function ClientKycPanel() {
             <label className="flex items-start gap-2.5 cursor-pointer text-slate-700 dark:text-foreground">
               <input
                 type="checkbox"
+                disabled={!kycEditable}
                 checked={form.isPep}
                 onChange={(e) => setForm((f) => ({ ...f, isPep: e.target.checked }))}
                 className="mt-0.5"
@@ -478,6 +556,7 @@ export function ClientKycPanel() {
             <label className="flex items-start gap-2.5 cursor-pointer text-slate-700 dark:text-foreground">
               <input
                 type="checkbox"
+                disabled={!kycEditable}
                 checked={form.attested}
                 onChange={(e) => setForm((f) => ({ ...f, attested: e.target.checked }))}
                 data-testid="checkbox-kyc-attested"
@@ -509,8 +588,8 @@ export function ClientKycPanel() {
             type="button"
             size="sm"
             data-testid="button-submit-kyc-profile"
-            disabled={submitProfileMutation.isPending}
-            onClick={() => submitProfileMutation.mutate(true)}
+            disabled={!kycEditable || submitProfileMutation.isPending}
+            onClick={handleSubmitKyc}
             className="rounded-md bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
           >
             <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
@@ -538,9 +617,10 @@ export function ClientKycPanel() {
               </Label>
               <select
                 id="kyc-doc-type"
+                disabled={!kycEditable}
                 value={docType}
                 onChange={(e) => setDocType(e.target.value as KycDocumentType)}
-                className="h-9 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-2.5 text-xs"
+                className="h-9 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-2.5 text-xs disabled:opacity-60"
               >
                 {KYC_DOCUMENT_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -555,6 +635,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-doc-country"
+                disabled={!kycEditable}
                 value={issuingCountry}
                 onChange={(e) => setIssuingCountry(e.target.value)}
                 placeholder="e.g. Canada"
@@ -568,6 +649,7 @@ export function ClientKycPanel() {
               <Input
                 id="kyc-doc-expiry"
                 type="date"
+                disabled={!kycEditable}
                 value={docExpiry}
                 onChange={(e) => setDocExpiry(e.target.value)}
                 className="h-9 bg-white dark:bg-background text-xs"
@@ -580,6 +662,7 @@ export function ClientKycPanel() {
               <Input
                 id="kyc-doc-file"
                 type="file"
+                disabled={!kycEditable}
                 accept=".jpg,.jpeg,.png,.webp,.pdf"
                 onChange={(e) => {
                   setDocError("");
@@ -598,7 +681,7 @@ export function ClientKycPanel() {
                 type="button"
                 size="sm"
                 data-testid="button-upload-kyc-doc"
-                disabled={!selectedFile || uploadDocMutation.isPending}
+                disabled={!kycEditable || !selectedFile || uploadDocMutation.isPending}
                 onClick={() => uploadDocMutation.mutate()}
                 className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white text-xs"
               >
@@ -654,7 +737,7 @@ export function ClientKycPanel() {
                     >
                       View <ExternalLink className="h-3 w-3" />
                     </a>
-                    {doc.reviewStatus !== "approved" && (
+                    {kycEditable && doc.reviewStatus !== "approved" && (
                       <Button
                         type="button"
                         size="sm"

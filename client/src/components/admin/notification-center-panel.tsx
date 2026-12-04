@@ -31,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { adminFetch, StatusLabel } from "./admin-status";
+import { validatePhoneForCountry, validateStrictEmail } from "@shared/banking-validation";
 
 type NotificationSubTab = "compose" | "logs" | "templates" | "transport";
 
@@ -302,7 +303,7 @@ export function NotificationCenterPanel({
                     onClick={() => setTargetMode("single")}
                     className={`flex-1 h-9 rounded border text-xs font-medium ${
                       targetMode === "single"
-                        ? "border-emerald-500 bg-emerald-600/20 text-white"
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
                         : "border-[#1E293B] bg-[#080D15] text-slate-400"
                     }`}
                   >
@@ -313,7 +314,7 @@ export function NotificationCenterPanel({
                     onClick={() => setTargetMode("all")}
                     className={`flex-1 h-9 rounded border text-xs font-medium inline-flex items-center justify-center gap-1 ${
                       targetMode === "all"
-                        ? "border-emerald-500 bg-emerald-600/20 text-white"
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
                         : "border-[#1E293B] bg-[#080D15] text-slate-400"
                     }`}
                   >
@@ -408,7 +409,7 @@ export function NotificationCenterPanel({
                       onClick={() => toggleChannel(ch.id)}
                       className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
                         active
-                          ? "border-emerald-500 bg-emerald-600/20 text-white"
+                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
                           : "border-[#1E293B] bg-[#080D15] text-slate-400 hover:text-white"
                       }`}
                     >
@@ -700,6 +701,12 @@ export function NotificationCenterPanel({
                   onChange={(e) => setConfigDraft((c) => ({ ...c, fromEmail: e.target.value }))}
                   className="h-8 bg-[#080D15] border-[#1E293B] text-white"
                 />
+                {(() => {
+                  const res = validateStrictEmail(configDraft.fromEmail);
+                  return configDraft.fromEmail.trim() && !res.valid ? (
+                    <p className="text-[11px] text-rose-400">{res.message}</p>
+                  ) : null;
+                })()}
               </div>
               <div className="space-y-1">
                 <label className="text-slate-300 block">Reply-To Email</label>
@@ -708,6 +715,12 @@ export function NotificationCenterPanel({
                   onChange={(e) => setConfigDraft((c) => ({ ...c, replyToEmail: e.target.value }))}
                   className="h-8 bg-[#080D15] border-[#1E293B] text-white"
                 />
+                {(() => {
+                  const res = validateStrictEmail(configDraft.replyToEmail);
+                  return configDraft.replyToEmail.trim() && !res.valid ? (
+                    <p className="text-[11px] text-rose-400">{res.message}</p>
+                  ) : null;
+                })()}
               </div>
               <div className="space-y-1">
                 <label className="text-slate-300 block">Twilio SMS From Number</label>
@@ -717,17 +730,33 @@ export function NotificationCenterPanel({
                   placeholder="+14165550100"
                   className="h-8 bg-[#080D15] border-[#1E293B] text-white font-mono"
                 />
+                {configDraft.twilioFromNumber.trim() && !validatePhoneForCountry(configDraft.twilioFromNumber).valid && (
+                  <p className="text-[11px] text-rose-400">
+                    Enter an E.164 international phone number (e.g. +14165550100).
+                  </p>
+                )}
               </div>
             </div>
 
-            <Button
-              size="sm"
-              disabled={saveConfigMutation.isPending}
-              onClick={() => saveConfigMutation.mutate()}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
-            >
-              {saveConfigMutation.isPending ? "Saving…" : "Save Channel Settings"}
-            </Button>
+            {(() => {
+              const fromEmailInvalid =
+                Boolean(configDraft.fromEmail.trim()) && !validateStrictEmail(configDraft.fromEmail).valid;
+              const replyEmailInvalid =
+                Boolean(configDraft.replyToEmail.trim()) && !validateStrictEmail(configDraft.replyToEmail).valid;
+              const twilioPhoneInvalid =
+                Boolean(configDraft.twilioFromNumber.trim()) &&
+                !validatePhoneForCountry(configDraft.twilioFromNumber).valid;
+              return (
+                <Button
+                  size="sm"
+                  disabled={saveConfigMutation.isPending || fromEmailInvalid || replyEmailInvalid || twilioPhoneInvalid}
+                  onClick={() => saveConfigMutation.mutate()}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                >
+                  {saveConfigMutation.isPending ? "Saving…" : "Save Channel Settings"}
+                </Button>
+              );
+            })()}
           </section>
 
           <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4 h-fit">
@@ -751,46 +780,61 @@ export function NotificationCenterPanel({
               ))}
             </div>
 
-            <div className="pt-2 border-t border-[#1E293B] space-y-3">
-              <p className="font-semibold text-white">Test Live Delivery</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(["email", "sms", "whatsapp"] as const).map((ch) => (
-                  <button
-                    key={ch}
-                    type="button"
-                    onClick={() => setTestChannel(ch)}
-                    className={`h-8 rounded border uppercase font-mono text-[11px] ${
-                      testChannel === ch
-                        ? "border-emerald-500 bg-emerald-600/20 text-white"
-                        : "border-[#1E293B] bg-[#080D15] text-slate-400"
-                    }`}
+            {(() => {
+              const trimmedRecipient = testRecipient.trim();
+              const recipientCheck = !trimmedRecipient
+                ? { valid: false, message: "" }
+                : testChannel === "email"
+                  ? validateStrictEmail(trimmedRecipient)
+                  : validatePhoneForCountry(trimmedRecipient);
+              return (
+                <div className="pt-2 border-t border-[#1E293B] space-y-3">
+                  <p className="font-semibold text-white">Test Live Delivery</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(["email", "sms", "whatsapp"] as const).map((ch) => (
+                      <button
+                        key={ch}
+                        type="button"
+                        onClick={() => setTestChannel(ch)}
+                        className={`h-8 rounded border uppercase font-mono text-[11px] ${
+                          testChannel === ch
+                            ? "border-emerald-500 bg-emerald-500/15 text-white"
+                            : "border-[#1E293B] bg-[#080D15] text-slate-400"
+                        }`}
+                      >
+                        {ch}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-1">
+                    <Input
+                      value={testRecipient}
+                      onChange={(e) => setTestRecipient(e.target.value)}
+                      placeholder={testChannel === "email" ? "test@yourdomain.com" : "+14165550199"}
+                      className="h-8 bg-[#080D15] border-[#1E293B] text-white"
+                    />
+                    {trimmedRecipient.length > 0 && !recipientCheck.valid && (
+                      <p className="text-[11px] text-rose-400">{recipientCheck.message}</p>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!trimmedRecipient || !recipientCheck.valid || testTransportMutation.isPending}
+                    onClick={() => testTransportMutation.mutate()}
+                    className="border-[#1E293B] text-slate-200 text-xs"
                   >
-                    {ch}
-                  </button>
-                ))}
-              </div>
-              <Input
-                value={testRecipient}
-                onChange={(e) => setTestRecipient(e.target.value)}
-                placeholder={testChannel === "email" ? "test@yourdomain.com" : "+14165550199"}
-                className="h-8 bg-[#080D15] border-[#1E293B] text-white"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!testRecipient.trim() || testTransportMutation.isPending}
-                onClick={() => testTransportMutation.mutate()}
-                className="border-[#1E293B] text-slate-200 text-xs"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
-                {testTransportMutation.isPending ? "Sending Test…" : "Send Live Test"}
-              </Button>
-              {testResult && (
-                <p className="rounded border border-[#1E293B] bg-[#080D15] p-2.5 font-mono text-[11px] text-slate-200">
-                  {testResult}
-                </p>
-              )}
-            </div>
+                    <CheckCircle2 className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+                    {testTransportMutation.isPending ? "Sending Test…" : "Send Live Test"}
+                  </Button>
+                  {testResult && (
+                    <p className="rounded border border-[#1E293B] bg-[#080D15] p-2.5 font-mono text-[11px] text-slate-200">
+                      {testResult}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
           </section>
         </div>
       )}

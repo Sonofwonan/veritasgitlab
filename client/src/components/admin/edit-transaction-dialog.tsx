@@ -368,6 +368,11 @@ export function EditTransactionDialog({
                   data-testid="input-edit-txn-amount"
                   className="h-9 bg-slate-900 border-slate-700 text-white font-mono tabular-nums text-xs"
                 />
+                {amount.trim().length > 0 && !amountValid && (
+                  <p className="text-[11px] text-rose-400">
+                    Enter a positive numeric amount with up to 2 decimal places (e.g. 2500.00).
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="edit-txn-date" className="text-slate-300 font-medium block">

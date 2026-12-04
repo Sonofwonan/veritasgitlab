@@ -18,6 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { adminFetch, StatusLabel } from "./admin-status";
+import { validateEntityName, validatePersonName, validateStrictEmail } from "@shared/banking-validation";
 import {
   Building2,
   Check,
@@ -127,11 +128,30 @@ export function PlatformControlsPanel({
   const [newDisplayName, setNewDisplayName] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
+  const advisorEmailCheck = validateStrictEmail(draft.advisorEmail || "");
+  const portalNameCheck = validateEntityName(draft.portalName || "", "Portal brand name");
+  const staffNameCheck = newDisplayName.trim()
+    ? validatePersonName(newDisplayName, { requireFullName: true, label: "Staff display name" })
+    : null;
+  const staffUsernameValid = !newUsername.trim() || /^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newUsername.trim());
+
   const createStaffMutation = useMutation({
     mutationFn: async () => {
+      const nameRes = validatePersonName(newDisplayName, { requireFullName: true, label: "Staff display name" });
+      if (!nameRes.valid) throw new Error(nameRes.message);
+      if (!/^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newUsername.trim())) {
+        throw new Error("Username must be 3–32 characters (letters, digits, dot, underscore, or hyphen).");
+      }
+      if (newPassword.length < 10) {
+        throw new Error("Staff password must be at least 10 characters.");
+      }
       const res = await adminFetch("/api/admin/staff", adminKey, {
         method: "POST",
-        body: JSON.stringify({ username: newUsername, displayName: newDisplayName, password: newPassword }),
+        body: JSON.stringify({
+          username: newUsername.trim().toLowerCase(),
+          displayName: nameRes.normalized,
+          password: newPassword,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || "Failed to create staff admin");
@@ -257,8 +277,22 @@ export function PlatformControlsPanel({
           </Button>
           <Button
             size="sm"
-            onClick={() => saveMutation.mutate(draft)}
-            disabled={saveMutation.isPending}
+            onClick={() => {
+              if (!portalNameCheck.valid) {
+                toast({ title: "Invalid Portal Name", description: portalNameCheck.message, variant: "destructive" });
+                return;
+              }
+              if (!advisorEmailCheck.valid) {
+                toast({ title: "Invalid Advisor Email", description: advisorEmailCheck.message, variant: "destructive" });
+                return;
+              }
+              saveMutation.mutate({
+                ...draft,
+                portalName: portalNameCheck.normalized,
+                advisorEmail: advisorEmailCheck.normalized,
+              });
+            }}
+            disabled={saveMutation.isPending || !portalNameCheck.valid || !advisorEmailCheck.valid}
             data-testid="button-save-platform-settings"
             className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium gap-1.5"
           >
@@ -684,6 +718,9 @@ export function PlatformControlsPanel({
                   onChange={(e) => updateDraft("portalName", e.target.value)}
                   className="bg-slate-900 border-slate-700 text-white text-xs"
                 />
+                {!portalNameCheck.valid && (
+                  <p className="text-[11px] text-rose-400">{portalNameCheck.message}</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-300">Brand Tagline</label>
@@ -712,6 +749,9 @@ export function PlatformControlsPanel({
                   onChange={(e) => updateDraft("advisorEmail", e.target.value)}
                   className="bg-slate-900 border-slate-700 text-white text-xs"
                 />
+                {!advisorEmailCheck.valid && (
+                  <p className="text-[11px] text-rose-400">{advisorEmailCheck.message}</p>
+                )}
               </div>
             </div>
 
@@ -824,7 +864,7 @@ export function PlatformControlsPanel({
               Add Staff Administrator
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-slate-400">Display Name</label>
+              <label className="text-[11px] text-slate-400">Display Name (Full Legal Name)</label>
               <Input
                 value={newDisplayName}
                 onChange={(e) => setNewDisplayName(e.target.value)}
@@ -832,6 +872,9 @@ export function PlatformControlsPanel({
                 className="bg-slate-900 border-slate-700 text-white text-xs h-8"
                 required
               />
+              {staffNameCheck && !staffNameCheck.valid && (
+                <p className="text-[11px] text-rose-400">{staffNameCheck.message}</p>
+              )}
             </div>
             <div className="space-y-1">
               <label className="text-[11px] text-slate-400">Username</label>
@@ -842,6 +885,9 @@ export function PlatformControlsPanel({
                 className="bg-slate-900 border-slate-700 text-white text-xs h-8 font-mono"
                 required
               />
+              {!staffUsernameValid && (
+                <p className="text-[11px] text-rose-400">3–32 alphanumeric, dot, underscore, or hyphen characters.</p>
+              )}
             </div>
             <div className="space-y-1">
               <label className="text-[11px] text-slate-400">Password (min 10 chars)</label>
@@ -853,11 +899,20 @@ export function PlatformControlsPanel({
                 required
                 minLength={10}
               />
+              {newPassword.length > 0 && newPassword.length < 10 && (
+                <p className="text-[11px] text-rose-400">{10 - newPassword.length} more character(s) required.</p>
+              )}
             </div>
             <Button
               type="submit"
               size="sm"
-              disabled={createStaffMutation.isPending}
+              disabled={
+                createStaffMutation.isPending ||
+                !staffNameCheck?.valid ||
+                !newUsername.trim() ||
+                !staffUsernameValid ||
+                newPassword.length < 10
+              }
               className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
             >
               {createStaffMutation.isPending ? "Creating…" : "Create Staff Admin"}

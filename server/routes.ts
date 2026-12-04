@@ -31,8 +31,11 @@ import { syncHoldingsWithLiveMarket } from "./market/valuation";
 import { LIQUIDATION_STATUS_UNAVAILABLE } from "@shared/liquidation";
 import { ownedCashHistory } from "./account-history";
 import { registerHistoricalBalanceRoutes } from "./historical-balances-routes";
+import { resolveEffectiveLiveValuation } from "@shared/client-controls";
+import type { ExtraVerificationMethod } from "@shared/security";
 import {
   audit,
+  getClientExtraVerificationConfig,
   initializeSecurity,
   listClientActiveSessions,
   rateLimit,
@@ -59,7 +62,12 @@ import { ensureAdminDeleteArchiveTable, registerAdminDeleteRoutes } from "./admi
 import {
   generateNumericAccountNumber,
   validateBeneficiaryDetails,
+  validateCityName,
+  validateDateOfBirthAdult,
+  validatePersonName,
   validatePhoneForCountry,
+  validateStreetAddress,
+  validateStrictEmail,
 } from "@shared/banking-validation";
 import {
   ensureAdminControlTables,
@@ -73,7 +81,7 @@ import {
   REFERENCE_MARKET_QUOTES,
   registerAdminControlRoutes,
 } from "./admin-controls";
-import { ensureNotificationTables, registerNotificationRoutes } from "./notifications";
+import { ensureNotificationTables, getTransportStatus, registerNotificationRoutes } from "./notifications";
 import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
 
 // Twilio Notification Setup (SMS/WhatsApp)
@@ -140,7 +148,20 @@ export async function registerRoutes(
         ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending_approval',
         ADD COLUMN IF NOT EXISTS admin_notes TEXT,
         ADD COLUMN IF NOT EXISTS country TEXT,
-        ADD COLUMN IF NOT EXISTS currency TEXT;
+        ADD COLUMN IF NOT EXISTS currency TEXT,
+        ADD COLUMN IF NOT EXISTS address_line_1 TEXT,
+        ADD COLUMN IF NOT EXISTS address_line_2 TEXT,
+        ADD COLUMN IF NOT EXISTS city TEXT,
+        ADD COLUMN IF NOT EXISTS state_province TEXT,
+        ADD COLUMN IF NOT EXISTS postal_code TEXT,
+        ADD COLUMN IF NOT EXISTS business_registration_id TEXT,
+        ADD COLUMN IF NOT EXISTS contact_person TEXT;
+      ALTER TABLE accounts
+        ADD COLUMN IF NOT EXISTS is_hidden_from_client BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS block_outgoing_transfers BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS block_trading BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS status_note TEXT;
       ALTER TABLE transactions
         ADD COLUMN IF NOT EXISTS admin_notes TEXT;
       ALTER TABLE institutional_transfers
@@ -362,6 +383,60 @@ export async function registerRoutes(
       });
       return security;
     });
+
+    const extraConfig = await getClientExtraVerificationConfig(user.id);
+    if (extraConfig.required) {
+      await regenerateSession(req);
+      const transport = await getTransportStatus(pool);
+      const emailReady = Boolean(transport.envStatus.smtpReady && user.email);
+      const smsReady = Boolean((transport.envStatus.twilioSmsReady || transport.envStatus.twilioWhatsappReady) && user.phoneNumber);
+      const authenticatorReady = Boolean(state.mfa_enabled);
+      const clearanceReady = Boolean(extraConfig.hasActiveClearanceCode);
+
+      const availableMethods: ExtraVerificationMethod[] = [];
+      if (extraConfig.allowEmailOtp) availableMethods.push("email_otp");
+      if (extraConfig.allowSmsOtp) availableMethods.push("sms_otp");
+      if (extraConfig.allowAuthenticator && authenticatorReady) availableMethods.push("authenticator");
+      if (extraConfig.allowClearanceCode) availableMethods.push("clearance_code");
+      if (availableMethods.length === 0) availableMethods.push("clearance_code");
+
+      const maskEmail = (e?: string | null) => {
+        if (!e || !e.includes("@")) return null;
+        const [local, domain] = e.split("@");
+        return `${local.slice(0, 2)}***@${domain}`;
+      };
+      const maskPhone = (p?: string | null) => {
+        if (!p) return null;
+        const clean = p.trim();
+        return clean.length > 4 ? `***${clean.slice(-4)}` : clean;
+      };
+
+      req.session.pendingExtraVerification = {
+        userId: user.id,
+        version: state.version,
+        passwordStamp: digest(user.password),
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        attempts: 0,
+        mfaAlsoRequired: Boolean(state.mfa_enabled),
+      };
+      await saveSession(req);
+      return void res.status(202).json({
+        extraVerificationRequired: true,
+        mfaAlsoRequired: Boolean(state.mfa_enabled),
+        noticeTitle: extraConfig.noticeTitle,
+        noticeMessage: extraConfig.noticeMessage,
+        availableMethods,
+        maskedEmail: maskEmail(user.email),
+        maskedPhone: maskPhone(user.phoneNumber),
+        deliveryCapabilities: {
+          emailReady,
+          smsReady,
+          authenticatorReady,
+          clearanceReady,
+        },
+      });
+    }
+
     if (state.mfa_enabled) {
       await regenerateSession(req);
       const policy = await resolveEffective2faPolicy(user.id);
@@ -423,6 +498,13 @@ export async function registerRoutes(
         theme: z.enum(["light", "dark", "system"]).optional(),
       }).strict().parse(req.body);
       const actor = req.user as User;
+      const controls = await getEffectiveClientControls(pool, actor.id);
+      if (controls.effective.lockSecurityPreferences && profile.securityAlerts !== undefined && profile.securityAlerts !== actor.securityAlerts) {
+        return res.status(403).json({ message: "Security alert preferences are locked by your administrator." });
+      }
+      if (controls.effective.lockClientThemeAndFont && profile.theme !== undefined && profile.theme !== actor.theme) {
+        return res.status(403).json({ message: "Portal theme preferences are managed by your administrator." });
+      }
       const user = await storage.updateUser(actor.id, profile);
       await audit(pool, actor.id, "portal_preferences_updated", {
         req,
@@ -453,9 +535,14 @@ export async function registerRoutes(
   app.get("/api/transactions", requireAuth, async (req, res) => {
     try {
       const userId = (req.user as User).id;
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canViewTransactions) {
+        return res.status(403).json({ message: "Transaction history is currently hidden by your administrator." });
+      }
       const ledger = await db.select().from(transactions)
         .where(and(
           sql`EXISTS (SELECT 1 FROM accounts a WHERE a.user_id=${userId}
+            AND COALESCE(a.is_hidden_from_client, FALSE) = FALSE
             AND (a.id=${transactions.fromAccountId} OR a.id=${transactions.toAccountId}))`,
           excludeHiddenManualBalanceAdjustments,
         ))
@@ -468,9 +555,14 @@ export async function registerRoutes(
 
   app.get("/api/accounts/:id/transactions", requireAuth, async (req, res) => {
     try {
+      const userId = (req.user as User).id;
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canViewTransactions) {
+        return res.status(403).json({ message: "Transaction history is currently hidden by your administrator." });
+      }
       const accountId = parseInt(req.params.id);
       const account = await storage.getAccount(accountId);
-      if (!account || account.userId !== (req.user as User).id) {
+      if (!account || account.userId !== userId || (account as any).isHiddenFromClient) {
         return res.status(403).json({ message: "Unauthorized" });
       }
       
@@ -487,15 +579,15 @@ export async function registerRoutes(
         )
         .orderBy(desc(transactions.createdAt), desc(transactions.id));
       
-      res.json(await ownedCashHistory(pool, (req.user as User).id, allTransactions, accountId));
+      res.json(await ownedCashHistory(pool, userId, allTransactions, accountId));
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Failed to fetch transactions" });
     }
   });
 
   app.get(api.accounts.list.path, requireAuth, async (req, res) => {
-    const accounts = await storage.getAccounts((req.user as User).id);
-    res.json(accounts);
+    const accountsList = await storage.getAccounts((req.user as User).id);
+    res.json(accountsList.filter((a: any) => !a.isHiddenFromClient));
   });
   app.get("/api/funds-access", requireAuth, async (req, res) => {
     try { res.json(await fundsAccess(pool, (req.user as User).id)); }
@@ -720,10 +812,23 @@ export async function registerRoutes(
         });
       }
 
-      // Verify ownership of fromAccount
+      // Verify ownership of fromAccount & per-account transfer locks
       const fromAccount = await storage.getAccount(fromAccountId);
-      if (!fromAccount || fromAccount.userId !== (req.user as User).id) {
+      if (!fromAccount || fromAccount.userId !== (req.user as User).id || (fromAccount as any).isHiddenFromClient) {
         return res.status(403).json({ message: "Unauthorized source account" });
+      }
+      if ((fromAccount as any).isFrozen) {
+        return res.status(423).json({ message: "This account is currently frozen by compliance and cannot move funds." });
+      }
+      if ((fromAccount as any).blockOutgoingTransfers) {
+        return res.status(403).json({ message: "Outgoing transfers are blocked on this account." });
+      }
+      const destAccount = await storage.getAccount(toAccountId);
+      if (!destAccount || (destAccount as any).isHiddenFromClient) {
+        return res.status(404).json({ message: "Destination account not found" });
+      }
+      if ((destAccount as any).isFrozen) {
+        return res.status(423).json({ message: "The destination account is currently frozen." });
       }
 
       const transferControls = await getEffectiveClientControls(pool, (req.user as User).id);
@@ -734,7 +839,7 @@ export async function registerRoutes(
       const transaction = await storage.transferFunds(fromAccountId, toAccountId, amount);
       
       // Get destination account info and check if it's an external transfer
-      const toAccount = await storage.getAccount(toAccountId);
+      const toAccount = destAccount;
       const isInternalTransfer = toAccount && toAccount.userId === (req.user as User).id;
       
       // Only send notifications for external transfers, and set status to pending
@@ -787,7 +892,8 @@ export async function registerRoutes(
   // Investment Routes
   app.get(api.investments.list.path, requireAuth, async (req, res) => {
     const user = req.user as User;
-    const userAccounts = await storage.getAccounts(user.id);
+    const rawAccounts = await storage.getAccounts(user.id);
+    const userAccounts = rawAccounts.filter((a: any) => !a.isHiddenFromClient);
     const allInvestments = [];
     for (const acc of userAccounts) {
       const invs = await storage.getInvestments(acc.id);
@@ -799,7 +905,7 @@ export async function registerRoutes(
     const synced = await syncHoldingsWithLiveMarket({
       holdings: allInvestments,
       targetCurrency,
-      enabled: Boolean(controls.platform.liveMarketValuationEnabled),
+      enabled: resolveEffectiveLiveValuation(controls.platform, controls.features),
       persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
     });
 
@@ -811,18 +917,26 @@ export async function registerRoutes(
       const { accountId, symbol, amount } = api.investments.buy.input.parse(req.body);
       const user = req.user as User;
       const userId = user.id;
-      // Verify ownership
+      // Verify ownership & account trading lock
       const account = await storage.getAccount(accountId);
-      if (!account || account.userId !== userId) {
+      if (!account || account.userId !== userId || (account as any).isHiddenFromClient) {
         return res.status(403).json({ message: "Unauthorized account" });
+      }
+      if ((account as any).isFrozen || (account as any).blockTrading) {
+        return res.status(403).json({ message: "Trading is currently locked on this account." });
       }
 
       const controls = await getEffectiveClientControls(pool, userId);
       if (!controls.platform.marketTradingEnabled) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
-      if (!controls.effective.canTradeInvestments) {
-        return res.status(403).json({ message: "Investment trading is disabled for your profile." });
+      if (!controls.effective.canBuyInvestments) {
+        return res.status(403).json({ message: "Investment purchases are disabled for your profile." });
+      }
+      if (controls.effective.maxTradeAmount !== null && Number(amount) > controls.effective.maxTradeAmount) {
+        return res.status(403).json({
+          message: `Order amount exceeds your permitted per-trade limit of ${controls.effective.maxTradeAmount.toLocaleString()}.`,
+        });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
       const targetCurrency = clientBalanceCurrency(user);
@@ -868,18 +982,21 @@ export async function registerRoutes(
       const { accountId, symbol, shares } = api.investments.sell.input.parse(req.body);
       const user = req.user as User;
       const userId = user.id;
-      // Verify ownership
+      // Verify ownership & account trading lock
       const account = await storage.getAccount(accountId);
-      if (!account || account.userId !== userId) {
+      if (!account || account.userId !== userId || (account as any).isHiddenFromClient) {
         return res.status(403).json({ message: "Unauthorized account" });
+      }
+      if ((account as any).isFrozen || (account as any).blockTrading) {
+        return res.status(403).json({ message: "Trading is currently locked on this account." });
       }
 
       const controls = await getEffectiveClientControls(pool, userId);
       if (!controls.platform.marketTradingEnabled) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
-      if (!controls.effective.canTradeInvestments) {
-        return res.status(403).json({ message: "Investment trading is disabled for your profile." });
+      if (!controls.effective.canSellInvestments) {
+        return res.status(403).json({ message: "Investment sales are disabled for your profile." });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
       const targetCurrency = clientBalanceCurrency(user);
@@ -898,6 +1015,12 @@ export async function registerRoutes(
       const price = liveConvertedPrice ?? quote?.price ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
       if (!Number.isFinite(price) || price <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
+      }
+      const estimatedSaleProceeds = Number(shares) * price;
+      if (controls.effective.maxTradeAmount !== null && estimatedSaleProceeds > controls.effective.maxTradeAmount) {
+        return res.status(403).json({
+          message: `Sale proceeds exceed your permitted per-trade limit of ${controls.effective.maxTradeAmount.toLocaleString()}.`,
+        });
       }
       const investment = await storage.sellAsset(accountId, normalizedSymbol, shares, price);
       await audit(pool, userId, "investment_order_executed", {
@@ -1090,16 +1213,32 @@ export async function registerRoutes(
         country: z.string().trim().min(2, "Country is required").max(120).optional().default("Domestic"),
         currency: z.enum(BALANCE_CURRENCIES).optional(),
         type: z.enum(["individual", "business"]).optional().default("individual"),
+        addressLine1: z.string().trim().min(4, "Physical street address is required").max(140),
+        addressLine2: z.string().trim().max(120).optional().default(""),
+        city: z.string().trim().min(2, "City is required").max(80),
+        stateProvince: z.string().trim().max(80).optional().default(""),
+        postalCode: z.string().trim().min(2, "Postal / ZIP code is required").max(20),
+        businessRegistrationId: z.string().trim().max(40).optional().default(""),
+        contactPerson: z.string().trim().max(120).optional().default(""),
       }).parse(req.body);
       const payeeCurrency = payeeInput.currency ?? fallbackCurrency;
       const payeeCheck = validateBeneficiaryDetails({
         scope: payeeInput.country === "Domestic" ? "domestic" : "international",
+        type: payeeInput.type,
         country: payeeInput.country,
         currency: payeeCurrency,
         name: payeeInput.name,
         bankName: payeeInput.bankName,
         accountNumber: payeeInput.accountNumber,
         routingNumber: payeeInput.routingNumber,
+        addressLine1: payeeInput.addressLine1,
+        addressLine2: payeeInput.addressLine2,
+        city: payeeInput.city,
+        stateProvince: payeeInput.stateProvince,
+        postalCode: payeeInput.postalCode,
+        businessRegistrationId: payeeInput.businessRegistrationId,
+        contactPerson: payeeInput.contactPerson,
+        requireAddress: true,
       });
       if (!payeeCheck.valid) {
         return res.status(400).json({ message: payeeCheck.message });
@@ -1108,6 +1247,13 @@ export async function registerRoutes(
         ...payeeInput,
         accountNumber: payeeCheck.accountNumber,
         routingNumber: payeeCheck.routingNumber,
+        addressLine1: payeeCheck.address.addressLine1,
+        addressLine2: payeeCheck.address.addressLine2 || null,
+        city: payeeCheck.address.city,
+        stateProvince: payeeCheck.address.stateProvince || null,
+        postalCode: payeeCheck.address.postalCode,
+        businessRegistrationId: payeeCheck.address.businessRegistrationId || null,
+        contactPerson: payeeCheck.address.contactPerson || null,
         currency: payeeCurrency,
         userId: (req.user as User).id,
         status: "pending_approval",
@@ -1118,7 +1264,13 @@ export async function registerRoutes(
         actorType: "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { payeeId: payee.id, country: payeeInput.country, currency: payeeInput.currency ?? fallbackCurrency },
+        metadata: {
+          payeeId: payee.id,
+          type: payeeInput.type,
+          country: payeeInput.country,
+          currency: payeeInput.currency ?? fallbackCurrency,
+          city: payeeCheck.address.city,
+        },
       });
       res.status(201).json(payee);
     } catch (err) {
@@ -1134,9 +1286,14 @@ export async function registerRoutes(
 
   app.delete('/api/payees/:id', requireAuth, requireNoLiquidation, async (req, res) => {
     try {
+      const userId = (req.user as User).id;
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canDeleteBeneficiaries) {
+        return res.status(403).json({ message: "Deleting beneficiaries is disabled by your administrator." });
+      }
       const id = Number(req.params.id);
-      await storage.deletePayee(id, (req.user as User).id);
-      await audit(pool, (req.user as User).id, "beneficiary_deleted", {
+      await storage.deletePayee(id, userId);
+      await audit(pool, userId, "beneficiary_deleted", {
         req,
         category: "money_movement",
         actorType: "client",
@@ -1170,12 +1327,45 @@ export async function registerRoutes(
         reference: z.string().trim().max(120).optional(),
       }).parse(req.body);
 
+      if (wireType === "domestic" && !wireControls.effective.canWireDomestic) {
+        return res.status(403).json({ message: "Domestic wire transfers are currently disabled for your profile." });
+      }
+      if (wireType === "international" && !wireControls.effective.canWireInternational) {
+        return res.status(403).json({ message: "International wire transfers are currently disabled for your profile." });
+      }
+
       const currentUserId = (req.user as User).id;
 
-      // Verify ownership of source account
+      // Verify ownership and account locks of source account
       const account = await storage.getAccount(fromAccountId);
-      if (!account || account.userId !== currentUserId) {
+      if (!account || account.userId !== currentUserId || (account as any).isHiddenFromClient) {
         return res.status(403).json({ message: "Unauthorized account" });
+      }
+      if ((account as any).isFrozen) {
+        return res.status(423).json({ message: "This account is currently frozen by compliance." });
+      }
+      if ((account as any).blockOutgoingTransfers) {
+        return res.status(403).json({ message: "Outgoing wire transfers are blocked on this account." });
+      }
+
+      if (wireControls.effective.dailyWireLimit !== null) {
+        const limitCents = moneyToCents(wireControls.effective.dailyWireLimit.toFixed(2));
+        const { rows: [dailyRow] } = await pool.query(
+          `SELECT COALESCE(SUM(t.amount), 0)::text AS total
+           FROM transactions t
+           JOIN accounts a ON a.id = t.from_account_id
+           WHERE a.user_id = $1
+             AND t.transaction_type = 'payment'
+             AND t.status != 'failed'
+             AND t.created_at >= NOW() - INTERVAL '24 hours'`,
+          [currentUserId],
+        );
+        const usedTodayCents = moneyToCents(dailyRow?.total || "0");
+        if (usedTodayCents + moneyToCents(amount) > limitCents) {
+          return res.status(403).json({
+            message: `This instruction exceeds your 24-hour wire limit of ${wireControls.effective.dailyWireLimit.toLocaleString()}.`,
+          });
+        }
       }
 
       // A request is not a posting. Cash moves only after trusted approval.
@@ -1279,9 +1469,38 @@ export async function registerRoutes(
       if (!phoneCheck.valid) {
         return res.status(400).json({ message: phoneCheck.message });
       }
+      const nameCheck = validatePersonName(applicationInput.fullName, { requireFullName: true, label: "Full legal name" });
+      if (!nameCheck.valid) {
+        return res.status(400).json({ message: nameCheck.message });
+      }
+      const emailCheck = validateStrictEmail(applicationInput.email);
+      if (!emailCheck.valid) {
+        return res.status(400).json({ message: emailCheck.message });
+      }
+      const dobCheck = validateDateOfBirthAdult(applicationInput.dateOfBirth);
+      if (!dobCheck.valid) {
+        return res.status(400).json({ message: dobCheck.message });
+      }
+      let cleanCity = applicationInput.city?.trim() || null;
+      if (cleanCity) {
+        const cityCheck = validateCityName(cleanCity, "City");
+        if (!cityCheck.valid) return res.status(400).json({ message: cityCheck.message });
+        cleanCity = cityCheck.normalized;
+      }
+      let cleanAddress = applicationInput.address?.trim() || null;
+      if (cleanAddress) {
+        const addrCheck = validateStreetAddress(cleanAddress, { label: "Street address" });
+        if (!addrCheck.valid) return res.status(400).json({ message: addrCheck.message });
+        cleanAddress = addrCheck.normalized;
+      }
 
       const [app] = await db.insert(applications).values({
         ...applicationInput,
+        fullName: nameCheck.normalized,
+        email: emailCheck.normalized,
+        dateOfBirth: dobCheck.normalized,
+        city: cleanCity,
+        address: cleanAddress,
         phone: phoneCheck.normalized,
         password: null,
         status: "pending",
@@ -1919,9 +2138,13 @@ export async function registerRoutes(
       if (!hasDatabaseConfig) {
         const memDetails = getMemoryUserDetails(userId);
         if (!memDetails) return res.status(404).json({ message: "Client profile not found" });
-        const sessions = await listClientActiveSessions(userId);
+        const [sessions, extraVerification] = await Promise.all([
+          listClientActiveSessions(userId),
+          getClientExtraVerificationConfig(userId),
+        ]);
         return res.json({
           ...memDetails,
+          extraVerification,
           security: {
             ...memDetails.security,
             sessions,
@@ -1947,11 +2170,14 @@ export async function registerRoutes(
       const rawUserInvestments = accountIds.length > 0
         ? await db.select().from(investments).where(inArray(investments.accountId, accountIds))
         : [];
-      const platformCfg = await getPlatformSettings(pool);
+      const [platformCfg, clientCtrlRec] = await Promise.all([
+        getPlatformSettings(pool),
+        getClientControlRecord(pool, userId),
+      ]);
       const userInvestments = await syncHoldingsWithLiveMarket({
         holdings: rawUserInvestments,
         targetCurrency: clientBalanceCurrency(userRow as any),
-        enabled: Boolean(platformCfg.liveMarketValuationEnabled),
+        enabled: resolveEffectiveLiveValuation(platformCfg, clientCtrlRec.features),
         persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
       });
 
@@ -2128,13 +2354,14 @@ export async function registerRoutes(
       }));
 
       const totalBalance = userAccounts.reduce((sum, acc) => sum + Number(acc.balance || 0), 0);
-      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy] = await Promise.all([
+      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy, extraVerification] = await Promise.all([
         getClientBankingPreferences(pool, userId),
         getClientControlRecord(pool, userId),
         getCardsForUser(pool, userId),
         listClientActiveSessions(userId),
         getClientKycBundle(pool, userId),
         resolveEffective2faPolicy(userId),
+        getClientExtraVerificationConfig(userId),
       ]);
 
       res.json({
@@ -2146,6 +2373,7 @@ export async function registerRoutes(
         contactDetails: contactRows[0] ?? null,
         bankingPreferences,
         controls: clientControls,
+        extraVerification,
         cards: userCards,
         kyc: kycBundle,
         security: {

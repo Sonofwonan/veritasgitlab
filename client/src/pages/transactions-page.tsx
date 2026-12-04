@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLocation } from "wouter";
 import { useAccounts, usePortfolioTransactions } from "@/hooks/use-finances";
 import { useAuth } from "@/hooks/use-auth";
+import { useClientControls } from "@/hooks/use-client-controls";
 import { LayoutShell } from "@/components/layout-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,6 +34,8 @@ function dateSortValue(value: string | Date | null) {
 
 export default function TransactionsPage() {
   const { user } = useAuth();
+  const { features } = useClientControls();
+  const [, setLocation] = useLocation();
   const currency = clientBalanceCurrency(user);
   const { data: accounts, isLoading: accountsLoading, isError: accountsError, refetch: refetchAccounts } = useAccounts();
   const { data: transactions, isLoading: transactionsLoading, isError: transactionsError, refetch: refetchTransactions } = usePortfolioTransactions();
@@ -39,7 +43,13 @@ export default function TransactionsPage() {
   const [accountFilter, setAccountFilter] = useState("all");
   const [page, setPage] = useState(1);
 
-  const ownedAccounts = useMemo(() => accounts ?? [], [accounts]);
+  useEffect(() => {
+    if (!features.canViewTransactions) {
+      setLocation("/dashboard");
+    }
+  }, [features.canViewTransactions, setLocation]);
+
+  const ownedAccounts = useMemo(() => (accounts ?? []).filter((a: any) => !a.isHiddenFromClient), [accounts]);
   const accountById = useMemo(() => new Map(ownedAccounts.map(account => [account.id, account])), [ownedAccounts]);
 
   const filteredTransactions = useMemo(() => {
@@ -71,6 +81,10 @@ export default function TransactionsPage() {
     if (accountsError) void refetchAccounts();
     if (transactionsError) void refetchTransactions();
   };
+
+  if (!features.canViewTransactions) {
+    return null;
+  }
 
   return (
     <LayoutShell>
@@ -235,9 +249,9 @@ export default function TransactionsPage() {
 
                       <div className="flex min-w-0 shrink-0 flex-col items-end text-right">
                         <TransactionAmountBalance
-                          amount={`${amountPrefix}${formatBalance(transaction.amount, currency)}`}
+                          amount={features.forceHideBalances ? "••••••" : `${amountPrefix}${formatBalance(transaction.amount, currency)}`}
                           currency={currency}
-                          postings={(transaction.cashPostings || []).filter(posting =>
+                          postings={features.forceHideBalances ? [] : (transaction.cashPostings || []).filter(posting =>
                             accountFilter === "all" || posting.accountId === Number(accountFilter)
                           )}
                           amountClassName={cn(

@@ -15,8 +15,16 @@ import { apiRequest } from "@/lib/queryClient";
 import { accountLabel } from "@shared/account-display";
 import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { cn } from "@/lib/utils";
-import type { ClientCardRecord } from "@shared/client-controls";
+import type { CardKind, ClientCardRecord } from "@shared/client-controls";
+import { validateEntityName } from "@shared/banking-validation";
 import { CreditCard, Shield, Lock, Unlock, Globe, ShoppingBag, Plus } from "lucide-react";
+
+const CARD_KIND_LABELS: Record<CardKind, string> = {
+  physical: "Physical Metal Card",
+  virtual: "Virtual Wealth Card",
+  one_time: "Virtual One-Time Card",
+  business_platinum: "Business Platinum",
+};
 
 export default function CardsPage() {
   const { user } = useAuth();
@@ -29,9 +37,18 @@ export default function CardsPage() {
   const needsInitialDeposit = user?.initialDepositStatus === "required" || user?.initialDepositStatus === "pending_review";
   const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
 
+  const allowedKinds: CardKind[] = features.allowedCardKinds.length > 0 ? features.allowedCardKinds : ["virtual"];
+  const visibleAccounts = (accounts ?? []).filter((a: any) => !a.isHiddenFromClient);
+
   const [newCardLabel, setNewCardLabel] = useState("");
-  const [newCardKind, setNewCardKind] = useState<"virtual" | "one_time" | "business_platinum">("virtual");
+  const [newCardKind, setNewCardKind] = useState<CardKind>(allowedKinds[0]);
   const [newCardAccountId, setNewCardAccountId] = useState<string>("");
+
+  useEffect(() => {
+    if (!allowedKinds.includes(newCardKind)) {
+      setNewCardKind(allowedKinds[0]);
+    }
+  }, [allowedKinds, newCardKind]);
 
   useEffect(() => {
     if (!features.canAccessCards) {
@@ -46,7 +63,7 @@ export default function CardsPage() {
   });
 
   const createCardMutation = useMutation({
-    mutationFn: async (payload: { label: string; cardKind: "virtual" | "one_time" | "business_platinum"; accountId: number | null }) => {
+    mutationFn: async (payload: { label: string; cardKind: CardKind; accountId: number | null }) => {
       const res = await apiRequest("POST", "/api/cards", payload);
       return res.json();
     },
@@ -187,49 +204,16 @@ export default function CardsPage() {
                             <div className="text-xs text-muted-foreground flex items-center justify-between border-y border-border/60 py-2">
                               <span>Daily spend limit</span>
                               <span className="font-sans tabular-nums font-medium text-foreground">
-                                {formatBalance(Number(card.dailyLimit || 0), currency)}
+                                {features.forceHideBalances ? "••••••" : formatBalance(Number(card.dailyLimit || 0), currency)}
                               </span>
                             </div>
 
                             {features.canManageOwnCards && !adminLocked && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                                    <Shield className="w-3.5 h-3.5" /> Fraud Protection
+                              features.canLockOwnCardsOnly ? (
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="text-muted-foreground">
+                                    Spending channel settings are managed by Private Client Operations.
                                   </span>
-                                  <Switch
-                                    checked={card.fraudProtection}
-                                    disabled={updateCardMutation.isPending}
-                                    onCheckedChange={(val) =>
-                                      updateCardMutation.mutate({ id: card.id, patch: { fraudProtection: val } })
-                                    }
-                                  />
-                                </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                                    <ShoppingBag className="w-3.5 h-3.5" /> Online Spend
-                                  </span>
-                                  <Switch
-                                    checked={card.onlinePayments}
-                                    disabled={updateCardMutation.isPending}
-                                    onCheckedChange={(val) =>
-                                      updateCardMutation.mutate({ id: card.id, patch: { onlinePayments: val } })
-                                    }
-                                  />
-                                </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                                    <Globe className="w-3.5 h-3.5" /> International
-                                  </span>
-                                  <Switch
-                                    checked={card.internationalSpend}
-                                    disabled={updateCardMutation.isPending}
-                                    onCheckedChange={(val) =>
-                                      updateCardMutation.mutate({ id: card.id, patch: { internationalSpend: val } })
-                                    }
-                                  />
-                                </div>
-                                <div className="flex items-center justify-end">
                                   <Button
                                     size="sm"
                                     variant={locked ? "default" : "outline"}
@@ -240,13 +224,69 @@ export default function CardsPage() {
                                         patch: { status: locked ? "active" : "locked" },
                                       })
                                     }
-                                    className="h-8 text-xs gap-1.5"
+                                    className="h-8 text-xs gap-1.5 whitespace-nowrap"
                                   >
                                     {locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                                     {locked ? "Unlock Card" : "Instant Lock"}
                                   </Button>
                                 </div>
-                              </div>
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                                      <Shield className="w-3.5 h-3.5" /> Fraud Protection
+                                    </span>
+                                    <Switch
+                                      checked={card.fraudProtection}
+                                      disabled={updateCardMutation.isPending}
+                                      onCheckedChange={(val) =>
+                                        updateCardMutation.mutate({ id: card.id, patch: { fraudProtection: val } })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                                      <ShoppingBag className="w-3.5 h-3.5" /> Online Spend
+                                    </span>
+                                    <Switch
+                                      checked={card.onlinePayments}
+                                      disabled={updateCardMutation.isPending}
+                                      onCheckedChange={(val) =>
+                                        updateCardMutation.mutate({ id: card.id, patch: { onlinePayments: val } })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                                      <Globe className="w-3.5 h-3.5" /> International
+                                    </span>
+                                    <Switch
+                                      checked={card.internationalSpend}
+                                      disabled={updateCardMutation.isPending}
+                                      onCheckedChange={(val) =>
+                                        updateCardMutation.mutate({ id: card.id, patch: { internationalSpend: val } })
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-end">
+                                    <Button
+                                      size="sm"
+                                      variant={locked ? "default" : "outline"}
+                                      disabled={updateCardMutation.isPending}
+                                      onClick={() =>
+                                        updateCardMutation.mutate({
+                                          id: card.id,
+                                          patch: { status: locked ? "active" : "locked" },
+                                        })
+                                      }
+                                      className="h-8 text-xs gap-1.5 whitespace-nowrap"
+                                    >
+                                      {locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                                      {locked ? "Unlock Card" : "Instant Lock"}
+                                    </Button>
+                                  </div>
+                                </div>
+                              )
                             )}
                           </div>
                         </div>
@@ -285,12 +325,14 @@ export default function CardsPage() {
                     <label className="text-xs font-medium text-muted-foreground">Card Type</label>
                     <select
                       value={newCardKind}
-                      onChange={(e) => setNewCardKind(e.target.value as any)}
+                      onChange={(e) => setNewCardKind(e.target.value as CardKind)}
                       className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                     >
-                      <option value="virtual">Virtual Wealth Card</option>
-                      <option value="one_time">Virtual One-Time Card</option>
-                      <option value="business_platinum">Business Platinum</option>
+                      {allowedKinds.map((kind) => (
+                        <option key={kind} value={kind}>
+                          {CARD_KIND_LABELS[kind]}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="space-y-1.5">
@@ -301,7 +343,7 @@ export default function CardsPage() {
                       className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                     >
                       <option value="">Portfolio Default</option>
-                      {(accounts ?? []).map((acc) => (
+                      {visibleAccounts.map((acc) => (
                         <option key={acc.id} value={String(acc.id)}>
                           {accountLabel(acc)}
                         </option>
@@ -312,13 +354,18 @@ export default function CardsPage() {
                     className="w-full"
                     data-funds-action=""
                     disabled={!newCardLabel.trim() || createCardMutation.isPending}
-                    onClick={() =>
+                    onClick={() => {
+                      const labelCheck = validateEntityName(newCardLabel, "Card label");
+                      if (!labelCheck.valid) {
+                        toast({ title: "Invalid card label", description: labelCheck.message, variant: "destructive" });
+                        return;
+                      }
                       createCardMutation.mutate({
-                        label: newCardLabel.trim(),
+                        label: labelCheck.normalized,
                         cardKind: newCardKind,
                         accountId: newCardAccountId ? Number(newCardAccountId) : null,
-                      })
-                    }
+                      });
+                    }}
                   >
                     {createCardMutation.isPending ? "Generating…" : "Generate Card"}
                   </Button>

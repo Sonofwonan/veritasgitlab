@@ -34,7 +34,8 @@ export default function AccountDetailPage() {
   const { user } = useAuth();
   const { features } = useClientControls();
   const currency = clientBalanceCurrency(user);
-  const money = (value: string | number) => formatBalance(value,currency);
+  const money = (value: string | number) =>
+    features.forceHideBalances ? "••••••" : formatBalance(value, currency);
   const params = useParams();
   const [, setLocation] = useLocation();
   const { data: accounts, isLoading: accountsLoading, isError: accountsError, refetch: refetchAccounts } = useAccounts();
@@ -45,7 +46,8 @@ export default function AccountDetailPage() {
   const detailsTriggerRef = useRef<HTMLButtonElement>(null);
   
   const accountId = parseInt(params.id as string);
-  const account = accounts?.find(a => a.id === accountId);
+  const foundAccount = accounts?.find(a => a.id === accountId);
+  const account = foundAccount && !(foundAccount as any).isHiddenFromClient ? foundAccount : undefined;
   const { data: transactions, isLoading: transactionsLoading, isError: transactionsError, refetch: refetchTransactions } = useAccountTransactions(accountId);
 
   useEffect(() => {
@@ -157,6 +159,23 @@ export default function AccountDetailPage() {
               )}
             </div>
           </div>
+          {(account as any).isFrozen || (account as any).blockOutgoingTransfers || (account as any).blockTrading || (account as any).statusNote ? (
+            <div className="mt-4 rounded-md border border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+              <p className="font-semibold">
+                {(account as any).isFrozen
+                  ? "This account is currently frozen."
+                  : [
+                      (account as any).blockOutgoingTransfers && "Outgoing transfers paused",
+                      (account as any).blockTrading && "Investment trading paused",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "Account notice"}
+              </p>
+              {(account as any).statusNote && (
+                <p className="opacity-90">{(account as any).statusNote}</p>
+              )}
+            </div>
+          ) : null}
         </section>
 
         <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
@@ -189,6 +208,7 @@ export default function AccountDetailPage() {
         </Dialog>
 
         {/* Transaction History */}
+        {features.canViewTransactions && (
         <Card className="min-w-0 overflow-hidden border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs">
           <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
             <div className="min-w-0">
@@ -245,9 +265,9 @@ export default function AccountDetailPage() {
                         </p>
                       </div>
                       <TransactionAmountBalance
-                        amount={`${isIncoming ? "+" : "−"}${money(transaction.amount)}`}
+                        amount={features.forceHideBalances ? "••••••" : `${isIncoming ? "+" : "−"}${money(transaction.amount)}`}
                         currency={currency}
-                        postings={(transaction.cashPostings as CashPosting[] | undefined)?.filter(posting => posting.accountId === accountId) || []}
+                        postings={features.forceHideBalances ? [] : ((transaction.cashPostings as CashPosting[] | undefined)?.filter(posting => posting.accountId === accountId) || [])}
                         amountClassName={cn("text-sm font-semibold", transaction.status === 'pending' ? 'text-amber-700 dark:text-amber-300' : (isIncoming ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-foreground'))}
                         showAccountNames={false}
                       />
@@ -315,6 +335,7 @@ export default function AccountDetailPage() {
             </Dialog>
           </CardContent>
         </Card>
+        )}
 
         <section className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg p-5 sm:p-6 shadow-xs" aria-labelledby="account-services-heading">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

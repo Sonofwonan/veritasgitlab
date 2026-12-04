@@ -112,8 +112,9 @@ function ThemeSync() {
   useEffect(() => {
     if (typeof document === "undefined") return;
     const applyClientSize = () => {
+      const canCustomizeFontSize = features.canEditPreferences && !features.lockClientThemeAndFont;
       const stored =
-        features.canEditPreferences && typeof window !== "undefined"
+        canCustomizeFontSize && typeof window !== "undefined"
           ? window.localStorage.getItem("vw-client-font-size")
           : null;
       const valid = new Set(["compact", "standard", "comfortable", "large"]);
@@ -128,7 +129,7 @@ function ThemeSync() {
     applyClientSize();
     window.addEventListener("vw-client-font-size-change", applyClientSize);
     return () => window.removeEventListener("vw-client-font-size-change", applyClientSize);
-  }, [features.canEditPreferences, platform.clientFontSize]);
+  }, [features.canEditPreferences, features.lockClientThemeAndFont, platform.clientFontSize]);
 
   return null;
 }

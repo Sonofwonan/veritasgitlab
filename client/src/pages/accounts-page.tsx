@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { InfoTip } from "@/components/ui/info-tip";
 import { useClientControls } from "@/hooks/use-client-controls";
+import { resolveEffectiveLiveValuation } from "@shared/client-controls";
+import { validateEntityName } from "@shared/banking-validation";
 import { useLiveMarketQuotes } from "@/hooks/use-market";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
 
@@ -130,7 +132,7 @@ export default function AccountsPage() {
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
   const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
-  const liveValuationEnabled = Boolean(platform.liveMarketValuationEnabled);
+  const liveValuationEnabled = resolveEffectiveLiveValuation(platform, features);
   const holdingSymbols = Array.from(
     new Set([
       ...(investments ?? []).map((h) => String(h.symbol || "").trim().toUpperCase()),
@@ -191,11 +193,23 @@ export default function AccountsPage() {
   const balanceUnavailable = cashUnavailable || investmentsUnavailable || !Number.isFinite(totalBalance);
   const retryBalances = () => { void refetchAccounts(); void refetchInvestments(); };
 
-  const fmt = (n: number) => hideBalances ? '••••••' : money(n);
+  const balancesHidden = hideBalances || features.forceHideBalances;
+  const fmt = (n: number) => balancesHidden ? '••••••' : money(n);
 
   const handleSubmitRequest = (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (requestForm.requestedDisplayName.trim()) {
+      const nameCheck = validateEntityName(requestForm.requestedDisplayName, "Account nickname");
+      if (!nameCheck.valid) {
+        toast({
+          title: 'Invalid Account Nickname',
+          description: nameCheck.message,
+          variant: 'destructive',
+        });
+        return;
+      }
+    }
     if (!requestForm.clientDeclarationAccepted) {
       toast({
         title: 'Attestation Required',
@@ -239,9 +253,10 @@ export default function AccountsPage() {
     );
   };
 
+  const visibleAccounts = (accounts || []).filter((a: any) => !a.isHiddenFromClient);
   const grouped = (Object.keys(CATEGORY_META) as (keyof typeof CATEGORY_META)[]).map(cat => ({
     cat,
-    items: (accounts || []).filter(a => categoryOf(a.accountType) === cat),
+    items: visibleAccounts.filter(a => categoryOf(a.accountType) === cat),
   })).filter(g => g.items.length > 0);
 
   return (
@@ -533,17 +548,19 @@ export default function AccountsPage() {
               )}
             </div>
             <div className="flex w-full flex-wrap items-center justify-end gap-2.5 xl:w-auto xl:mt-1">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setHideBalances(h => !h)}
-                className="min-h-9 rounded-md border-slate-200 dark:border-border bg-white dark:bg-card text-slate-700 dark:text-foreground hover:bg-slate-50 dark:hover:bg-muted text-xs gap-1.5 whitespace-nowrap shrink-0"
-                data-testid="button-toggle-balances"
-              >
-                {hideBalances ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                {hideBalances ? 'Show' : 'Hide'}
-              </Button>
+              {!features.forceHideBalances && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setHideBalances(h => !h)}
+                  className="min-h-9 rounded-md border-slate-200 dark:border-border bg-white dark:bg-card text-slate-700 dark:text-foreground hover:bg-slate-50 dark:hover:bg-muted text-xs gap-1.5 whitespace-nowrap shrink-0"
+                  data-testid="button-toggle-balances"
+                >
+                  {hideBalances ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  {hideBalances ? 'Show' : 'Hide'}
+                </Button>
+              )}
               {features.canOpenAccounts && (
                 <Button
                   type="button"
@@ -588,12 +605,12 @@ export default function AccountsPage() {
         <div className="accounts-debt-summary border-t border-slate-200/80 dark:border-border [&>section]:border-0 [&>section]:rounded-none [&>section]:shadow-none [&>section]:bg-transparent [&>section>div.border-b]:hidden">
           <DebtAccountSummary
             summary={feeSummary.data}
-            accounts={accounts}
+            accounts={visibleAccounts}
             variant="accounts"
             loading={feeSummary.isLoading || isLoading}
             error={feeSummary.isError || accountsError}
             retry={() => { void feeSummary.refetch(); void refetchAccounts(); }}
-            hidden={hideBalances}
+            hidden={balancesHidden}
             currency={currency}
           />
         </div>
@@ -766,6 +783,30 @@ export default function AccountsPage() {
                                 <span className="text-slate-700 dark:text-foreground font-medium">
                                   {xferStage === 1 ? "Under Review" : "Transfer Pending"}
                                 </span>
+                              </>
+                            )}
+                            {(account as any).isFrozen && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-rose-700 dark:text-rose-300 font-medium">Frozen</span>
+                              </>
+                            )}
+                            {!(account as any).isFrozen && (account as any).blockOutgoingTransfers && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-700 dark:text-amber-300 font-medium">Transfers paused</span>
+                              </>
+                            )}
+                            {(account as any).blockTrading && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-700 dark:text-amber-300 font-medium">Trading paused</span>
+                              </>
+                            )}
+                            {(account as any).statusNote && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-slate-600 dark:text-muted-foreground">{(account as any).statusNote}</span>
                               </>
                             )}
                           </div>

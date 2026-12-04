@@ -22,10 +22,10 @@ export function StatusLabel({
   children: React.ReactNode;
 }) {
   const styles: Record<StatusTone, { dot: string; text: string }> = {
-    emerald: { dot: "bg-emerald-400", text: "text-emerald-300" },
-    amber: { dot: "bg-amber-400", text: "text-amber-300" },
-    red: { dot: "bg-rose-400", text: "text-rose-300" },
-    sky: { dot: "bg-sky-400", text: "text-sky-300" },
+    emerald: { dot: "bg-emerald-500", text: "text-emerald-300" },
+    amber: { dot: "bg-amber-500", text: "text-amber-300" },
+    red: { dot: "bg-rose-500", text: "text-rose-300" },
+    sky: { dot: "bg-sky-500", text: "text-sky-300" },
     neutral: { dot: "bg-slate-500", text: "text-slate-300" },
   };
   const s = styles[tone];

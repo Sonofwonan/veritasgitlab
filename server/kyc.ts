@@ -20,7 +20,7 @@ import { db, hasDatabaseConfig } from "./db";
 import { eq } from "drizzle-orm";
 import { audit, registerMemoryKycStatusResolver } from "./security/store";
 import { sendTemplatedNotification } from "./notifications";
-import { getMemoryUsersForAdmin } from "./admin-controls";
+import { getEffectiveClientControls, getMemoryUsersForAdmin } from "./admin-controls";
 
 type MemoryStoredDoc = KycDocumentRecord & { base64Data: string };
 const memoryKycProfiles = new Map<number, KycProfileRecord>();
@@ -313,6 +313,10 @@ export function registerKycRoutes(
   app.put("/api/kyc/profile", requireAuth, async (req, res) => {
     const user = req.user as User;
     try {
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canEditKyc) {
+        return res.status(403).json({ message: "KYC submissions are currently locked by your administrator." });
+      }
       const input = kycProfileSubmissionSchema.parse(req.body);
       const nextStatus: KycStatus = input.submitForReview ? "pending_review" : "unverified";
 
@@ -418,6 +422,10 @@ export function registerKycRoutes(
   app.post("/api/kyc/documents", requireAuth, async (req, res) => {
     const user = req.user as User;
     try {
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canEditKyc) {
+        return res.status(403).json({ message: "KYC document uploads are currently locked by your administrator." });
+      }
       const input = kycDocumentUploadSchema.parse(req.body);
       const rawBase64 = stripDataUrlPrefix(input.base64Data);
       const buffer = Buffer.from(rawBase64, "base64");
@@ -517,6 +525,10 @@ export function registerKycRoutes(
     if (!parsedId.success) return res.status(400).json({ message: "Invalid document ID" });
     const user = req.user as User;
     try {
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canEditKyc) {
+        return res.status(403).json({ message: "KYC document changes are currently locked by your administrator." });
+      }
       if (!hasDatabaseConfig) {
         const doc = memoryKycDocuments.get(parsedId.data);
         if (!doc || doc.userId !== user.id) return res.status(404).json({ message: "Document not found" });

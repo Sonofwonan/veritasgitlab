@@ -49,6 +49,7 @@ import {
   ArchiveRestore,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   Dialog as ShadDialog,
   DialogContent as ShadDialogContent,
@@ -98,7 +99,12 @@ import {
 import { adminFetch, StatusLabel } from "@/components/admin/admin-status";
 import { DESTINATION_COUNTRIES, destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel } from "@shared/onboarding-options";
-import { formatPhoneHint, validatePhoneForCountry } from "@shared/banking-validation";
+import {
+  formatPhoneHint,
+  validatePersonName,
+  validatePhoneForCountry,
+  validateStrictEmail,
+} from "@shared/banking-validation";
 
 type AdminAuthSession = {
   token: string;
@@ -694,6 +700,61 @@ function AdminDashboard({
     queryKey: ["/api/admin/kyc"],
     queryFn: () => adminGet("/api/admin/kyc"),
     refetchInterval: refreshIntervalMs,
+  });
+
+  const toggleKillSwitchMutation = useMutation({
+    mutationFn: async (patch: Partial<PlatformSettings>) => {
+      const res = await adminFetch("/api/admin/platform-settings", adminKey, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update platform switch");
+      return body;
+    },
+    onSuccess: (_body, patch) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/platform-settings"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/client/controls"] });
+      const key = Object.keys(patch)[0] || "Setting";
+      toast({ title: "Platform switch updated", description: `Updated ${key} globally.` });
+    },
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
+  });
+
+  const [editingWirePayee, setEditingWirePayee] = useState<any | null>(null);
+  const [editWirePayeeForm, setEditWirePayeeForm] = useState({
+    name: "",
+    bankName: "",
+    accountNumber: "",
+    routingNumber: "",
+    type: "individual" as "individual" | "business",
+    status: "approved" as "pending_approval" | "approved" | "rejected",
+    addressLine1: "",
+    addressLine2: "",
+    city: "",
+    stateProvince: "",
+    postalCode: "",
+    businessRegistrationId: "",
+    contactPerson: "",
+    adminNotes: "",
+  });
+
+  const updateWirePayeeMutation = useMutation({
+    mutationFn: async ({ id, patch }: { id: number; patch: Record<string, any> }) => {
+      const res = await adminFetch(`/api/admin/payees/${id}`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update beneficiary");
+      return body;
+    },
+    onSuccess: () => {
+      setEditingWirePayee(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/payees"] });
+      toast({ title: "Beneficiary updated" });
+    },
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
   });
 
   const createClientMutation = useMutation({
@@ -1783,6 +1844,17 @@ function AdminDashboard({
                 </ShadDialogTitle>
               </ShadDialogHeader>
               <div className="space-y-3.5 py-2 text-xs">
+                {(() => {
+                  const nameCheck = createClientForm.name.trim()
+                    ? validatePersonName(createClientForm.name, { requireFullName: true, label: "Full name" })
+                    : null;
+                  const emailCheck = createClientForm.email.trim()
+                    ? validateStrictEmail(createClientForm.email)
+                    : null;
+                  const phoneCheck = createClientForm.phoneNumber.trim()
+                    ? validatePhoneForCountry(createClientForm.phoneNumber, createClientForm.country)
+                    : null;
+                  return (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="create-client-name" className="text-slate-300 block mb-1">Full Name *</label>
@@ -1794,6 +1866,7 @@ function AdminDashboard({
                       placeholder="e.g. Claire Beaumont"
                       className="bg-[#080D15] border-[#1E293B] text-white"
                     />
+                    {nameCheck && !nameCheck.valid && <p className="text-[11px] text-rose-400 mt-1">{nameCheck.message}</p>}
                   </div>
                   <div>
                     <label htmlFor="create-client-email" className="text-slate-300 block mb-1">Email Address *</label>
@@ -1806,6 +1879,7 @@ function AdminDashboard({
                       placeholder="claire@example.com"
                       className="bg-[#080D15] border-[#1E293B] text-white"
                     />
+                    {emailCheck && !emailCheck.valid && <p className="text-[11px] text-rose-400 mt-1">{emailCheck.message}</p>}
                   </div>
                   <div>
                     <label htmlFor="create-client-country" className="text-slate-300 block mb-1">Country of Residence</label>
@@ -1832,7 +1906,11 @@ function AdminDashboard({
                       placeholder={formatPhoneHint(createClientForm.country)}
                       className="bg-[#080D15] border-[#1E293B] text-white"
                     />
-                    <p className="text-[11px] text-slate-400 mt-1">{formatPhoneHint(createClientForm.country)}</p>
+                    {phoneCheck && !phoneCheck.valid ? (
+                      <p className="text-[11px] text-rose-400 mt-1">{phoneCheck.message}</p>
+                    ) : (
+                      <p className="text-[11px] text-slate-400 mt-1">{formatPhoneHint(createClientForm.country)}</p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="create-client-currency" className="text-slate-300 block mb-1">Display Currency</label>
@@ -1894,6 +1972,8 @@ function AdminDashboard({
                     />
                   </div>
                 </div>
+                  );
+                })()}
 
                 <div className="rounded-lg border border-[#1E293B] bg-[#080D15] p-3 space-y-2">
                   <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
@@ -1941,8 +2021,10 @@ function AdminDashboard({
                   className="bg-emerald-600 hover:bg-emerald-500 text-white"
                   disabled={
                     createClientMutation.isPending ||
-                    createClientForm.name.trim().length < 2 ||
-                    !createClientForm.email.trim().includes("@") ||
+                    !validatePersonName(createClientForm.name, { requireFullName: true }).valid ||
+                    !validateStrictEmail(createClientForm.email).valid ||
+                    (Boolean(createClientForm.phoneNumber.trim()) &&
+                      !validatePhoneForCountry(createClientForm.phoneNumber, createClientForm.country).valid) ||
                     (!createClientForm.issueSetupLink && createClientForm.password.length < 12)
                   }
                   onClick={() => createClientMutation.mutate()}
@@ -2040,17 +2122,105 @@ function AdminDashboard({
             </ShadDialogContent>
           </ShadDialog>
 
-          {/* ── VIEW 1: OPERATIONS OVERVIEW ── */}
-          {activeSection === "overview" && (
+          {/* ── VIEW 1: OPERATIONS COMMAND CENTER OVERVIEW ── */}
+          {activeSection === "overview" && (() => {
+            const usersList = Array.isArray(allUsers) ? allUsers : [];
+            const frozenOrRestrictedCount = usersList.filter(
+              (u: any) => Boolean(u.accountFrozen || u.loginRestricted),
+            ).length;
+            const totalPendingReviews =
+              pendingKycCount + pendingAppsCount + pendingAccountReqCount + pendingTxCount + pendingInstCount + pendingPayeeCount;
+            const mfaProtectedCount = usersList.filter((u: any) => Boolean(u.mfaEnabled)).length;
+
+            const pendingKycItems = Array.isArray(kycQueue)
+              ? kycQueue.filter((item: any) => item.status === "pending_review" || item.status === "action_required")
+              : [];
+            const pendingAppItems = Array.isArray(allApplications)
+              ? allApplications.filter((a: any) => a.status === "pending")
+              : [];
+            const pendingAccReqItems = Array.isArray(accountRequests)
+              ? accountRequests.filter((r: any) => r.status === "pending")
+              : [];
+            const pendingPayeeItems = Array.isArray(allPayees)
+              ? allPayees.filter((p: any) => p.status === "pending_approval")
+              : [];
+            const pendingInstItems = Array.isArray(instTransfers)
+              ? instTransfers.filter((t: any) => t.status === "pending")
+              : [];
+
+            return (
             <div className="space-y-6">
-              {/* Top Metric Strip */}
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+              {/* Instant Global Kill-Switches Bar */}
+              <div className="rounded-xl border border-[#1E293B] bg-[#0E1623] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Command Center — Live Platform Controls</h2>
+                    <p className="text-xs text-slate-400">Toggle global client portal services in real time across every active session.</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigateSection("platform")}
+                      className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40"
+                    >
+                      <Sliders className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+                      Full Platform Studio
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => { setActiveSection("users"); setCreateClientDialogOpen(true); }}
+                      className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+                    >
+                      <Plus className="w-3.5 h-3.5 mr-1" />
+                      New Client
+                    </Button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5 text-xs">
+                  {(
+                    [
+                      { key: "maintenanceMode" as const, label: "Maintenance Lock", invertTone: true },
+                      { key: "marketTradingEnabled" as const, label: "Live Market Trading", invertTone: false },
+                      { key: "liveMarketValuationEnabled" as const, label: "Live Market Pricing", invertTone: false },
+                      { key: "wiresFeatureEnabled" as const, label: "External Wires", invertTone: false },
+                      { key: "applicationsOpen" as const, label: "Public Applications", invertTone: false },
+                    ]
+                  ).map((item) => {
+                    const active = Boolean(platformSettings[item.key]);
+                    const dangerState = item.invertTone ? active : !active;
+                    return (
+                      <label
+                        key={item.key}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[#1E293B] bg-[#080D15] px-3 py-2.5 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-white block truncate">{item.label}</span>
+                          <span className={`text-[11px] font-mono ${dangerState ? "text-amber-300" : "text-emerald-300"}`}>
+                            {active ? "Enabled" : "Disabled"}
+                          </span>
+                        </div>
+                        <Switch
+                          checked={active}
+                          disabled={toggleKillSwitchMutation.isPending}
+                          onCheckedChange={(v) => toggleKillSwitchMutation.mutate({ [item.key]: v })}
+                          data-testid={`switch-overview-${item.key}`}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Top Operations & Risk KPI Strip (6 Cards) */}
+              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
                 {[
-                  { label: "Total Clients", value: statsLoading ? "—" : stats?.userCount ?? 0, icon: Users, tone: "text-white" },
-                  { label: "Transactions", value: statsLoading ? "—" : stats?.txCount ?? 0, icon: ArrowLeftRight, tone: "text-white" },
-                  { label: "Pending Review", value: statsLoading ? "—" : pendingTxCount, icon: Clock, tone: pendingTxCount > 0 ? "text-amber-300" : "text-white" },
-                  { label: "Completed Volume", value: statsLoading ? "—" : fmt(stats?.totalVolume ?? 0), icon: DollarSign, tone: "text-emerald-300" },
+                  { label: "Total Clients", value: statsLoading ? "—" : stats?.userCount ?? usersList.length, icon: Users, tone: "text-white" },
                   { label: "Total Cash (CAD)", value: statsLoading ? "—" : fmt(stats?.totalAssets ?? 0), icon: Wallet, tone: "text-sky-300" },
+                  { label: "Completed Volume", value: statsLoading ? "—" : fmt(stats?.totalVolume ?? 0), icon: DollarSign, tone: "text-emerald-300" },
+                  { label: "Pending Review", value: totalPendingReviews, icon: Clock, tone: totalPendingReviews > 0 ? "text-amber-300" : "text-white" },
+                  { label: "Frozen / Restricted", value: frozenOrRestrictedCount, icon: ShieldAlert, tone: frozenOrRestrictedCount > 0 ? "text-rose-400" : "text-white" },
+                  { label: "2FA Enrolled", value: `${mfaProtectedCount}/${usersList.length || 0}`, icon: ShieldCheck, tone: "text-emerald-300" },
                 ].map(metric => {
                   const Icon = metric.icon;
                   return (
@@ -2065,58 +2235,174 @@ function AdminDashboard({
                 })}
               </div>
 
-              {/* Global Platform Posture Bar */}
-              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-5 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-400">Portal Access:</span>
-                    <StatusLabel tone={platformSettings.maintenanceMode ? "red" : "emerald"}>
-                      {platformSettings.maintenanceMode ? "Maintenance Lock" : "Live"}
+              {/* Unified Pending Approvals Queue + Summary Breakdown */}
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <div className="xl:col-span-2 rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-white">Unified Pending Approvals Queue</h2>
+                      <p className="text-xs text-slate-400">Review KYC profiles, onboarding applications, account openings, beneficiaries, and institutional rollovers directly.</p>
+                    </div>
+                    <StatusLabel tone={totalPendingReviews > 0 ? "amber" : "emerald"}>
+                      {totalPendingReviews} Action Items
                     </StatusLabel>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-400">Market Desk:</span>
-                    <StatusLabel tone={platformSettings.marketTradingEnabled ? "emerald" : "amber"}>
-                      {platformSettings.marketTradingEnabled ? "Trading Open" : "Trading Paused"}
-                    </StatusLabel>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-400">Global Notice:</span>
-                    <StatusLabel tone={platformSettings.globalNoticeEnabled ? "sky" : "neutral"}>
-                      {platformSettings.globalNoticeEnabled ? "Broadcasting" : "None"}
-                    </StatusLabel>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => navigateSection("platform")}
-                    className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40"
-                  >
-                    <Sliders className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
-                    Platform Controls
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => { setActiveSection("users"); setCreateClientDialogOpen(true); }}
-                    className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
-                  >
-                    <Plus className="w-3.5 h-3.5 mr-1" />
-                    New Client
-                  </Button>
-                </div>
-              </div>
 
-              {/* Action Queues + Quick Client Directory */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  {pendingKycItems.length === 0 &&
+                  pendingAppItems.length === 0 &&
+                  pendingAccReqItems.length === 0 &&
+                  pendingPayeeItems.length === 0 &&
+                  pendingInstItems.length === 0 ? (
+                    <div className="rounded-lg border border-[#1E293B] bg-[#080D15] py-8 text-center text-xs text-slate-400">
+                      All approval queues are clear right now.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#1E293B] text-xs max-h-[380px] overflow-y-auto pr-1">
+                      {pendingKycItems.slice(0, 6).map((k: any) => (
+                        <div key={`kyc-${k.userId}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-amber-300 font-medium mr-2">[KYC]</span>
+                            <span className="text-white font-medium">{k.userName || k.legalFullName || `Client #${k.userId}`}</span>
+                            <span className="text-slate-400 ml-2">· {k.status} ({k.documentCount ?? 0} docs)</span>
+                          </div>
+                          <Button size="sm" variant="outline" className="h-7 text-[11px] border-[#1E293B] text-slate-200" onClick={() => openClientProfile(k.userId)}>
+                            Review KYC
+                          </Button>
+                        </div>
+                      ))}
+
+                      {pendingAppItems.slice(0, 6).map((a: any) => (
+                        <div key={`app-${a.id}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-sky-300 font-medium mr-2">[Application]</span>
+                            <span className="text-white font-medium">{a.fullName}</span>
+                            <span className="text-slate-400 ml-2">· {a.email}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              disabled={approveAppMutation.isPending}
+                              onClick={() => approveAppMutation.mutate({ id: a.id })}
+                              className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={rejectAppMutation.isPending}
+                              onClick={() => rejectAppMutation.mutate({ id: a.id })}
+                              className="h-7 text-[11px] border-rose-500/40 text-rose-400"
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+
+                      {pendingAccReqItems.slice(0, 6).map((r: any) => (
+                        <div key={`accreq-${r.id}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-emerald-300 font-medium mr-2">[Account Request]</span>
+                            <span className="text-white font-medium">{r.userName || `Client #${r.userId}`}</span>
+                            <span className="text-slate-400 ml-2">· {r.requestedDisplayName || r.accountType} ({r.jurisdiction})</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setApproveAccountReqDialog({ request: r });
+                                setApproveAccountReqForm({ displayName: r.requestedDisplayName || "", adminNotes: "" });
+                              }}
+                              className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setRejectAccountReqDialog({ request: r });
+                                setRejectAccountReqNotes("");
+                              }}
+                              className="h-7 text-[11px] border-rose-500/40 text-rose-400"
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+
+                      {pendingPayeeItems.slice(0, 6).map((p: any) => (
+                        <div key={`payee-${p.id}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-amber-300 font-medium mr-2">[Beneficiary]</span>
+                            <span className="text-white font-medium">{p.name}</span>
+                            <span className="text-slate-400 ml-2">· {p.bankName} ({p.userName})</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              disabled={approvePayeeMutation.isPending}
+                              onClick={() => approvePayeeMutation.mutate(p.id)}
+                              className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={rejectPayeeMutation.isPending}
+                              onClick={() => rejectPayeeMutation.mutate(p.id)}
+                              className="h-7 text-[11px] border-rose-500/40 text-rose-400"
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+
+                      {pendingInstItems.slice(0, 6).map((t: any) => (
+                        <div key={`inst-${t.id}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-sky-300 font-medium mr-2">[Rollover]</span>
+                            <span className="text-white font-medium">{t.institutionName || `Transfer #${t.id}`}</span>
+                            <span className="text-slate-400 ml-2">· {t.userName || `Client #${t.userId}`} · {t.transferScope}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              disabled={updateInstMonitorMutation.isPending}
+                              onClick={() => updateInstMonitorMutation.mutate({ id: t.id, status: "in_progress" })}
+                              className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white"
+                            >
+                              Start Review
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={updateInstMonitorMutation.isPending}
+                              onClick={() => updateInstMonitorMutation.mutate({ id: t.id, status: "rejected" })}
+                              className="h-7 text-[11px] border-rose-500/40 text-rose-400"
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Department Navigation Breakdown */}
                 <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4">
-                  <h2 className="text-sm font-semibold text-white">Pending Operations Queue</h2>
+                  <h2 className="text-sm font-semibold text-white">Department Queues</h2>
                   <div className="divide-y divide-[#1E293B] text-xs">
                     {[
+                      { label: "KYC Verification Queue", count: pendingKycCount, target: "kyc" as AdminSection },
                       { label: "Onboarding Applications", count: pendingAppsCount, target: "applications" as AdminSection },
                       { label: "Account Opening Requests", count: pendingAccountReqCount, target: "account-requests" as AdminSection },
-                      { label: "Transactions & 2nd-Admin Postings", count: pendingTxCount, target: "transactions" as AdminSection },
+                      { label: "Transactions & Dual-Control", count: pendingTxCount, target: "transactions" as AdminSection },
                       { label: "Institutional Transfers", count: pendingInstCount, target: "inst-transfers" as AdminSection },
                       { label: "Beneficiary Approvals", count: pendingPayeeCount, target: "wire" as AdminSection },
                     ].map(row => (
@@ -2137,87 +2423,89 @@ function AdminDashboard({
                     ))}
                   </div>
                 </div>
+              </div>
 
-                <div className="lg:col-span-2 rounded-lg border border-[#1E293B] bg-[#0E1623] overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-sm font-semibold text-white">Recent Clients &amp; References</h2>
-                      <p className="text-xs text-slate-400">Select any client to open their full 7-tab control center.</p>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => navigateSection("users")}
-                      className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-                    >
-                      All Clients ({Array.isArray(allUsers) ? allUsers.length : 0})
-                    </Button>
+              {/* Quick Client Directory */}
+              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">Recent Clients &amp; References</h2>
+                    <p className="text-xs text-slate-400">Open any client&apos;s 8-tab Control Center to configure feature locks, extra sign-in verification, cards, or KYC.</p>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-[#1E293B] bg-[#080D15] text-[11px] uppercase tracking-wider text-slate-400">
-                        <tr>
-                          <th className="px-4 py-2.5">Client Ref</th>
-                          <th className="px-4 py-2.5">Client</th>
-                          <th className="px-4 py-2.5 text-right">Cash Balance</th>
-                          <th className="px-4 py-2.5">Status</th>
-                          <th className="px-4 py-2.5 text-right">Action</th>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => navigateSection("users")}
+                    className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  >
+                    All Clients ({usersList.length})
+                  </Button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#1E293B] bg-[#080D15] text-[11px] uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5">Client Ref</th>
+                        <th className="px-4 py-2.5">Client</th>
+                        <th className="px-4 py-2.5 text-right">Cash Balance</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E293B]">
+                      {usersList.slice(0, 8).map((u: any) => (
+                        <tr key={u.id} className="hover:bg-slate-800/30">
+                          <td className="px-4 py-3 font-mono text-emerald-300 font-medium whitespace-nowrap">
+                            {u.clientRef || "Unassigned"}
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              type="button"
+                              onClick={() => openClientProfile(u.id)}
+                              className="text-left font-medium text-white hover:text-emerald-300 transition-colors"
+                            >
+                              {u.name}
+                            </button>
+                            <p className="text-slate-400 text-[11px]">{u.email}</p>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                            {formatBalance(u.totalBalance ?? 0, clientBalanceCurrency(u))}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {u.accountFrozen ? (
+                              <StatusLabel tone="sky">Frozen</StatusLabel>
+                            ) : u.loginRestricted ? (
+                              <StatusLabel tone="red">Restricted</StatusLabel>
+                            ) : (
+                              <StatusLabel tone="emerald">Active</StatusLabel>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openClientProfile(u.id)}
+                              className="h-7 text-xs text-slate-300 hover:text-white"
+                            >
+                              Control Center <ChevronRight className="ml-1 h-3.5 w-3.5" />
+                            </Button>
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#1E293B]">
-                        {(Array.isArray(allUsers) ? allUsers.slice(0, 8) : []).map((u: any) => (
-                          <tr key={u.id} className="hover:bg-slate-800/30">
-                            <td className="px-4 py-3 font-mono text-emerald-300 font-medium whitespace-nowrap">
-                              {u.clientRef || "Unassigned"}
-                            </td>
-                            <td className="px-4 py-3">
-                              <button
-                                type="button"
-                                onClick={() => openClientProfile(u.id)}
-                                className="text-left font-medium text-white hover:text-emerald-300 transition-colors"
-                              >
-                                {u.name}
-                              </button>
-                              <p className="text-slate-400 text-[11px]">{u.email}</p>
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
-                              {formatBalance(u.totalBalance ?? 0, clientBalanceCurrency(u))}
-                            </td>
-                            <td className="px-4 py-3 whitespace-nowrap">
-                              {u.accountFrozen ? (
-                                <StatusLabel tone="sky">Frozen</StatusLabel>
-                              ) : u.loginRestricted ? (
-                                <StatusLabel tone="red">Restricted</StatusLabel>
-                              ) : (
-                                <StatusLabel tone="emerald">Active</StatusLabel>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right whitespace-nowrap">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => openClientProfile(u.id)}
-                                className="h-7 text-xs text-slate-300 hover:text-white"
-                              >
-                                Control Center <ChevronRight className="ml-1 h-3.5 w-3.5" />
-                              </Button>
-                            </td>
-                          </tr>
-                        ))}
-                        {(!Array.isArray(allUsers) || allUsers.length === 0) && (
-                          <tr>
-                            <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
-                              No registered clients yet. Click "New Client" above to add one directly.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                      ))}
+                      {usersList.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                            No registered clients yet. Click &quot;New Client&quot; above to add one directly.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* ── VIEW 2: CLIENT DIRECTORY OR DEDICATED CLIENT CONTROL CENTER ── */}
           {activeSection === "users" && selectedClientId !== null && (
@@ -3532,6 +3820,9 @@ function AdminDashboard({
                                   data-testid={`checkbox-payee-${p.id}`}
                                 />
                                 <span className="text-white font-semibold text-sm">{p.name}</span>
+                                <StatusLabel tone="neutral">
+                                  {p.type === "business" ? "Business" : "Individual"}
+                                </StatusLabel>
                                 <StatusLabel tone={isPending ? "amber" : isApproved ? "emerald" : "red"}>
                                   {isPending ? "Pending" : isApproved ? "Approved" : "Rejected"}
                                 </StatusLabel>
@@ -3539,6 +3830,18 @@ function AdminDashboard({
                               <p className="text-slate-400 text-xs mt-0.5 font-mono">
                                 {p.bankName || "—"} · IBAN ****{p.accountNumber?.slice(-4)} · SWIFT {p.routingNumber || "—"}
                               </p>
+                              {(p.addressLine1 || p.city) && (
+                                <p className="text-slate-300 text-xs mt-0.5">
+                                  Address: {[p.addressLine1, p.addressLine2, p.city, p.stateProvince, p.postalCode].filter(Boolean).join(", ")}
+                                </p>
+                              )}
+                              {p.type === "business" && (p.businessRegistrationId || p.contactPerson) && (
+                                <p className="text-slate-400 text-[11px] mt-0.5">
+                                  {p.businessRegistrationId ? `Reg ID: ${p.businessRegistrationId}` : ""}
+                                  {p.businessRegistrationId && p.contactPerson ? " · " : ""}
+                                  {p.contactPerson ? `Contact: ${p.contactPerson}` : ""}
+                                </p>
+                              )}
                               <p className="text-slate-400 text-xs mt-0.5">
                                 Client:{" "}
                                 <button
@@ -3585,6 +3888,32 @@ function AdminDashboard({
                                   {isApproved ? "Re-approve" : "Approve"}
                                 </Button>
                               )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-[#1E293B] text-slate-200 hover:bg-slate-800 h-8 text-xs whitespace-nowrap"
+                                onClick={() => {
+                                  setEditingWirePayee(p);
+                                  setEditWirePayeeForm({
+                                    name: p.name || "",
+                                    bankName: p.bankName || "",
+                                    accountNumber: p.accountNumber || "",
+                                    routingNumber: p.routingNumber || "",
+                                    type: p.type === "business" ? "business" : "individual",
+                                    status: p.status || "approved",
+                                    addressLine1: p.addressLine1 || "",
+                                    addressLine2: p.addressLine2 || "",
+                                    city: p.city || "",
+                                    stateProvince: p.stateProvince || "",
+                                    postalCode: p.postalCode || "",
+                                    businessRegistrationId: p.businessRegistrationId || "",
+                                    contactPerson: p.contactPerson || "",
+                                    adminNotes: p.adminNotes || "",
+                                  });
+                                }}
+                              >
+                                Edit
+                              </Button>
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -3906,64 +4235,80 @@ function AdminDashboard({
 
             <div className="border-t border-[#1E293B] pt-4 space-y-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">Create Staff Administrator</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label htmlFor="new-staff-display-name" className="sr-only">Full name</label>
-                  <Input
-                    id="new-staff-display-name"
-                    name="displayName"
-                    value={newStaffForm.displayName}
-                    onChange={e => setNewStaffForm(f => ({ ...f, displayName: e.target.value }))}
-                    placeholder="Full name (e.g. Alex Chen)"
-                    className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
-                    data-testid="input-new-staff-name"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="new-staff-username" className="sr-only">Username</label>
-                  <Input
-                    id="new-staff-username"
-                    name="username"
-                    value={newStaffForm.username}
-                    onChange={e => setNewStaffForm(f => ({ ...f, username: e.target.value }))}
-                    placeholder="Username (e.g. alex.chen)"
-                    className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
-                    data-testid="input-new-staff-username"
-                  />
-                </div>
-              </div>
-              <div>
-                <label htmlFor="new-staff-password" className="sr-only">Initial password</label>
-                <Input
-                  id="new-staff-password"
-                  name="password"
-                  type="password"
-                  value={newStaffForm.password}
-                  onChange={e => setNewStaffForm(f => ({ ...f, password: e.target.value }))}
-                  placeholder="Initial password (min 10 characters)"
-                  className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
-                  data-testid="input-new-staff-password"
-                />
-              </div>
-              <Button
-                type="button"
-                disabled={
-                  createStaffMutation.isPending ||
-                  !newStaffForm.displayName.trim() ||
-                  !newStaffForm.username.trim() ||
-                  newStaffForm.password.length < 10
-                }
-                onClick={() => createStaffMutation.mutate()}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white"
-                data-testid="button-create-staff"
-              >
-                {createStaffMutation.isPending ? (
-                  <RefreshCw className="w-3.5 h-3.5 mr-2 animate-spin" />
-                ) : (
-                  <UserPlus className="w-3.5 h-3.5 mr-2" />
-                )}
-                Create Staff Administrator
-              </Button>
+              {(() => {
+                const staffNameCheck = newStaffForm.displayName.trim()
+                  ? validatePersonName(newStaffForm.displayName, { requireFullName: true, label: "Full name" })
+                  : null;
+                const staffUserOk = !newStaffForm.username.trim() || /^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newStaffForm.username.trim());
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label htmlFor="new-staff-display-name" className="sr-only">Full name</label>
+                        <Input
+                          id="new-staff-display-name"
+                          name="displayName"
+                          value={newStaffForm.displayName}
+                          onChange={e => setNewStaffForm(f => ({ ...f, displayName: e.target.value }))}
+                          placeholder="Full name (e.g. Alex Chen)"
+                          className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                          data-testid="input-new-staff-name"
+                        />
+                        {staffNameCheck && !staffNameCheck.valid && (
+                          <p className="text-[11px] text-rose-400 mt-1">{staffNameCheck.message}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label htmlFor="new-staff-username" className="sr-only">Username</label>
+                        <Input
+                          id="new-staff-username"
+                          name="username"
+                          value={newStaffForm.username}
+                          onChange={e => setNewStaffForm(f => ({ ...f, username: e.target.value }))}
+                          placeholder="Username (e.g. alex.chen)"
+                          className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                          data-testid="input-new-staff-username"
+                        />
+                        {!staffUserOk && (
+                          <p className="text-[11px] text-rose-400 mt-1">3-32 letters, digits, dots, underscores, or hyphens.</p>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="new-staff-password" className="sr-only">Initial password</label>
+                      <Input
+                        id="new-staff-password"
+                        name="password"
+                        type="password"
+                        value={newStaffForm.password}
+                        onChange={e => setNewStaffForm(f => ({ ...f, password: e.target.value }))}
+                        placeholder="Initial password (min 10 characters)"
+                        className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                        data-testid="input-new-staff-password"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      disabled={
+                        createStaffMutation.isPending ||
+                        !validatePersonName(newStaffForm.displayName, { requireFullName: true }).valid ||
+                        !/^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newStaffForm.username.trim()) ||
+                        newStaffForm.password.length < 10
+                      }
+                      onClick={() => createStaffMutation.mutate()}
+                      className="w-full bg-emerald-600 hover:bg-emerald-500 text-white"
+                      data-testid="button-create-staff"
+                    >
+                      {createStaffMutation.isPending ? (
+                        <RefreshCw className="w-3.5 h-3.5 mr-2 animate-spin" />
+                      ) : (
+                        <UserPlus className="w-3.5 h-3.5 mr-2" />
+                      )}
+                      Create Staff Administrator
+                    </Button>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </ShadDialogContent>
@@ -4038,6 +4383,110 @@ function AdminDashboard({
         adminKey={adminKey}
         toast={toast}
       />
+
+      {/* Edit Beneficiary Dialog (Wire & Compliance View) */}
+      <ShadDialog open={Boolean(editingWirePayee)} onOpenChange={(o) => !o && setEditingWirePayee(null)}>
+        <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto">
+          <ShadDialogHeader>
+            <ShadDialogTitle className="text-base font-semibold">Edit Beneficiary Details &amp; Address</ShadDialogTitle>
+          </ShadDialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-slate-300">Entity Type</label>
+                <select
+                  value={editWirePayeeForm.type}
+                  onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, type: e.target.value as any }))}
+                  className="w-full h-9 rounded border border-[#1E293B] bg-[#080D15] px-2.5 text-white"
+                >
+                  <option value="individual">Individual</option>
+                  <option value="business">Business</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-slate-300">Status</label>
+                <select
+                  value={editWirePayeeForm.status}
+                  onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, status: e.target.value as any }))}
+                  className="w-full h-9 rounded border border-[#1E293B] bg-[#080D15] px-2.5 text-white"
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending_approval">Pending Approval</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-slate-300">Beneficiary Legal Name</label>
+                <Input value={editWirePayeeForm.name} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, name: e.target.value }))} className="h-9 bg-[#080D15] border-[#1E293B] text-white" />
+              </div>
+              <div className="space-y-1">
+                <label className="text-slate-300">Receiving Bank</label>
+                <Input value={editWirePayeeForm.bankName} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, bankName: e.target.value }))} className="h-9 bg-[#080D15] border-[#1E293B] text-white" />
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-slate-300">Account / IBAN</label>
+                <Input value={editWirePayeeForm.accountNumber} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, accountNumber: e.target.value }))} className="h-9 bg-[#080D15] border-[#1E293B] text-white font-mono" />
+              </div>
+              <div className="space-y-1">
+                <label className="text-slate-300">Routing / SWIFT</label>
+                <Input value={editWirePayeeForm.routingNumber} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, routingNumber: e.target.value }))} className="h-9 bg-[#080D15] border-[#1E293B] text-white font-mono" />
+              </div>
+            </div>
+            <div className="space-y-2 pt-2 border-t border-[#1E293B]">
+              <label className="text-slate-300 font-medium block">Physical Street Address (No P.O. Box)</label>
+              <Input placeholder="Street address" value={editWirePayeeForm.addressLine1} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, addressLine1: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+              <div className="grid grid-cols-2 gap-2">
+                <Input placeholder="Suite / Unit" value={editWirePayeeForm.addressLine2} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, addressLine2: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+                <Input placeholder="City" value={editWirePayeeForm.city} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, city: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+                <Input placeholder="State / Province" value={editWirePayeeForm.stateProvince} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, stateProvince: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+                <Input placeholder="Postal / ZIP Code" value={editWirePayeeForm.postalCode} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, postalCode: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white font-mono" />
+              </div>
+              {editWirePayeeForm.type === "business" && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Input placeholder="Business Reg / Tax ID" value={editWirePayeeForm.businessRegistrationId} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, businessRegistrationId: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white font-mono" />
+                  <Input placeholder="Contact Person" value={editWirePayeeForm.contactPerson} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, contactPerson: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+                </div>
+              )}
+              <Input placeholder="Admin compliance notes" value={editWirePayeeForm.adminNotes} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, adminNotes: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+            </div>
+          </div>
+          <ShadDialogFooter>
+            <Button variant="ghost" className="text-slate-400 hover:text-white" onClick={() => setEditingWirePayee(null)}>Cancel</Button>
+            <Button
+              disabled={updateWirePayeeMutation.isPending}
+              onClick={() =>
+                editingWirePayee &&
+                updateWirePayeeMutation.mutate({
+                  id: editingWirePayee.id,
+                  patch: {
+                    name: editWirePayeeForm.name.trim(),
+                    bankName: editWirePayeeForm.bankName.trim(),
+                    accountNumber: editWirePayeeForm.accountNumber.trim(),
+                    routingNumber: editWirePayeeForm.routingNumber.trim(),
+                    type: editWirePayeeForm.type,
+                    status: editWirePayeeForm.status,
+                    addressLine1: editWirePayeeForm.addressLine1.trim() || null,
+                    addressLine2: editWirePayeeForm.addressLine2.trim() || null,
+                    city: editWirePayeeForm.city.trim() || null,
+                    stateProvince: editWirePayeeForm.stateProvince.trim() || null,
+                    postalCode: editWirePayeeForm.postalCode.trim() || null,
+                    businessRegistrationId: editWirePayeeForm.businessRegistrationId.trim() || null,
+                    contactPerson: editWirePayeeForm.contactPerson.trim() || null,
+                    adminNotes: editWirePayeeForm.adminNotes.trim() || null,
+                  },
+                })
+              }
+              className="bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              {updateWirePayeeMutation.isPending ? "Saving…" : "Save Beneficiary"}
+            </Button>
+          </ShadDialogFooter>
+        </ShadDialogContent>
+      </ShadDialog>
     </div>
   );
 }

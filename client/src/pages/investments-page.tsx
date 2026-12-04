@@ -22,6 +22,8 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { cn } from "@/lib/utils";
 import { LiveMarketPanel } from "@/components/market/live-market-panel";
 import { formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
+import { resolveEffectiveLiveValuation } from "@shared/client-controls";
+import { validatePositiveAmount } from "@shared/banking-validation";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
 
 const STOCKS = [...DEFAULT_STOCK_SYMBOLS];
@@ -85,7 +87,8 @@ export default function InvestmentsPage() {
   const [etfAccount, setEtfAccount] = useState<string>("");
 
   const clientCurrency = clientBalanceCurrency(user);
-  const liveValuationEnabled = Boolean(platform.liveMarketValuationEnabled);
+  const liveValuationEnabled = resolveEffectiveLiveValuation(platform, features);
+  const formatVal = (v: any) => (features.forceHideBalances ? "••••••" : formatBalance(v, clientCurrency));
 
   const watchlistSymbols = useMemo(() => {
     const held = (investments ?? []).map((inv) => inv.symbol.toUpperCase());
@@ -95,7 +98,7 @@ export default function InvestmentsPage() {
 
   const liveQuotesQuery = useLiveMarketQuotes(
     watchlistSymbols,
-    Boolean(user && features.canViewInvestments && !needsInitialDeposit),
+    Boolean(user && features.canViewInvestments && !needsInitialDeposit && (features.canViewMarketWatch || liveValuationEnabled)),
   );
 
   const liveQuoteMap = useMemo(() => {
@@ -124,6 +127,8 @@ export default function InvestmentsPage() {
 
   // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
+  const canBuy = tradingEnabled && features.canBuyInvestments;
+  const canSell = tradingEnabled && features.canSellInvestments;
   const pricingBlocked = !tradingEnabled;
   const rejectUnpricedOrder = () => {
     toast({ title: "Order unavailable", description: "Orders cannot be placed at this time.", variant: "destructive" });
@@ -131,15 +136,42 @@ export default function InvestmentsPage() {
 
   // Trading eligibility is independent of Accounts-page presentation groups:
   // trusts display under Business & Trust but can also hold and trade investments.
-  const investmentAccounts = accounts?.filter(a =>
-    ['Brokerage Account', 'Traditional IRA', 'Roth IRA', '401(k) / 403(b)', '529 Savings Plan', 'Trust Account'].includes(a.accountType)
-  ) || [];
+  const investmentAccounts = useMemo(
+    () =>
+      (accounts || []).filter(
+        (a: any) =>
+          !a.isHiddenFromClient &&
+          ['Brokerage Account', 'Traditional IRA', 'Roth IRA', '401(k) / 403(b)', '529 Savings Plan', 'Trust Account'].includes(a.accountType),
+      ),
+    [accounts],
+  );
+
+  const selectedStockAccObj = useMemo(
+    () => investmentAccounts.find((a) => String(a.id) === selectedAccount) || null,
+    [investmentAccounts, selectedAccount],
+  );
+  const stockAccTradingBlocked = Boolean((selectedStockAccObj as any)?.isFrozen || (selectedStockAccObj as any)?.blockTrading);
+
+  const selectedEtfAccObj = useMemo(
+    () => investmentAccounts.find((a) => String(a.id) === etfAccount) || null,
+    [investmentAccounts, etfAccount],
+  );
+  const etfAccTradingBlocked = Boolean((selectedEtfAccObj as any)?.isFrozen || (selectedEtfAccObj as any)?.blockTrading);
 
   const handleBuy = () => {
     if (access.blocked) return;
-    if (pricingBlocked) return rejectUnpricedOrder();
+    if (pricingBlocked || !canBuy) return rejectUnpricedOrder();
     if (!selectedAccount) {
       toast({ title: "Select an account", variant: "destructive" });
+      return;
+    }
+    if (stockAccTradingBlocked) {
+      toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
+      return;
+    }
+    const amtCheck = validatePositiveAmount(amount, { label: "Order amount", max: features.maxTradeAmount ?? undefined });
+    if (!amtCheck.valid) {
+      toast({ title: "Invalid order amount", description: amtCheck.message, variant: "destructive" });
       return;
     }
     buyMutation.mutate({
@@ -148,7 +180,7 @@ export default function InvestmentsPage() {
       amount: amount
     }, {
       onSuccess: () => {
-        toast({ title: "Purchase Successful", description: `Bought $${amount} of ${selectedSymbol}` });
+        toast({ title: "Purchase Successful", description: `Bought ${formatVal(amount)} of ${selectedSymbol}` });
         setAmount("");
       },
       onError: (err) => {
@@ -159,9 +191,18 @@ export default function InvestmentsPage() {
 
   const handleSell = () => {
     if (access.blocked) return;
-    if (pricingBlocked) return rejectUnpricedOrder();
+    if (pricingBlocked || !canSell) return rejectUnpricedOrder();
     if (!selectedAccount) {
       toast({ title: "Select an account", variant: "destructive" });
+      return;
+    }
+    if (stockAccTradingBlocked) {
+      toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
+      return;
+    }
+    const sharesNum = Number(shares);
+    if (!shares.trim() || !Number.isFinite(sharesNum) || sharesNum <= 0) {
+      toast({ title: "Enter share quantity", description: "Shares to sell must be greater than zero.", variant: "destructive" });
       return;
     }
     sellMutation.mutate({
@@ -181,14 +222,18 @@ export default function InvestmentsPage() {
 
   const handleFractionalBuy = () => {
     if (access.blocked) return;
-    if (pricingBlocked) return rejectUnpricedOrder();
+    if (pricingBlocked || !canBuy) return rejectUnpricedOrder();
     if (!etfAccount) {
       toast({ title: "Select an account", variant: "destructive" });
       return;
     }
-    const parsed = Number(etfAmount);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      toast({ title: "Enter an investment amount", variant: "destructive" });
+    if (etfAccTradingBlocked) {
+      toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
+      return;
+    }
+    const amtCheck = validatePositiveAmount(etfAmount, { label: "Investment amount", max: features.maxTradeAmount ?? undefined });
+    if (!amtCheck.valid) {
+      toast({ title: "Invalid order amount", description: amtCheck.message, variant: "destructive" });
       return;
     }
     buyMutation.mutate(
@@ -199,7 +244,7 @@ export default function InvestmentsPage() {
       },
       {
         onSuccess: () => {
-          toast({ title: "Purchase Successful", description: `Bought $${etfAmount} of ${selectedETF}` });
+          toast({ title: "Purchase Successful", description: `Bought ${formatVal(etfAmount)} of ${selectedETF}` });
           setEtfAmount("");
         },
         onError: (err) => {
@@ -263,15 +308,17 @@ export default function InvestmentsPage() {
           </div>
         ) : (
           <div className="space-y-6">
-            <LiveMarketPanel
-              activeSymbol={chartSymbol}
-              onSelectSymbol={(sym) => {
-                setChartSymbol(sym);
-                if (STOCKS.includes(sym as (typeof STOCKS)[number])) setSelectedSymbol(sym);
-                if (ETFS.includes(sym as (typeof ETFS)[number])) setSelectedETF(sym);
-              }}
-              enabled={Boolean(user && features.canViewInvestments && !needsInitialDeposit)}
-            />
+            {features.canViewMarketWatch && (
+              <LiveMarketPanel
+                activeSymbol={chartSymbol}
+                onSelectSymbol={(sym) => {
+                  setChartSymbol(sym);
+                  if (STOCKS.includes(sym as (typeof STOCKS)[number])) setSelectedSymbol(sym);
+                  if (ETFS.includes(sym as (typeof ETFS)[number])) setSelectedETF(sym);
+                }}
+                enabled={Boolean(user && features.canViewInvestments && features.canViewMarketWatch && !needsInitialDeposit)}
+              />
+            )}
 
           <Tabs defaultValue="stocks" className="w-full">
             <TabsList className="grid w-full sm:w-auto sm:inline-grid grid-cols-3 mb-5 bg-slate-200/60 dark:bg-muted/40 p-1 rounded-lg">
@@ -341,19 +388,26 @@ export default function InvestmentsPage() {
                           <SelectContent>
                             {investmentAccounts.map(a => (
                               <SelectItem key={a.id} value={a.id.toString()}>
-                                {accountLabel(a)} ({formatBalance(a.balance,clientBalanceCurrency(user))})
+                                {accountLabel(a)} ({formatVal(a.balance)})
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                       </div>
 
-                      <Tabs defaultValue="buy" className="w-full">
-                        <TabsList className="grid w-full grid-cols-2 mb-4 bg-slate-100 dark:bg-muted/40 rounded-md p-1">
-                          <TabsTrigger value="buy" className="rounded-sm text-xs">Buy</TabsTrigger>
-                          <TabsTrigger value="sell" className="rounded-sm text-xs">Sell</TabsTrigger>
+                      {stockAccTradingBlocked && (
+                        <div className="mb-4 rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                          Trading is currently paused on this account.
+                        </div>
+                      )}
+
+                      <Tabs defaultValue={canBuy ? "buy" : "sell"} className="w-full">
+                        <TabsList className={cn("grid w-full mb-4 bg-slate-100 dark:bg-muted/40 rounded-md p-1", canBuy && canSell ? "grid-cols-2" : "grid-cols-1")}>
+                          {canBuy && <TabsTrigger value="buy" className="rounded-sm text-xs">Buy</TabsTrigger>}
+                          {canSell && <TabsTrigger value="sell" className="rounded-sm text-xs">Sell</TabsTrigger>}
                         </TabsList>
 
+                        {canBuy && (
                         <TabsContent value="buy" className="space-y-4">
                           <div className="space-y-1.5">
                             <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Amount</Label>
@@ -364,17 +418,24 @@ export default function InvestmentsPage() {
                               value={amount}
                               onChange={e => setAmount(e.target.value)}
                             />
+                            {features.maxTradeAmount !== null && (
+                              <p className="text-[11px] text-slate-600 dark:text-muted-foreground">
+                                Max single order: {formatBalance(features.maxTradeAmount, clientCurrency)}
+                              </p>
+                            )}
                           </div>
                           <Button
                             data-funds-action=""
                             className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
                             onClick={handleBuy}
-                            disabled={(pricingBlocked && !access.blocked) || buyMutation.isPending}
+                            disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || buyMutation.isPending}
                           >
                             {buyMutation.isPending ? "Processing..." : "Buy Stock"}
                           </Button>
                         </TabsContent>
+                        )}
 
+                        {canSell && (
                         <TabsContent value="sell" className="space-y-4">
                           <div className="space-y-1.5">
                             <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Shares</Label>
@@ -390,11 +451,12 @@ export default function InvestmentsPage() {
                             data-funds-action=""
                             className="w-full bg-rose-800 hover:bg-rose-900 text-white rounded-md"
                             onClick={handleSell}
-                            disabled={(pricingBlocked && !access.blocked) || sellMutation.isPending}
+                            disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || sellMutation.isPending}
                           >
                             {sellMutation.isPending ? "Processing..." : "Sell Shares"}
                           </Button>
                         </TabsContent>
+                        )}
                       </Tabs>
                     </CardContent>
                   </Card>
@@ -418,10 +480,10 @@ export default function InvestmentsPage() {
                           <div>
                             <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-muted-foreground">Portfolio Value</p>
                             <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground" data-testid="text-investments-portfolio-total">
-                              {formatBalance(portfolioSummary.marketTotal, clientCurrency)}
+                              {formatVal(portfolioSummary.marketTotal)}
                             </p>
                           </div>
-                          {portfolioSummary.hasLive && portfolioSummary.totalGainPercent !== null && (
+                          {!features.forceHideBalances && portfolioSummary.hasLive && portfolioSummary.totalGainPercent !== null && (
                             <div>
                               <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-muted-foreground">Unrealized P&amp;L</p>
                               <p className={cn(
@@ -472,7 +534,7 @@ export default function InvestmentsPage() {
                                       )}
                                     </div>
                                   </TableCell>
-                                  <TableCell className="text-right font-sans text-xs tabular-nums">{Number(inv.shares).toFixed(4)}</TableCell>
+                                  <TableCell className="text-right font-sans text-xs tabular-nums">{features.forceHideBalances ? "••••" : Number(inv.shares).toFixed(4)}</TableCell>
                                   <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice, clientCurrency)}</TableCell>
                                   <TableCell className="text-right font-mono text-xs tabular-nums">
                                     {liveQuote ? (
@@ -491,8 +553,8 @@ export default function InvestmentsPage() {
                                   </TableCell>
                                   <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
                                     <div className="inline-flex flex-col items-end">
-                                      <span>{formatBalance(valuation.marketValue, clientCurrency)}</span>
-                                      {valuation.isLive && valuation.gainLoss !== null && valuation.gainLossPercent !== null && (
+                                      <span>{formatVal(valuation.marketValue)}</span>
+                                      {!features.forceHideBalances && valuation.isLive && valuation.gainLoss !== null && valuation.gainLossPercent !== null && (
                                         <span className={cn("text-[11px] font-mono", pnlUp ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
                                           {pnlUp ? "+" : ""}{formatBalance(valuation.gainLoss, clientCurrency)} ({pnlUp ? "+" : ""}{valuation.gainLossPercent.toFixed(2)}%)
                                         </span>
@@ -510,6 +572,7 @@ export default function InvestmentsPage() {
                     </CardContent>
                   </Card>
 
+                  {features.canViewMarketWatch && (
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                       <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Live Equities Watchlist</CardTitle>
@@ -550,14 +613,15 @@ export default function InvestmentsPage() {
                       })}
                     </CardContent>
                   </Card>
+                  )}
                 </div>
               </div>
             </TabsContent>
 
             {/* ETF/Fractional Trading */}
             <TabsContent value="etfs" className="space-y-6">
-              <div className={cn("grid gap-5 items-start", tradingEnabled && "lg:grid-cols-3")}>
-                {tradingEnabled && (
+              <div className={cn("grid gap-5 items-start", canBuy && features.canViewMarketWatch && "lg:grid-cols-3")}>
+                {canBuy && (
                 <div className="lg:col-span-1">
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <div className="bg-slate-50/75 dark:bg-muted/20 p-5 border-b border-slate-100 dark:border-border">
@@ -588,12 +652,18 @@ export default function InvestmentsPage() {
                           <SelectContent>
                             {investmentAccounts.map(a => (
                               <SelectItem key={a.id} value={a.id.toString()}>
-                                {accountLabel(a)} ({formatBalance(a.balance,clientBalanceCurrency(user))})
+                                {accountLabel(a)} ({formatVal(a.balance)})
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                       </div>
+
+                      {etfAccTradingBlocked && (
+                        <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                          Trading is currently paused on this account.
+                        </div>
+                      )}
 
                       <div>
                         <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5 block">Invest Amount</Label>
@@ -604,13 +674,18 @@ export default function InvestmentsPage() {
                           value={etfAmount}
                           onChange={e => setEtfAmount(e.target.value)}
                         />
+                        {features.maxTradeAmount !== null && (
+                          <p className="mt-1 text-[11px] text-slate-600 dark:text-muted-foreground">
+                            Max single order: {formatBalance(features.maxTradeAmount, clientCurrency)}
+                          </p>
+                        )}
                       </div>
 
                       <Button
                         data-funds-action=""
                         className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
                         onClick={handleFractionalBuy}
-                        disabled={(pricingBlocked && !access.blocked) || buyMutation.isPending}
+                        disabled={(pricingBlocked && !access.blocked) || etfAccTradingBlocked || buyMutation.isPending}
                       >
                         {buyMutation.isPending ? "Processing..." : "Buy Fractional Shares"}
                       </Button>
@@ -619,7 +694,8 @@ export default function InvestmentsPage() {
                 </div>
                 )}
 
-                <div className={cn(tradingEnabled && "lg:col-span-2")}>
+                {features.canViewMarketWatch ? (
+                <div className={cn(canBuy && "lg:col-span-2")}>
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                     <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
                       <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Live ETF Quotes</CardTitle>
@@ -666,6 +742,13 @@ export default function InvestmentsPage() {
                     </CardContent>
                   </Card>
                 </div>
+                ) : (
+                  !canBuy && (
+                    <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs p-6 text-center text-xs text-slate-500 dark:text-muted-foreground">
+                      Market watch quotes are hidden under your current account configuration.
+                    </Card>
+                  )
+                )}
               </div>
             </TabsContent>
 
@@ -690,7 +773,7 @@ export default function InvestmentsPage() {
                         return (
                           <TableRow key={a.id} className="border-slate-100 dark:border-border/50">
                             <TableCell className="text-sm font-medium text-slate-900 dark:text-foreground">{accountLabel(a)}</TableCell>
-                            <TableCell className="text-right font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">{formatBalance(balance,clientBalanceCurrency(user))}</TableCell>
+                            <TableCell className="text-right font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">{formatVal(balance)}</TableCell>
                           </TableRow>
                         );
                       })}
