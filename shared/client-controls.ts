@@ -92,6 +92,7 @@ export const platformSettingsSchema = z.object({
   globalNoticeMessage: z.string().trim().max(1000).default(""),
   globalNoticeSeverity: noticeSeveritySchema.default("info"),
   marketTradingEnabled: z.boolean().default(false),
+  liveMarketValuationEnabled: z.boolean().default(true),
   marketPausedMessage: z
     .string()
     .trim()
@@ -128,6 +129,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   globalNoticeMessage: "",
   globalNoticeSeverity: "info",
   marketTradingEnabled: false,
+  liveMarketValuationEnabled: true,
   marketPausedMessage: "Trading is currently paused. Please contact your advisor.",
   applicationsOpen: true,
   cardsFeatureEnabled: true,

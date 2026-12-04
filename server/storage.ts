@@ -26,6 +26,7 @@ export interface IStorage {
   
   // Investments
   getInvestments(accountId: number): Promise<Investment[]>;
+  updateInvestmentPrice(id: number, currentPrice: string): Promise<void>;
   
   // Transactions (Atomic Operations)
   transferFunds(fromAccountId: number, toAccountId: number, amount: string): Promise<Transaction>;
@@ -126,6 +127,10 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(investments).where(eq(investments.accountId, accountId));
   }
 
+  async updateInvestmentPrice(id: number, currentPrice: string): Promise<void> {
+    await db.update(investments).set({ currentPrice }).where(eq(investments.id, id));
+  }
+
   async transferFunds(fromAccountId: number, toAccountId: number, amount: string): Promise<Transaction> {
     if (moneyToCents(amount) <= 0n) throw new Error("Amount must be positive");
     if (fromAccountId === toAccountId) throw new Error("Choose two different accounts");
@@ -200,9 +205,9 @@ export class DatabaseStorage implements IStorage {
          [investment] = await tx.update(investments)
           .set({ 
             shares: sql`${investments.shares} + ${shares}`,
-            // Weighted average price could be implemented here, but for simplicity keep purchase price of last or initial?
-            // Let's keep purchase price as average cost basis
-            purchasePrice: sql`((${investments.shares} * ${investments.purchasePrice}) + (${shares}::numeric * ${price}::numeric)) / (${investments.shares} + ${shares})`
+            // Weighted average cost basis and latest execution price
+            purchasePrice: sql`((${investments.shares} * ${investments.purchasePrice}) + (${shares}::numeric * ${price}::numeric)) / (${investments.shares} + ${shares})`,
+            currentPrice: String(price),
           })
           .where(eq(investments.id, existing.id))
           .returning();

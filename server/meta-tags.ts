@@ -119,8 +119,8 @@ export async function injectDynamicBrandAndSeo(html: string, req: Request): Prom
   const meta = resolvePageMetadata(req.originalUrl || req.path || "/", portalName);
   const canonicalUrl = origin ? `${origin}${meta.path}` : meta.path;
   const ogImageUrl = origin
-    ? `${origin}/og/veritas-share-${themeId}.png`
-    : `/og/veritas-share-${themeId}.png`;
+    ? `${origin}/og/veritas-share-${themeId}.jpg`
+    : `/og/veritas-share-${themeId}.jpg`;
   const logo512Url = origin
     ? `${origin}/icons/veritas-512-${themeId}.png`
     : `/icons/veritas-512-${themeId}.png`;
@@ -185,7 +185,7 @@ export async function injectDynamicBrandAndSeo(html: string, req: Request): Prom
     ...(ogImageUrl.startsWith("https://")
       ? [`<meta property="og:image:secure_url" content="${escapeHtml(ogImageUrl)}" />`]
       : []),
-    `<meta property="og:image:type" content="image/png" />`,
+    `<meta property="og:image:type" content="image/jpeg" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta property="og:image:alt" content="${escapeHtml(meta.siteName)} — Private Banking & Global Custody" />`,
@@ -235,8 +235,8 @@ export async function buildOEmbedPayload(req: Request) {
 
   const meta = resolvePageMetadata(targetPath, portalName);
   const thumbnailUrl = origin
-    ? `${origin}/og/veritas-share-${themeId}.png`
-    : `/og/veritas-share-${themeId}.png`;
+    ? `${origin}/og/veritas-share-${themeId}.jpg`
+    : `/og/veritas-share-${themeId}.jpg`;
   const providerUrl = origin || "/";
 
   return {

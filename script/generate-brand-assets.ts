@@ -228,13 +228,18 @@ async function main() {
       const svgIcon = buildVeritasCrestSvg(themeId, { tone: "on-dark", withBadge: true });
       fs.writeFileSync(path.join(OUT_ICONS_DIR, `veritas-icon-${themeId}.svg`), svgIcon, "utf-8");
 
-      // 2. High-res 1200x630 Social Share Card PNG per theme
+      // 2. High-res lightweight 1200x630 JPEG Social Share Card per theme (<150 KB for WhatsApp & Outlook)
+      const oldPngPath = path.join(OUT_OG_DIR, `veritas-share-${themeId}.png`);
+      if (fs.existsSync(oldPngPath)) {
+        fs.unlinkSync(oldPngPath);
+      }
       const page = await context.newPage();
       await page.setViewportSize({ width: 1200, height: 630 });
       await page.setContent(buildShareCardHtml(themeId), { waitUntil: "load" });
       await page.screenshot({
-        path: path.join(OUT_OG_DIR, `veritas-share-${themeId}.png`),
-        type: "png",
+        path: path.join(OUT_OG_DIR, `veritas-share-${themeId}.jpg`),
+        type: "jpeg",
+        quality: 88,
       });
 
       // 3. Theme-matched PNG icons (180, 192, 512)

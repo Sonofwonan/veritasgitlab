@@ -22,6 +22,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { cn } from "@/lib/utils";
 import { LiveMarketPanel } from "@/components/market/live-market-panel";
 import { formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
+import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
 
 const STOCKS = [...DEFAULT_STOCK_SYMBOLS];
 const ETFS = [...DEFAULT_ETF_SYMBOLS];
@@ -83,10 +84,14 @@ export default function InvestmentsPage() {
   const [etfAmount, setEtfAmount] = useState("");
   const [etfAccount, setEtfAccount] = useState<string>("");
 
+  const clientCurrency = clientBalanceCurrency(user);
+  const liveValuationEnabled = Boolean(platform.liveMarketValuationEnabled);
+
   const watchlistSymbols = useMemo(() => {
     const held = (investments ?? []).map((inv) => inv.symbol.toUpperCase());
-    return Array.from(new Set([...STOCKS, ...ETFS, ...held]));
-  }, [investments]);
+    const fx = fxSymbolsNeededForCurrency(clientCurrency);
+    return Array.from(new Set([...STOCKS, ...ETFS, ...held, ...fx]));
+  }, [investments, clientCurrency]);
 
   const liveQuotesQuery = useLiveMarketQuotes(
     watchlistSymbols,
@@ -100,6 +105,22 @@ export default function InvestmentsPage() {
     }
     return map;
   }, [liveQuotesQuery.data]);
+
+  const portfolioSummary = useMemo(() => {
+    const rows = investments ?? [];
+    let marketTotal = 0;
+    let costTotal = 0;
+    let hasLive = false;
+    for (const inv of rows) {
+      const val = evaluateHoldingValuation(inv, liveQuoteMap, clientCurrency, liveValuationEnabled);
+      marketTotal += val.marketValue;
+      costTotal += val.costBasis;
+      if (val.isLive) hasLive = true;
+    }
+    const totalGain = marketTotal - costTotal;
+    const totalGainPercent = costTotal > 0 ? (totalGain / costTotal) * 100 : null;
+    return { marketTotal, costTotal, totalGain, totalGainPercent, hasLive };
+  }, [investments, liveQuoteMap, clientCurrency, liveValuationEnabled]);
 
   // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
@@ -383,9 +404,36 @@ export default function InvestmentsPage() {
                 {/* Portfolio Table & Live Equities */}
                 <div className={cn("min-w-0 space-y-5", tradingEnabled && "lg:col-span-2")}>
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
-                    <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
-                      <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Current Holdings</CardTitle>
-                      <CardDescription className="text-xs">Recorded custody positions alongside live exchange quotes</CardDescription>
+                    <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Current Holdings</CardTitle>
+                        <CardDescription className="text-xs">
+                          {liveValuationEnabled
+                            ? `Mark-to-market portfolio value in ${clientCurrency} alongside live exchange quotes`
+                            : "Recorded custody positions alongside live exchange quotes"}
+                        </CardDescription>
+                      </div>
+                      {(investments?.length ?? 0) > 0 && (
+                        <div className="flex flex-wrap items-center gap-4 text-right">
+                          <div>
+                            <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-muted-foreground">Portfolio Value</p>
+                            <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground" data-testid="text-investments-portfolio-total">
+                              {formatBalance(portfolioSummary.marketTotal, clientCurrency)}
+                            </p>
+                          </div>
+                          {portfolioSummary.hasLive && portfolioSummary.totalGainPercent !== null && (
+                            <div>
+                              <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-muted-foreground">Unrealized P&amp;L</p>
+                              <p className={cn(
+                                "font-mono text-xs font-semibold tabular-nums",
+                                portfolioSummary.totalGain >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400",
+                              )}>
+                                {portfolioSummary.totalGain >= 0 ? "+" : ""}{formatBalance(portfolioSummary.totalGain, clientCurrency)} ({portfolioSummary.totalGain >= 0 ? "+" : ""}{portfolioSummary.totalGainPercent.toFixed(2)}%)
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </CardHeader>
                     <CardContent className="p-0 overflow-x-auto">
                       {loadingInv ? (
@@ -397,31 +445,35 @@ export default function InvestmentsPage() {
                               <TableHead className="text-xs">Symbol</TableHead>
                               <TableHead className="text-xs text-right">Shares</TableHead>
                               <TableHead className="text-xs text-right">Avg Price</TableHead>
-                              <TableHead className="text-xs text-right">Stored Price</TableHead>
-                              <TableHead className="text-xs text-right">Stored Value</TableHead>
                               <TableHead className="text-xs text-right">Live Quote</TableHead>
-                              <TableHead className="text-xs text-right">Live Value</TableHead>
+                              <TableHead className="text-xs text-right">Mark Price ({clientCurrency})</TableHead>
+                              <TableHead className="text-xs text-right">Market Value ({clientCurrency})</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
                             {investments.map((inv) => {
-                              const marketValue = Number(inv.shares) * Number(inv.currentPrice ?? inv.purchasePrice);
-                              const liveQuote = liveQuoteMap.get(inv.symbol.toUpperCase());
-                              const liveValue = liveQuote ? Number(inv.shares) * liveQuote.price : null;
+                              const valuation = evaluateHoldingValuation(inv, liveQuoteMap, clientCurrency, liveValuationEnabled);
+                              const liveQuote = valuation.quote ?? liveQuoteMap.get(inv.symbol.toUpperCase());
                               const up = (liveQuote?.changePercent ?? 0) >= 0;
+                              const pnlUp = (valuation.gainLoss ?? 0) >= 0;
                               return (
                                 <TableRow
                                   key={inv.id}
                                   className="border-slate-100 dark:border-border/50 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-muted/30"
                                   onClick={() => setChartSymbol(inv.symbol.toUpperCase())}
                                 >
-                                  <TableCell className="font-semibold text-slate-900 dark:text-foreground">{inv.symbol}</TableCell>
-                                  <TableCell className="text-right font-sans text-xs tabular-nums">{Number(inv.shares).toFixed(4)}</TableCell>
-                                  <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice,clientBalanceCurrency(user))}</TableCell>
-                                  <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.currentPrice ?? inv.purchasePrice,clientBalanceCurrency(user))}</TableCell>
-                                  <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
-                                    {formatBalance(marketValue,clientBalanceCurrency(user))}
+                                  <TableCell className="font-semibold text-slate-900 dark:text-foreground">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <span>{inv.symbol}</span>
+                                      {valuation.isLive && (
+                                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                          Live
+                                        </span>
+                                      )}
+                                    </div>
                                   </TableCell>
+                                  <TableCell className="text-right font-sans text-xs tabular-nums">{Number(inv.shares).toFixed(4)}</TableCell>
+                                  <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice, clientCurrency)}</TableCell>
                                   <TableCell className="text-right font-mono text-xs tabular-nums">
                                     {liveQuote ? (
                                       <div className="inline-flex flex-col items-end">
@@ -434,8 +486,18 @@ export default function InvestmentsPage() {
                                       </div>
                                     ) : "—"}
                                   </TableCell>
-                                  <TableCell className="text-right font-mono font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
-                                    {liveValue !== null && liveQuote ? formatMarketPrice(liveValue, liveQuote.currency) : "—"}
+                                  <TableCell className="text-right text-xs tabular-nums">
+                                    {formatBalance(valuation.unitPrice, clientCurrency)}
+                                  </TableCell>
+                                  <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
+                                    <div className="inline-flex flex-col items-end">
+                                      <span>{formatBalance(valuation.marketValue, clientCurrency)}</span>
+                                      {valuation.isLive && valuation.gainLoss !== null && valuation.gainLossPercent !== null && (
+                                        <span className={cn("text-[11px] font-mono", pnlUp ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                          {pnlUp ? "+" : ""}{formatBalance(valuation.gainLoss, clientCurrency)} ({pnlUp ? "+" : ""}{valuation.gainLossPercent.toFixed(2)}%)
+                                        </span>
+                                      )}
+                                    </div>
                                   </TableCell>
                                 </TableRow>
                               );
