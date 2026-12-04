@@ -1169,12 +1169,14 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(dashHtml.includes('data-testid="button-dashboard-notifications"'));
     assert(dashHtml.includes('data-testid="topbar-notifications-button"'));
     assert.equal(displayedValue(dashHtml, "dashboard-notifications-unread-count"), "3");
+    assert(dashHtml.includes('data-testid="floating-chat-button"'));
+    assert.equal(displayedValue(dashHtml, "floating-chat-unread-count"), "1");
 
     const disabledControls = {
       platform: DEFAULT_PLATFORM_SETTINGS,
-      features: { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInboxTab: false, canEditPreferences: false },
+      features: { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInboxTab: false, canEditPreferences: false, canViewSupportTab: false },
       notice: DEFAULT_CLIENT_NOTICE,
-      effective: resolveEffectiveFeatures(DEFAULT_PLATFORM_SETTINGS, { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInboxTab: false, canEditPreferences: false }),
+      effective: resolveEffectiveFeatures(DEFAULT_PLATFORM_SETTINGS, { ...DEFAULT_CLIENT_FEATURE_FLAGS, canViewInboxTab: false, canEditPreferences: false, canViewSupportTab: false }),
     };
     const hiddenHtml = render(DashboardPage, {}, [
       ...base.filter((item) => item.key[0] !== "/api/client/controls"),
@@ -1182,6 +1184,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     ]);
     assert(!hiddenHtml.includes('data-testid="button-dashboard-notifications"'));
     assert(!hiddenHtml.includes('data-testid="topbar-notifications-button"'));
+    assert(!hiddenHtml.includes('data-testid="floating-chat-button"'));
   });
 
   it("renders self-hosted direct client advisor chat and admin live chat console without Twilio", () => {
@@ -1272,6 +1275,37 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(adminChatHtml.includes("Hello advisor"));
     assert(adminChatHtml.includes('data-testid="admin-chat-input"'));
   });
+
+  it("renders Live Chat as a dedicated Settings tab separated from Inbox & Alerts and Private Advisor", () => {
+    const settingsHtml = render(SettingsPage, {}, [
+      ...dashboardData([{ id: 61, accountType: "Brokerage Account", balance: "5000.00" }]),
+      { key: ["/api/client/contact-details"], value: { email: "alex@example.com", phoneNumber: "", residentialAddress: null, mailingAddress: null } },
+      { key: ["/api/client/banking-preferences"], value: { statementDelivery: "electronic", loginAlerts: true, transactionAlerts: true, sessionTimeoutMinutes: 15 } },
+      {
+        key: ["/api/notifications"],
+        value: {
+          unreadCount: 2,
+          items: [],
+        },
+      },
+      {
+        key: ["/api/chat/messages"],
+        value: {
+          unreadCount: 1,
+          messages: [],
+        },
+      },
+    ]);
+    assert(settingsHtml.includes('data-testid="settings-tab-chat"'));
+    assert(settingsHtml.includes("Live Chat"));
+    assert.equal(displayedValue(settingsHtml, "settings-tab-chat-badge"), "1");
+    assert(settingsHtml.includes('data-testid="settings-tab-notifications"'));
+    assert.equal(displayedValue(settingsHtml, "settings-tab-notifications-badge"), "2");
+    assert(settingsHtml.includes('data-testid="settings-panel-chat"'));
+    assert(settingsHtml.includes('data-testid="settings-panel-notifications"'));
+    assert(settingsHtml.includes('data-testid="settings-panel-support"'));
+  });
 });
+
 
 
