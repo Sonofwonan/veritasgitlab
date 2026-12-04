@@ -1,18 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
+  Check,
+  CheckCheck,
   CheckCircle2,
   FileText,
   Mail,
   MessageSquare,
   Phone,
   RefreshCw,
+  Search,
   Send,
   Settings2,
+  Trash2,
   Users,
   Wrench,
 } from "lucide-react";
+import { CHAT_RETENTION_DAYS } from "@shared/chat";
 import {
   DEFAULT_NOTIFICATION_CHANNEL_CONFIG,
   NOTIFICATION_CATEGORIES,
@@ -30,23 +35,26 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
+import { useAdminChatSocket, useAdminChatThreadDetail, useAdminChatThreads } from "@/hooks/use-chat";
 import { adminFetch, StatusLabel } from "./admin-status";
 import { validatePhoneForCountry, validateStrictEmail } from "@shared/banking-validation";
 
-type NotificationSubTab = "compose" | "logs" | "templates" | "transport";
+export type NotificationSubTab = "compose" | "chat" | "logs" | "templates" | "transport";
 
 export function NotificationCenterPanel({
   adminKey,
   users,
   defaultUserId,
+  defaultSubTab,
 }: {
   adminKey: string;
   users: Array<{ id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null }>;
   defaultUserId?: number | null;
+  defaultSubTab?: NotificationSubTab;
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [subTab, setSubTab] = useState<NotificationSubTab>("compose");
+  const [subTab, setSubTab] = useState<NotificationSubTab>(defaultSubTab || "compose");
 
   // Queries
   const statusQuery = useQuery<NotificationTransportStatus>({
@@ -75,10 +83,27 @@ export function NotificationCenterPanel({
   const [body, setBody] = useState("");
   const [lastDispatchReport, setLastDispatchReport] = useState<ClientNotificationRecord[] | null>(null);
 
+  const [chatSearch, setChatSearch] = useState("");
+  const [chatUserId, setChatUserId] = useState<number | null>(defaultUserId ?? null);
+  const [chatDraft, setChatDraft] = useState("");
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const threadsQuery = useAdminChatThreads(adminKey, true);
+  const chatDetailQuery = useAdminChatThreadDetail(adminKey, chatUserId, subTab === "chat");
+  const wsConnected = useAdminChatSocket(adminKey, true, subTab === "chat" ? chatUserId : null);
+
+  useEffect(() => {
+    if (defaultSubTab) {
+      setSubTab(defaultSubTab);
+    }
+  }, [defaultSubTab]);
+
   useEffect(() => {
     if (defaultUserId) {
       setTargetMode("single");
       setSelectedUserId(String(defaultUserId));
+      setChatUserId(defaultUserId);
     }
   }, [defaultUserId]);
 
@@ -86,7 +111,75 @@ export function NotificationCenterPanel({
     if (!selectedUserId && users.length > 0 && !defaultUserId) {
       setSelectedUserId(String(users[0].id));
     }
-  }, [users, selectedUserId, defaultUserId]);
+    if (!chatUserId && users.length > 0 && !defaultUserId) {
+      setChatUserId(threadsQuery.data?.threads?.[0]?.userId ?? users[0].id);
+    }
+  }, [users, selectedUserId, defaultUserId, chatUserId, threadsQuery.data?.threads]);
+
+  const sendChatReplyMutation = useMutation({
+    mutationFn: async ({ userId, message }: { userId: number; message: string }) => {
+      const res = await adminFetch(`/api/admin/chat/${userId}/messages`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to send chat reply");
+      return data;
+    },
+    onSuccess: (_data, vars) => {
+      setChatDraft("");
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", vars.userId, "messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+    },
+    onError: (err: any) => toast({ title: "Reply failed", description: err.message, variant: "destructive" }),
+  });
+
+  const markChatReadMutation = useMutation({
+    mutationFn: async (userId: number) => {
+      await adminFetch(`/api/admin/chat/${userId}/read`, adminKey, { method: "POST" });
+    },
+    onSuccess: (_d, userId) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", userId, "messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+    },
+  });
+
+  const deleteConversationMutation = useMutation({
+    mutationFn: async (userId: number) => {
+      const res = await adminFetch(`/api/admin/chat/${userId}`, adminKey, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to delete conversation");
+      return data as { ok: boolean; deletedCount: number };
+    },
+    onSuccess: (data, userId) => {
+      setConfirmDeleteChat(false);
+      queryClient.setQueryData(["/api/admin/chat", userId, "messages"], (prev: any) =>
+        prev ? { ...prev, messages: [], unreadCount: 0 } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+      toast({
+        title: "Conversation Deleted",
+        description: `Removed ${data.deletedCount} message${data.deletedCount === 1 ? "" : "s"} from this thread.`,
+      });
+    },
+    onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  useEffect(() => {
+    setConfirmDeleteChat(false);
+  }, [chatUserId]);
+
+  useEffect(() => {
+    if (subTab === "chat" && chatUserId && (chatDetailQuery.data?.unreadCount ?? 0) > 0) {
+      markChatReadMutation.mutate(chatUserId);
+    }
+  }, [subTab, chatUserId, chatDetailQuery.data?.unreadCount]);
+
+  useEffect(() => {
+    if (subTab === "chat" && chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [subTab, chatDetailQuery.data?.messages?.length, chatUserId]);
 
   // Config State
   const [configDraft, setConfigDraft] = useState<NotificationChannelConfig>(DEFAULT_NOTIFICATION_CHANNEL_CONFIG);
@@ -210,11 +303,23 @@ export function NotificationCenterPanel({
   });
 
   const env = statusQuery.data?.envStatus;
+  const totalChatUnread = threadsQuery.data?.totalUnread ?? 0;
 
   return (
     <div className="space-y-5" data-testid="admin-notification-center">
       {/* Transport Readiness Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs">
+            <span>Direct Portal Chat</span>
+            <MessageSquare className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="mt-2">
+            <StatusLabel tone="emerald">
+              Self-Hosted Ready (No Twilio)
+            </StatusLabel>
+          </div>
+        </div>
         <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span>Portal In-App Inbox</span>
@@ -244,7 +349,7 @@ export function NotificationCenterPanel({
           </div>
           <div className="mt-2">
             <StatusLabel tone={env?.twilioSmsReady ? "emerald" : "amber"}>
-              {env?.twilioSmsReady ? "SMS Ready" : "Needs Twilio SMS Env"}
+              {env?.twilioSmsReady ? "SMS Ready" : "Optional · Env Needed"}
             </StatusLabel>
           </div>
         </div>
@@ -255,7 +360,7 @@ export function NotificationCenterPanel({
           </div>
           <div className="mt-2">
             <StatusLabel tone={env?.twilioWhatsappReady ? "emerald" : "amber"}>
-              {env?.twilioWhatsappReady ? "WhatsApp Ready" : "Needs WhatsApp Env"}
+              {env?.twilioWhatsappReady ? "WhatsApp Ready" : "Optional · Env Needed"}
             </StatusLabel>
           </div>
         </div>
@@ -265,6 +370,11 @@ export function NotificationCenterPanel({
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[#1E293B] pb-2">
         {[
           { id: "compose" as const, label: "Compose & Send", icon: Send },
+          {
+            id: "chat" as const,
+            label: totalChatUnread > 0 ? `Live Client Chat (${totalChatUnread})` : "Live Client Chat",
+            icon: MessageSquare,
+          },
           { id: "logs" as const, label: `Delivery Logs (${logsQuery.data?.length ?? 0})`, icon: FileText },
           { id: "templates" as const, label: "Templates", icon: Settings2 },
           { id: "transport" as const, label: "SMTP & Phone Channels", icon: Wrench },
@@ -287,6 +397,285 @@ export function NotificationCenterPanel({
           );
         })}
       </div>
+
+      {/* SUBTAB 0: LIVE CLIENT CHAT */}
+      {subTab === "chat" && (() => {
+        const allThreads = threadsQuery.data?.threads ?? [];
+        const needle = chatSearch.trim().toLowerCase();
+        const filteredThreads = allThreads.filter((t) => {
+          if (!needle) return true;
+          return (
+            t.userName.toLowerCase().includes(needle) ||
+            t.userEmail.toLowerCase().includes(needle) ||
+            (t.clientRef || "").toLowerCase().includes(needle)
+          );
+        });
+        const activeThread = allThreads.find((t) => t.userId === chatUserId) ?? null;
+        const activeClient = chatDetailQuery.data?.client;
+        const messages = chatDetailQuery.data?.messages ?? [];
+
+        return (
+          <div
+            data-testid="admin-live-chat-panel"
+            className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)] text-xs"
+          >
+            {/* Left Thread Selector */}
+            <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] flex flex-col overflow-hidden max-h-[560px]">
+              <div className="p-3 border-b border-[#1E293B] space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-white">Client Conversations</h3>
+                  <span className="text-[11px] text-slate-400">
+                    {wsConnected ? "Live WebSocket" : "Syncing"}
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                  <Input
+                    value={chatSearch}
+                    onChange={(e) => setChatSearch(e.target.value)}
+                    placeholder="Filter client name or ref…"
+                    className="h-8 pl-8 bg-[#080D15] border-[#1E293B] text-white text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto divide-y divide-[#1E293B]">
+                {threadsQuery.isLoading ? (
+                  <p className="p-4 text-center text-slate-400">Loading client threads…</p>
+                ) : filteredThreads.length === 0 ? (
+                  <p className="p-4 text-center text-slate-400">No matching clients found.</p>
+                ) : (
+                  filteredThreads.map((thread) => {
+                    const selected = thread.userId === chatUserId;
+                    return (
+                      <button
+                        key={thread.userId}
+                        type="button"
+                        data-testid={`admin-chat-thread-${thread.userId}`}
+                        onClick={() => setChatUserId(thread.userId)}
+                        className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
+                          selected ? "bg-emerald-500/10 border-l-2 border-l-emerald-500" : "hover:bg-[#080D15]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white truncate">{thread.userName}</span>
+                          {thread.unreadCount > 0 && (
+                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums shrink-0">
+                              {thread.unreadCount}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span className="font-mono truncate">{thread.clientRef || `#${thread.userId}`}</span>
+                          {thread.lastMessageAt && (
+                            <span className="tabular-nums shrink-0">
+                              {new Date(thread.lastMessageAt).toLocaleDateString()}
+                            </span>
+                          )}
+                        </div>
+                        {thread.lastMessage && (
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {thread.lastSenderRole === "admin" ? "You: " : ""}
+                            {thread.lastMessage}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+
+            {/* Right Active Conversation */}
+            <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] flex flex-col overflow-hidden h-[560px]">
+              {!chatUserId ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-400">
+                  <MessageSquare className="w-7 h-7 mb-2 text-slate-600" />
+                  <p className="text-sm font-medium text-white">Select a client to chat</p>
+                  <p className="text-xs mt-1">
+                    Messages appear live inside the client’s portal Alert &amp; Inbox view without Twilio or SMS.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#1E293B] bg-[#0B121D]">
+                    <div>
+                      <p className="text-sm font-semibold text-white">
+                        {activeClient?.name || activeThread?.userName || `Client #${chatUserId}`}
+                      </p>
+                      <p className="text-[11px] text-slate-400 font-mono">
+                        {activeClient?.clientRef || activeThread?.clientRef || `#${chatUserId}`} ·{" "}
+                        {activeClient?.email || activeThread?.userEmail || ""}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        Auto-deletes after {CHAT_RETENTION_DAYS} days
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", chatUserId, "messages"] });
+                          void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+                        }}
+                        className="h-7 px-2.5 border-[#1E293B] text-slate-300 text-[11px]"
+                      >
+                        <RefreshCw className="w-3 h-3 mr-1" /> Refresh
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={messages.length === 0 || deleteConversationMutation.isPending}
+                        onClick={() => setConfirmDeleteChat((v) => !v)}
+                        data-testid="button-delete-chat-conversation"
+                        className="h-7 px-2.5 border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-900/30 hover:text-rose-200 text-[11px]"
+                      >
+                        <Trash2 className="w-3 h-3 mr-1" /> Delete Conversation
+                      </Button>
+                    </div>
+                  </div>
+                  {confirmDeleteChat && (
+                    <div
+                      data-testid="confirm-delete-chat-banner"
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-rose-900/50 bg-rose-950/35 text-xs"
+                    >
+                      <span className="text-rose-200">
+                        Permanently delete all messages in this conversation for both admin and client?
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={deleteConversationMutation.isPending}
+                          onClick={() => setConfirmDeleteChat(false)}
+                          className="h-7 px-2.5 border-[#1E293B] text-slate-200 text-[11px]"
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={deleteConversationMutation.isPending}
+                          onClick={() => deleteConversationMutation.mutate(chatUserId)}
+                          data-testid="confirm-delete-chat-conversation"
+                          className="h-7 px-2.5 bg-rose-600 hover:bg-rose-500 text-white text-[11px]"
+                        >
+                          {deleteConversationMutation.isPending ? "Deleting…" : "Confirm Delete"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    ref={chatScrollRef}
+                    className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#080D15]"
+                  >
+                    {chatDetailQuery.isLoading ? (
+                      <p className="py-10 text-center text-slate-400">Loading conversation…</p>
+                    ) : messages.length === 0 ? (
+                      <div className="py-12 text-center text-slate-400 space-y-1">
+                        <p className="text-slate-200 font-medium">No messages with this client yet</p>
+                        <p>Send a message below to initiate a direct in-portal conversation.</p>
+                      </div>
+                    ) : (
+                      messages.map((msg) => {
+                        const isAdmin = msg.senderRole === "admin";
+                        return (
+                          <div
+                            key={msg.id}
+                            data-testid={`admin-chat-msg-${msg.id}`}
+                            className={`flex flex-col ${isAdmin ? "items-end" : "items-start"}`}
+                          >
+                            <div
+                              className={`max-w-[82%] rounded-lg px-3.5 py-2.5 border ${
+                                isAdmin
+                                  ? "bg-emerald-700/90 border-emerald-600 text-white"
+                                  : "bg-[#0E1623] border-[#1E293B] text-slate-100"
+                              }`}
+                            >
+                              <div
+                                className={`flex items-center justify-between gap-3 text-[10px] mb-1 ${
+                                  isAdmin ? "text-emerald-100/80" : "text-slate-400"
+                                }`}
+                              >
+                                <span className="font-semibold">{msg.senderName}</span>
+                                <span className="tabular-nums">
+                                  {new Date(msg.createdAt).toLocaleString([], {
+                                    month: "short",
+                                    day: "numeric",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </span>
+                              </div>
+                              <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.body}</p>
+                              {isAdmin && (
+                                <div className="mt-1 flex justify-end text-[10px] text-emerald-100/75">
+                                  {msg.readByClientAt ? (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      <CheckCheck className="h-3 w-3" /> Read by client
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      <Check className="h-3 w-3" /> Delivered to portal
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const text = chatDraft.trim();
+                      if (!text || sendChatReplyMutation.isPending) return;
+                      sendChatReplyMutation.mutate({ userId: chatUserId, message: text });
+                    }}
+                    className="p-3 border-t border-[#1E293B] bg-[#0B121D] flex items-end gap-2"
+                  >
+                    <Textarea
+                      value={chatDraft}
+                      onChange={(e) => setChatDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          const text = chatDraft.trim();
+                          if (text && !sendChatReplyMutation.isPending) {
+                            sendChatReplyMutation.mutate({ userId: chatUserId, message: text });
+                          }
+                        }
+                      }}
+                      rows={2}
+                      maxLength={4000}
+                      placeholder="Write a direct reply to this client…"
+                      data-testid="admin-chat-input"
+                      className="min-h-[54px] flex-1 resize-none bg-[#080D15] border-[#1E293B] text-white text-xs"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={!chatDraft.trim() || sendChatReplyMutation.isPending}
+                      data-testid="admin-chat-send"
+                      className="h-10 px-4 bg-emerald-600 hover:bg-emerald-500 text-white whitespace-nowrap shrink-0 gap-1.5"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {sendChatReplyMutation.isPending ? "Sending…" : "Send"}
+                    </Button>
+                  </form>
+                </>
+              )}
+            </section>
+          </div>
+        );
+      })()}
 
       {/* SUBTAB 1: COMPOSE & SEND */}
       {subTab === "compose" && (

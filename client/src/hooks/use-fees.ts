@@ -100,13 +100,15 @@ export function useFeePreview(adminKey: string) {
     refetchInterval: 30000,
   });
 }
-// POST paths: /schedules, /offers, /settings, /enforce-all, /accounts/:id/control, /run,
+// POST paths: /schedules, /offers, /structure-rules, /structure-rules/:id/apply, /structure-rules/apply-all,
+// /management/templates, /management/offers, /custom-charge, /settings, /enforce-all, /accounts/:id/control, /run,
 // /enrollments/:id/state, /assessments/:id/retry|waive|refund.
-// DELETE paths: /schedules/:id, /enrollments/:id, /management/:id, /assessments/:id, /audit/:id.
+// PATCH paths: /schedules/:id, /structure-rules/:id, /management/templates/:id, /management/:id.
+// DELETE paths: /schedules/:id, /structure-rules/:id, /management/templates/:id, /enrollments/:id, /management/:id, /assessments/:id, /audit/:id.
 export function useAdminFeeAction(adminKey: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ path, body, method = "POST" }: { path: string; body?: unknown; method?: "POST" | "DELETE" }) =>
+    mutationFn: ({ path, body, method = "POST" }: { path: string; body?: unknown; method?: "POST" | "PATCH" | "DELETE" }) =>
       feeAdminRequest<FeeRunResult | unknown>(adminKey, path, method, body),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["/api/admin/fees"] });

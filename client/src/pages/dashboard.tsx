@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { useActiveLiquidation } from "@/hooks/use-liquidation-status";
 import {
   TrendingUp, ArrowLeftRight, Clock, Info, ChevronRight, Landmark,
-  BarChart3, Building2, Lock
+  BarChart3, Building2, Lock, Bell
 } from "lucide-react";
 import { transactionDescription, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { useFundsAccess } from "@/hooks/use-funds-access";
@@ -24,6 +24,7 @@ import { useClientControls } from "@/hooks/use-client-controls";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
+import { useClientUnreadCounts } from "@/hooks/use-chat";
 
 const QUICK_ACTIONS = [
   { label: 'Transfer', icon: ArrowLeftRight, href: '/transfers' },
@@ -60,6 +61,8 @@ export default function DashboardPage() {
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
   const access = useFundsAccess();
   const [, setLocation] = useLocation();
+  const canOpenAlertsInbox = features.canViewInboxTab || features.canEditPreferences;
+  const { totalUnread } = useClientUnreadCounts(Boolean(user && canOpenAlertsInbox));
   const snapshot = useClientAccountSnapshot();
   const accounts = (snapshot.data?.accounts ?? []).filter((a: any) => !a.isHiddenFromClient);
   const accountsLoading = snapshot.isLoading;
@@ -232,7 +235,7 @@ export default function DashboardPage() {
         </Dialog>
 
         {/* ── Greeting Header ─────────────────────────────────────────────── */}
-        <div className="flex flex-wrap items-end justify-between gap-2 px-0.5">
+        <div className="flex flex-wrap items-end justify-between gap-3 px-0.5">
           <div>
             <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
               {getGreeting()}{firstName ? `, ${firstName}` : ""}
@@ -241,6 +244,25 @@ export default function DashboardPage() {
               Portfolio summary and account balances
             </p>
           </div>
+          {canOpenAlertsInbox && (
+            <button
+              type="button"
+              onClick={() => setLocation("/settings?tab=notifications")}
+              data-testid="button-dashboard-notifications"
+              className="inline-flex items-center gap-2 h-9 px-3.5 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted text-slate-800 dark:text-foreground text-xs font-medium transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+            >
+              <Bell className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" aria-hidden="true" />
+              <span>Alerts &amp; Inbox</span>
+              {totalUnread > 0 && (
+                <span
+                  data-testid="dashboard-notifications-unread-count"
+                  className="inline-flex min-w-5 h-5 items-center justify-center rounded bg-[var(--site-brand)] dark:bg-primary px-1.5 text-[11px] font-semibold text-white tabular-nums"
+                >
+                  {totalUnread > 99 ? "99+" : totalUnread}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* ── Portfolio Summary Card (Crisp White Private Bank) ───────────── */}

@@ -1,0 +1,441 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  AdminChatThreadDetailResponse,
+  AdminChatThreadsResponse,
+  ChatMessageRecord,
+  ChatWebSocketEvent,
+  ClientChatInboxResponse,
+} from "@shared/chat";
+import type { ClientNotificationRecord } from "@shared/notifications";
+import { apiRequest } from "@/lib/queryClient";
+import { adminFetch } from "@/components/admin/admin-status";
+
+type NotificationsApiShape =
+  | { items?: ClientNotificationRecord[]; unreadCount?: number }
+  | ClientNotificationRecord[];
+
+export function extractNotificationUnreadCount(data: NotificationsApiShape | undefined): number {
+  if (!data) return 0;
+  if (Array.isArray(data)) {
+    return data.filter((item) => !item?.readAt).length;
+  }
+  if (typeof data.unreadCount === "number") return data.unreadCount;
+  if (Array.isArray(data.items)) {
+    return data.items.filter((item) => !item?.readAt).length;
+  }
+  return 0;
+}
+
+export function getChatWsUrl(ticket?: string): string | null {
+  if (typeof window === "undefined" || typeof WebSocket === "undefined") return null;
+  const apiBase = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
+  let originWs: string;
+  if (/^https?:\/\//i.test(apiBase)) {
+    try {
+      const u = new URL(apiBase);
+      originWs = `${u.protocol === "https:" ? "wss:" : "ws:"}//${u.host}`;
+    } catch {
+      originWs = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
+    }
+  } else {
+    originWs = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
+  }
+  return ticket ? `${originWs}/ws/chat?ticket=${encodeURIComponent(ticket)}` : `${originWs}/ws/chat`;
+}
+
+function mergeChatMessage(list: ChatMessageRecord[], nextMsg: ChatMessageRecord): ChatMessageRecord[] {
+  const idx = list.findIndex((m) => m.id === nextMsg.id);
+  if (idx >= 0) {
+    const copy = list.slice();
+    copy[idx] = nextMsg;
+    return copy;
+  }
+  return [...list, nextMsg].sort((a, b) =>
+    a.createdAt === b.createdAt ? a.id - b.id : a.createdAt.localeCompare(b.createdAt),
+  );
+}
+
+// Shared browser-tab WebSocket subscription manager for authenticated client views
+type WsListener = (event: ChatWebSocketEvent) => void;
+const clientListeners = new Set<WsListener>();
+const statusListeners = new Set<(connected: boolean) => void>();
+let sharedClientWs: WebSocket | null = null;
+let sharedClientConnected = false;
+let clientReconnectTimer: number | null = null;
+let clientReconnectAttempt = 0;
+
+function setClientWsStatus(connected: boolean) {
+  sharedClientConnected = connected;
+  for (const fn of statusListeners) fn(connected);
+}
+
+function ensureClientWsConnected() {
+  if (typeof window === "undefined" || typeof WebSocket === "undefined") return;
+  if (clientListeners.size === 0) return;
+  if (sharedClientWs && (sharedClientWs.readyState === WebSocket.OPEN || sharedClientWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  const url = getChatWsUrl();
+  if (!url) return;
+
+  try {
+    const ws = new WebSocket(url);
+    sharedClientWs = ws;
+
+    ws.onopen = () => {
+      clientReconnectAttempt = 0;
+      setClientWsStatus(true);
+    };
+
+    ws.onmessage = (ev) => {
+      try {
+        const event = JSON.parse(String(ev.data)) as ChatWebSocketEvent;
+        for (const fn of clientListeners) fn(event);
+      } catch {
+        // Ignore malformed frames
+      }
+    };
+
+    ws.onclose = () => {
+      if (sharedClientWs === ws) sharedClientWs = null;
+      setClientWsStatus(false);
+      if (clientListeners.size === 0) return;
+      const delay = Math.min(15_000, 1000 * Math.pow(2, clientReconnectAttempt));
+      clientReconnectAttempt++;
+      if (clientReconnectTimer) window.clearTimeout(clientReconnectTimer);
+      clientReconnectTimer = window.setTimeout(() => {
+        clientReconnectTimer = null;
+        ensureClientWsConnected();
+      }, delay);
+    };
+
+    ws.onerror = () => {
+      // onclose handles cleanup & backoff reconnect
+    };
+  } catch {
+    setClientWsStatus(false);
+  }
+}
+
+function teardownClientWsIfIdle() {
+  if (clientListeners.size > 0) return;
+  if (clientReconnectTimer) {
+    window.clearTimeout(clientReconnectTimer);
+    clientReconnectTimer = null;
+  }
+  if (sharedClientWs) {
+    try {
+      sharedClientWs.close();
+    } catch {
+      // ignore
+    }
+    sharedClientWs = null;
+  }
+  setClientWsStatus(false);
+}
+
+export function useClientLiveEvents(enabled: boolean): boolean {
+  const queryClient = useQueryClient();
+  const [connected, setConnected] = useState<boolean>(sharedClientConnected);
+
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || typeof WebSocket === "undefined") {
+      return;
+    }
+
+    const onEvent: WsListener = (event) => {
+      if (event.type === "chat:connected") {
+        void queryClient.invalidateQueries({ queryKey: ["/api/chat/messages"] });
+        void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+        return;
+      }
+      if (event.type === "chat:message") {
+        queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+          const prevList = prev?.messages ?? [];
+          const messages = mergeChatMessage(prevList, event.message);
+          const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+          return { messages, unreadCount };
+        });
+        return;
+      }
+      if (event.type === "chat:read") {
+        queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+          if (!prev) return prev;
+          const messages = prev.messages.map((m) => {
+            if (event.readerRole === "client" && m.senderRole === "admin" && !m.readByClientAt) {
+              return { ...m, readByClientAt: event.readAt };
+            }
+            if (event.readerRole === "admin" && m.senderRole === "client" && !m.readByAdminAt) {
+              return { ...m, readByAdminAt: event.readAt };
+            }
+            return m;
+          });
+          const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+          return { messages, unreadCount };
+        });
+        return;
+      }
+      if (event.type === "chat:deleted") {
+        queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], {
+          messages: [],
+          unreadCount: 0,
+        });
+        return;
+      }
+      if (event.type === "notification:new") {
+        void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+      }
+    };
+
+    const onStatus = (next: boolean) => setConnected(next);
+    clientListeners.add(onEvent);
+    statusListeners.add(onStatus);
+    setConnected(sharedClientConnected);
+    ensureClientWsConnected();
+
+    return () => {
+      clientListeners.delete(onEvent);
+      statusListeners.delete(onStatus);
+      teardownClientWsIfIdle();
+    };
+  }, [enabled, queryClient]);
+
+  return connected;
+}
+
+export function useClientUnreadCounts(enabled: boolean) {
+  useClientLiveEvents(enabled);
+
+  const notificationsQuery = useQuery<NotificationsApiShape>({
+    queryKey: ["/api/notifications"],
+    queryFn: async () => (await apiRequest("GET", "/api/notifications")).json(),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const chatQuery = useQuery<ClientChatInboxResponse>({
+    queryKey: ["/api/chat/messages"],
+    queryFn: async () => (await apiRequest("GET", "/api/chat/messages")).json(),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const unreadNotifications = extractNotificationUnreadCount(notificationsQuery.data);
+  const unreadChat = chatQuery.data?.unreadCount ?? 0;
+  return {
+    unreadNotifications,
+    unreadChat,
+    totalUnread: unreadNotifications + unreadChat,
+    notificationsQuery,
+    chatQuery,
+  };
+}
+
+export function useClientAdvisorChat(enabled: boolean) {
+  const queryClient = useQueryClient();
+  const wsConnected = useClientLiveEvents(enabled);
+
+  const chatQuery = useQuery<ClientChatInboxResponse>({
+    queryKey: ["/api/chat/messages"],
+    queryFn: async () => (await apiRequest("GET", "/api/chat/messages")).json(),
+    enabled,
+    staleTime: 15_000,
+  });
+
+  const sendMutation = useMutation({
+    mutationFn: async (message: string) => {
+      const res = await apiRequest("POST", "/api/chat/messages", { message });
+      return (await res.json()) as { message: ChatMessageRecord };
+    },
+    onSuccess: ({ message }) => {
+      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+        const messages = mergeChatMessage(prev?.messages ?? [], message);
+        const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+        return { messages, unreadCount };
+      });
+    },
+  });
+
+  const markReadMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/chat/read");
+      return (await res.json()) as { ok: boolean; readAt: string };
+    },
+    onSuccess: ({ readAt }) => {
+      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+        if (!prev) return prev;
+        const messages = prev.messages.map((m) =>
+          m.senderRole === "admin" && !m.readByClientAt ? { ...m, readByClientAt: readAt } : m,
+        );
+        return { messages, unreadCount: 0 };
+      });
+    },
+  });
+
+  return {
+    messages: chatQuery.data?.messages ?? [],
+    unreadCount: chatQuery.data?.unreadCount ?? 0,
+    isLoading: chatQuery.isLoading,
+    isError: chatQuery.isError,
+    refetch: chatQuery.refetch,
+    wsConnected,
+    sendMessage: sendMutation.mutateAsync,
+    sending: sendMutation.isPending,
+    sendError: sendMutation.error instanceof Error ? sendMutation.error.message.replace(/^\d+:\s*/, "") : null,
+    markRead: markReadMutation.mutate,
+  };
+}
+
+export function useAdminChatThreads(adminKey: string, enabled: boolean) {
+  return useQuery<AdminChatThreadsResponse>({
+    queryKey: ["/api/admin/chat/threads"],
+    queryFn: async () => {
+      const res = await adminFetch("/api/admin/chat/threads", adminKey);
+      if (!res.ok) throw new Error("Failed to load client chat threads");
+      return res.json();
+    },
+    enabled: Boolean(adminKey && enabled),
+    staleTime: 15_000,
+  });
+}
+
+export function useAdminChatThreadDetail(adminKey: string, userId: number | null, enabled: boolean) {
+  return useQuery<AdminChatThreadDetailResponse>({
+    queryKey: ["/api/admin/chat", userId, "messages"],
+    queryFn: async () => {
+      const res = await adminFetch(`/api/admin/chat/${userId}/messages`, adminKey);
+      if (!res.ok) throw new Error("Failed to load client conversation");
+      return res.json();
+    },
+    enabled: Boolean(adminKey && userId && enabled),
+    staleTime: 10_000,
+  });
+}
+
+export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUserId: number | null) {
+  const queryClient = useQueryClient();
+  const [wsConnected, setWsConnected] = useState(false);
+
+  useEffect(() => {
+    if (!enabled || !adminKey || typeof window === "undefined" || typeof WebSocket === "undefined") {
+      setWsConnected(false);
+      return;
+    }
+
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
+
+    const connect = async () => {
+      if (disposed) return;
+      try {
+        const res = await adminFetch("/api/admin/chat/ws-ticket", adminKey, { method: "POST" });
+        if (!res.ok) throw new Error("WS ticket unavailable");
+        const { ticket } = (await res.json()) as { ticket?: string };
+        if (!ticket || disposed) return;
+        const url = getChatWsUrl(ticket);
+        if (!url) return;
+
+        ws = new WebSocket(url);
+        ws.onopen = () => {
+          attempt = 0;
+          if (!disposed) setWsConnected(true);
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const event = JSON.parse(String(ev.data)) as ChatWebSocketEvent;
+            if (event.type === "chat:connected") {
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              if (activeUserId) {
+                void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", activeUserId, "messages"] });
+              }
+              return;
+            }
+            if (event.type === "chat:message") {
+              const targetId = event.message.userId;
+              queryClient.setQueryData<AdminChatThreadDetailResponse>(
+                ["/api/admin/chat", targetId, "messages"],
+                (prev) => {
+                  if (!prev) return prev;
+                  const messages = mergeChatMessage(prev.messages, event.message);
+                  const unreadCount = messages.filter((m) => m.senderRole === "client" && !m.readByAdminAt).length;
+                  return { ...prev, messages, unreadCount };
+                },
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
+            if (event.type === "chat:read") {
+              queryClient.setQueryData<AdminChatThreadDetailResponse>(
+                ["/api/admin/chat", event.userId, "messages"],
+                (prev) => {
+                  if (!prev) return prev;
+                  const messages = prev.messages.map((m) => {
+                    if (event.readerRole === "admin" && m.senderRole === "client" && !m.readByAdminAt) {
+                      return { ...m, readByAdminAt: event.readAt };
+                    }
+                    if (event.readerRole === "client" && m.senderRole === "admin" && !m.readByClientAt) {
+                      return { ...m, readByClientAt: event.readAt };
+                    }
+                    return m;
+                  });
+                  const unreadCount = messages.filter((m) => m.senderRole === "client" && !m.readByAdminAt).length;
+                  return { ...prev, messages, unreadCount };
+                },
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
+            if (event.type === "chat:deleted") {
+              queryClient.setQueryData<AdminChatThreadDetailResponse>(
+                ["/api/admin/chat", event.userId, "messages"],
+                (prev) => (prev ? { ...prev, messages: [], unreadCount: 0 } : prev),
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (disposed) return;
+          const delay = Math.min(15_000, 1000 * Math.pow(2, attempt));
+          attempt++;
+          reconnectTimer = window.setTimeout(() => void connect(), delay);
+        };
+        ws.onerror = () => {
+          // handled by onclose
+        };
+      } catch {
+        setWsConnected(false);
+        if (!disposed) {
+          const delay = Math.min(15_000, 2000 * Math.pow(2, attempt));
+          attempt++;
+          reconnectTimer = window.setTimeout(() => void connect(), delay);
+        }
+      }
+    };
+
+    void connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      setWsConnected(false);
+    };
+  }, [adminKey, enabled, activeUserId, queryClient]);
+
+  return wsConnected;
+}

@@ -22,6 +22,7 @@ import { db, hasDatabaseConfig } from "./db";
 import { eq } from "drizzle-orm";
 import { audit, recordComplianceAudit } from "./security/store";
 import { getMemoryUsersForAdmin } from "./admin-controls";
+import { broadcastNotificationToClient } from "./chat";
 
 const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = [
   {
@@ -476,6 +477,15 @@ export async function dispatchNotificationToClient(
     };
     memoryNotifications.unshift(record);
     if (memoryNotifications.length > 500) memoryNotifications.length = 500;
+    if (uniqueChannels.includes("in_app") && config.inAppEnabled) {
+      broadcastNotificationToClient(targetUser.id, {
+        id: record.id,
+        subject: record.subject,
+        category: record.category,
+        priority: record.priority,
+        createdAt: record.createdAt,
+      });
+    }
     return record;
   }
 
@@ -500,7 +510,7 @@ export async function dispatchNotificationToClient(
     ],
   );
 
-  return {
+  const createdRecord: ClientNotificationRecord = {
     ...row,
     userName: targetUser.name,
     userEmail: targetUser.email,
@@ -509,6 +519,18 @@ export async function dispatchNotificationToClient(
     readAt: row.readAt ? new Date(row.readAt).toISOString() : null,
     createdAt: new Date(row.createdAt).toISOString(),
   };
+
+  if (uniqueChannels.includes("in_app") && config.inAppEnabled) {
+    broadcastNotificationToClient(targetUser.id, {
+      id: createdRecord.id,
+      subject: createdRecord.subject,
+      category: createdRecord.category,
+      priority: createdRecord.priority,
+      createdAt: createdRecord.createdAt,
+    });
+  }
+
+  return createdRecord;
 }
 
 export async function sendTemplatedNotification(

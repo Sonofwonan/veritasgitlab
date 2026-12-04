@@ -61,6 +61,7 @@ export const accounts = pgTable("accounts", {
   accountNumber: text("account_number").notNull().unique().default(sql`'4018' || lpad((abs(('x' || substr(md5(gen_random_uuid()::text), 1, 10))::bit(40)::bigint) % 100000000)::text, 8, '0')`),
   userId: integer("user_id").notNull(),
   accountType: text("account_type").notNull(),
+  ownershipStructure: text("ownership_structure"),
   displayName: text("display_name"),
   balance: numeric("balance").notNull().default("0"),
   isHiddenFromClient: boolean("is_hidden_from_client").notNull().default(false),

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -54,6 +54,7 @@ import { LayoutShell } from "@/components/layout-shell";
 import { SecuritySettings } from "@/components/security-settings";
 import { ClientKycPanel } from "@/components/client-kyc-panel";
 import { ClientNotificationsInbox } from "@/components/client-notifications-inbox";
+import { ClientAdvisorChat } from "@/components/client-advisor-chat";
 import { apiRequest } from "@/lib/queryClient";
 import { applyThemeMode, normalizeThemeMode, type ThemeMode } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -238,6 +239,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
   const { user, logout } = useAuth();
   const { platform, features } = useClientControls();
   const [location] = useLocation();
+  const searchString = useSearch();
   const queryClient = useQueryClient();
   const currency = clientBalanceCurrency(user);
   const advisorEmail = platform.advisorEmail || "veritaswealth@accountant.com";
@@ -261,14 +263,15 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     if (typeof window !== "undefined") {
       const raw = new URLSearchParams(window.location.search).get("tab");
       if (raw) {
-        setActiveTab(
-          parseSettingsTab({
-            canViewKycTab: features.canViewKycTab,
-            canViewNotificationsTab,
-            canEditPreferences: features.canEditPreferences,
-            canViewSupportTab: features.canViewSupportTab,
-          }),
-        );
+        const nextParsed = parseSettingsTab({
+          canViewKycTab: features.canViewKycTab,
+          canViewNotificationsTab,
+          canEditPreferences: features.canEditPreferences,
+          canViewSupportTab: features.canViewSupportTab,
+        });
+        if (nextParsed !== activeTab) {
+          setActiveTab(nextParsed);
+        }
         return;
       }
     }
@@ -277,6 +280,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     }
   }, [
     location,
+    searchString,
     features.canViewKycTab,
     canViewNotificationsTab,
     features.canEditPreferences,
@@ -958,6 +962,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           {canViewNotificationsTab && (
           <TabsContent value="notifications" className="m-0 space-y-5">
             {features.canViewInboxTab && <ClientNotificationsInbox />}
+            {(features.canViewInboxTab || features.canViewSupportTab) && <ClientAdvisorChat />}
             {features.canEditPreferences && (
               <>
                 <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
@@ -1370,6 +1375,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
           {/* ── 5. Private Advisor ──────────────────────────────────────── */}
           {features.canViewSupportTab && (
           <TabsContent value="support" className="m-0 space-y-5">
+            <ClientAdvisorChat />
             <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
               <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
