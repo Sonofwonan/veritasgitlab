@@ -17,7 +17,7 @@ import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientAccountSnapshot } from "@/hooks/use-fees";
 import { DebtAccountSummary } from "@/components/fees/debt-account-summary";
 import { DebtRestrictionStatus } from "@/components/fees/debt-restriction-status";
-import { accountLabel, transactionDate, maskAccountNumber, TOTAL_OWED_LABEL, type CashPosting } from "@shared/account-display";
+import { accountLabel, transactionDate, maskAccountNumber, transactionTypeLabel, TOTAL_OWED_LABEL, type CashPosting } from "@shared/account-display";
 import { TransactionAmountBalance } from "@/components/transaction-amount-balance";
 import { InitialDepositBanner } from "@/components/initial-deposit-banner";
 import { useClientControls } from "@/hooks/use-client-controls";
@@ -190,7 +190,7 @@ export default function DashboardPage() {
                 { label: 'Description', val: transactionDescription(selectedTxn?.description, currency, selectedTxn?.transactionType) },
                 { label: 'Amount', val: fmt(Number(selectedTxn?.amount)), accent: true },
                 { label: 'Status', val: selectedTxn?.status, statusText: true },
-                { label: 'Type', val: selectedTxn?.transactionType },
+                { label: 'Type', val: selectedTxn?.transactionType ? transactionTypeLabel(selectedTxn.transactionType) : undefined },
                 { label: 'Date', val: selectedTxn?.createdAt && transactionDate(selectedTxn.createdAt, true) },
               ].map(row => row.val !== undefined && (
                 <div key={row.label} className="flex items-start justify-between gap-4 py-3 text-sm">

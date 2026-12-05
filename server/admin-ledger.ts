@@ -98,9 +98,20 @@ const effectiveDateSchema = z
     return ms <= Date.now() + 5 * 60 * 1000;
   }, "Posting date cannot be in the future");
 
+export const STAFF_TRANSACTION_TYPES = [
+  "transfer",
+  "payment",
+  "withdrawal",
+  "buy",
+  "sell",
+  "fee",
+  "fee_refund",
+] as const;
+
 export const createPostingSchema = z
   .object({
     postingType: z.enum(["deposit", "transfer"]),
+    transactionType: z.enum(STAFF_TRANSACTION_TYPES).optional().default("transfer"),
     clientUserId: z.coerce.number().int().positive(),
     fromAccountId: z.coerce.number().int().positive().nullable().optional(),
     toAccountId: z.coerce.number().int().positive(),
@@ -139,6 +150,7 @@ export const createPostingSchema = z
 const replacementSchema = z
   .object({
     postingType: z.enum(["deposit", "transfer"]),
+    transactionType: z.enum(STAFF_TRANSACTION_TYPES).optional().default("transfer"),
     fromAccountId: z.coerce.number().int().positive().nullable().optional(),
     toAccountId: z.coerce.number().int().positive(),
     amount: positiveAmountSchema,
@@ -190,7 +202,7 @@ export const approvePostingRequestSchema = z
 export const editTransactionSchema = z
   .object({
     description: z.string().trim().max(250).nullable().optional(),
-    transactionType: z.enum(["transfer", "buy", "sell", "payment", "withdrawal", "fee", "fee_refund"]).optional(),
+    transactionType: z.enum(STAFF_TRANSACTION_TYPES).optional(),
     status: z.enum(["completed", "pending", "failed"]).optional(),
     amount: z
       .union([z.number(), z.string()])
@@ -229,6 +241,7 @@ type MemoryPostingRequest = {
   id: number;
   actionKind: string;
   postingType: string;
+  transactionType: string;
   clientUserId: number;
   fromAccountId: number | null;
   toAccountId: number | null;
@@ -453,6 +466,7 @@ async function computePostingPreview(
     canSubmit,
     warnings,
     postingType: input.postingType,
+    transactionType: input.transactionType,
     client: clientUser,
     affectedAccounts,
     amount: centsToMoney(amountCents),
@@ -483,10 +497,11 @@ export async function createStaffPostingRequest(
     const { rows: [created] } = await client.query(
       `INSERT INTO admin_posting_requests
          (action_kind, posting_type, client_user_id, from_account_id, to_account_id,
-          amount, effective_date, reason, evidence_ref, description, status,
+          amount, effective_date, reason, evidence_ref, description, transaction_type, status,
           created_by_staff_id, created_by_staff_username, created_by_staff_name)
-       VALUES ('posting', $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_second_admin', $10, $11, $12)
+       VALUES ('posting', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending_second_admin', $11, $12, $13)
        RETURNING id, action_kind AS "actionKind", posting_type AS "postingType",
+         transaction_type AS "transactionType",
          client_user_id AS "clientUserId", from_account_id AS "fromAccountId", to_account_id AS "toAccountId",
          amount::text AS "amount", effective_date AS "effectiveDate", reason, evidence_ref AS "evidenceRef",
          description, status, created_by_staff_id AS "createdByStaffId",
@@ -502,6 +517,7 @@ export async function createStaffPostingRequest(
         input.reason,
         input.evidenceRef,
         preview.description,
+        input.transactionType,
         staff.id,
         staff.username,
         staff.displayName,
@@ -514,14 +530,15 @@ export async function createStaffPostingRequest(
          (from_account_id, to_account_id, amount, description, transaction_type, status,
           cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
           evidence_ref, audit_reason, is_demo, created_at)
-       VALUES ($1, $2, $3, $4, 'transfer', 'pending',
-               TRUE, 'staff', $5, $6, $7, $8, FALSE, $9)
+       VALUES ($1, $2, $3, $4, $5, 'pending',
+               TRUE, 'staff', $6, $7, $8, $9, FALSE, $10)
        RETURNING id`,
       [
         input.fromAccountId ?? null,
         input.toAccountId,
         preview.amount,
         preview.description,
+        input.transactionType,
         staff.id,
         staffLabel(staff),
         input.evidenceRef,
@@ -548,6 +565,7 @@ export async function createStaffPostingRequest(
       evidenceRef: input.evidenceRef,
       metadata: {
         postingType: input.postingType,
+        transactionType: input.transactionType,
         amount: preview.amount,
         effectiveDate: preview.effectiveDate,
         affectedAccounts: preview.affectedAccounts,
@@ -643,14 +661,15 @@ async function approvePostingRequestTx(
           cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
           approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
           is_demo, created_at)
-       VALUES ($1, $2, $3, $4, 'transfer', 'completed',
-               FALSE, 'staff', $5, $6, $7, $8, NOW(), $9, $10, FALSE, $11)
+       VALUES ($1, $2, $3, $4, $5, 'completed',
+               FALSE, 'staff', $6, $7, $8, $9, NOW(), $10, $11, FALSE, $12)
        RETURNING id`,
       [
         request.from_account_id ?? null,
         request.to_account_id,
         request.amount,
         request.description || `Staff-posted ${request.posting_type}`,
+        request.transaction_type || "transfer",
         request.created_by_staff_id,
         `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
         checker.id,
@@ -705,6 +724,7 @@ async function approvePostingRequestTx(
     evidenceRef: request.evidence_ref,
     metadata: {
       createdBy: `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
+      transactionType: request.transaction_type || "transfer",
       amount: request.amount,
       effectiveDate: request.effective_date,
     },
@@ -1062,6 +1082,7 @@ export function registerAdminLedgerRoutes(
            r.id,
            r.action_kind AS "actionKind",
            r.posting_type AS "postingType",
+           r.transaction_type AS "transactionType",
            r.client_user_id AS "clientUserId",
            r.from_account_id AS "fromAccountId",
            r.to_account_id AS "toAccountId",
@@ -1380,14 +1401,15 @@ export function registerAdminLedgerRoutes(
                 cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
                 approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
                 replaces_transaction_id, is_demo, created_at)
-             VALUES ($1, $2, $3, $4, 'transfer', 'completed',
-                     FALSE, 'staff', $5, $6, $7, $8, NOW(), $9, $10, $11, FALSE, $12)
+             VALUES ($1, $2, $3, $4, $5, 'completed',
+                     FALSE, 'staff', $6, $7, $8, $9, NOW(), $10, $11, $12, FALSE, $13)
              RETURNING id`,
             [
               replacement.fromAccountId ?? null,
               replacement.toAccountId,
               replacement.amount,
               replacement.description?.trim() || `Replacement for TXN-${targetId}`,
+              replacement.transactionType || "transfer",
               request.created_by_staff_id,
               `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
               checker.id,

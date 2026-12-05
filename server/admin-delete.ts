@@ -996,7 +996,7 @@ const AUDIT_TRAIL_COLS = [
   "actor_staff_id", "actor_name", "reason", "evidence_ref", "metadata", "created_at",
 ] as const;
 const POSTING_REQ_COLS = [
-  "id", "action_kind", "posting_type", "client_user_id", "from_account_id", "to_account_id",
+  "id", "action_kind", "posting_type", "transaction_type", "client_user_id", "from_account_id", "to_account_id",
   "amount", "effective_date", "reason", "evidence_ref", "description", "target_transaction_id",
   "replacement_payload", "status", "created_by_staff_id", "created_by_staff_username",
   "created_by_staff_name", "reviewed_by_staff_id", "reviewed_by_staff_username",

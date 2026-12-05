@@ -32,3 +32,24 @@ export function transactionDate(value: string | Date, withTime = false) {
     ...(withTime ? { hour: "2-digit", minute: "2-digit" } as const : {}),
   }).format(new Date(value));
 }
+
+export const ADMIN_TRANSACTION_TYPES = [
+  { value: "transfer", label: "Transfer" },
+  { value: "payment", label: "External Wire / Payment" },
+  { value: "withdrawal", label: "Withdrawal" },
+  { value: "buy", label: "Investment Buy" },
+  { value: "sell", label: "Investment Sell" },
+  { value: "fee", label: "Service Fee" },
+  { value: "fee_refund", label: "Fee Refund" },
+] as const;
+
+export type AdminTransactionType = (typeof ADMIN_TRANSACTION_TYPES)[number]["value"];
+
+const TRANSACTION_TYPE_LABELS: Record<string, string> = Object.fromEntries(
+  ADMIN_TRANSACTION_TYPES.map((t) => [t.value, t.label]),
+);
+
+export function transactionTypeLabel(value?: string | null): string {
+  if (!value) return "Transfer";
+  return TRANSACTION_TYPE_LABELS[value] ?? value.replace(/_/g, " ");
+}

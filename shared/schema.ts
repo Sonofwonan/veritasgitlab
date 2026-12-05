@@ -112,6 +112,7 @@ export const adminPostingRequests = pgTable("admin_posting_requests", {
   id: serial("id").primaryKey(),
   actionKind: text("action_kind").notNull(), // 'posting' | 'reversal'
   postingType: text("posting_type").notNull(), // 'deposit' | 'transfer' | 'reversal' | 'reversal_and_replacement'
+  transactionType: text("transaction_type").notNull().default("transfer"),
   clientUserId: integer("client_user_id").notNull(),
   fromAccountId: integer("from_account_id"),
   toAccountId: integer("to_account_id"),
