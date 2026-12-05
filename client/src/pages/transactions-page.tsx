@@ -227,7 +227,14 @@ export default function TransactionsPage() {
                             <span aria-hidden="true"> · </span>
                             <span className="font-sans tabular-nums">{formattedDate}</span>
                             <span aria-hidden="true"> · </span>
-                            <span className={cn("font-semibold capitalize", isPending ? "text-amber-700 dark:text-amber-300" : "text-slate-600 dark:text-muted-foreground")}>
+                            <span className={cn(
+                              "font-semibold capitalize",
+                              isPending
+                                ? "text-amber-700 dark:text-amber-300"
+                                : transaction.status === "failed"
+                                  ? "text-rose-700 dark:text-rose-400"
+                                  : "text-slate-600 dark:text-muted-foreground"
+                            )}>
                               {transaction.status}
                             </span>
                           </span>
@@ -241,7 +248,9 @@ export default function TransactionsPage() {
                             ? "text-amber-700 dark:text-amber-300"
                             : transaction.status === "completed"
                               ? "text-emerald-700 dark:text-emerald-400"
-                              : "text-slate-600 dark:text-muted-foreground"
+                              : transaction.status === "failed"
+                                ? "text-rose-700 dark:text-rose-400"
+                                : "text-slate-600 dark:text-muted-foreground"
                         )}>
                           {transaction.status}
                         </span>

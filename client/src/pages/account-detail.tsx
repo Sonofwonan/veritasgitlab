@@ -259,7 +259,14 @@ export default function AccountDetailPage() {
                         <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
                           <span className="font-sans tabular-nums">{transactionDate(transaction.createdAt)}</span>
                           <span className="px-1.5" aria-hidden="true">·</span>
-                          <span className={cn("font-semibold capitalize", transaction.status === "pending" ? "text-amber-700 dark:text-amber-300" : "text-slate-500 dark:text-muted-foreground")}>
+                          <span className={cn(
+                            "font-semibold capitalize",
+                            transaction.status === "pending"
+                              ? "text-amber-700 dark:text-amber-300"
+                              : transaction.status === "failed"
+                                ? "text-rose-700 dark:text-rose-400"
+                                : "text-slate-500 dark:text-muted-foreground"
+                          )}>
                             {transaction.status}
                           </span>
                         </p>
@@ -311,7 +318,14 @@ export default function AccountDetailPage() {
                   ))}
                   <div className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Status</span>
-                    <span className={cn("text-xs font-semibold capitalize", selectedTxn?.status === 'completed' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400')}>
+                    <span className={cn(
+                      "text-xs font-semibold capitalize",
+                      selectedTxn?.status === 'completed'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : selectedTxn?.status === 'failed'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                    )}>
                       {selectedTxn?.status}
                     </span>
                   </div>

@@ -198,7 +198,11 @@ export default function DashboardPage() {
                   {row.statusText ? (
                     <span className={cn(
                       'text-xs font-semibold capitalize shrink-0',
-                      selectedTxn?.status === 'pending' ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'
+                      selectedTxn?.status === 'pending'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : selectedTxn?.status === 'failed'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
                     )}>
                       {row.val}
                     </span>
@@ -754,6 +758,12 @@ export default function DashboardPage() {
                           <>
                             <span aria-hidden="true"> · </span>
                             <span className="font-semibold text-amber-700 dark:text-amber-300">Pending</span>
+                          </>
+                        )}
+                        {txn.status === 'failed' && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="font-semibold text-rose-700 dark:text-rose-400">Failed</span>
                           </>
                         )}
                       </p>

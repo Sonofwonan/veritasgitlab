@@ -2374,18 +2374,20 @@ export function ClientDetailView({
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setEditingTxn({ ...t, userName: user.name })}
-                              data-testid={`button-edit-account-txn-${t.id}`}
-                              aria-label={`Edit transaction #${t.id}`}
-                              className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <PencilLine className="w-3 h-3" />
-                              Edit
-                            </Button>
+                            {t.postingRequestStatus !== "pending_second_admin" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setEditingTxn({ ...t, userName: user.name })}
+                                data-testid={`button-edit-account-txn-${t.id}`}
+                                aria-label={`Edit transaction #${t.id}`}
+                                className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <PencilLine className="w-3 h-3" />
+                                Edit
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               size="sm"
@@ -3140,18 +3142,20 @@ export function ClientDetailView({
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setEditingTxn({ ...t, userName: user.name })}
-                              data-testid={`button-edit-client-txn-${t.id}`}
-                              aria-label={`Edit transaction #${t.id}`}
-                              className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <PencilLine className="w-3 h-3" />
-                              Edit
-                            </Button>
+                            {t.postingRequestStatus !== "pending_second_admin" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setEditingTxn({ ...t, userName: user.name })}
+                                data-testid={`button-edit-client-txn-${t.id}`}
+                                aria-label={`Edit transaction #${t.id}`}
+                                className="h-7 px-2 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <PencilLine className="w-3 h-3" />
+                                Edit
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               size="sm"
