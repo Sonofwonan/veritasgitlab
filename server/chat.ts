@@ -6,10 +6,13 @@ import { WebSocketServer, WebSocket } from "ws";
 import { z } from "zod";
 import {
   CHAT_RETENTION_MS,
+  escalateChatSchema,
   sendChatMessageSchema,
   type AdminChatThreadSummary,
+  type ChatMessageMetadata,
   type ChatMessageRecord,
   type ChatSenderRole,
+  type ChatSessionMode,
   type ChatWebSocketEvent,
 } from "@shared/chat";
 import { users, type User } from "@shared/schema";
@@ -19,6 +22,11 @@ import { digest } from "./security/crypto";
 import { isTrustedOrigin } from "./security/origins";
 import { audit, recordComplianceAudit } from "./security/store";
 import { getMemoryUsersForAdmin } from "./admin-controls";
+import {
+  ChatAiUnavailableError,
+  generateClientChatAiReply,
+  isChatAiConfigured,
+} from "./chat-ai";
 
 type AdminWsTicket = {
   staffId: number | null;
@@ -35,7 +43,42 @@ const clientSockets = new Map<number, Set<WebSocket>>();
 const adminSockets = new Set<WebSocket>();
 
 const memoryChatMessages: ChatMessageRecord[] = [];
+const memoryChatSessions = new Map<number, { mode: ChatSessionMode; escalatedAt: string | null }>();
 let memoryChatNextId = 1;
+
+function defaultChatMode(): ChatSessionMode {
+  return isChatAiConfigured() ? "ai" : "support";
+}
+
+function normalizeSenderRole(raw: unknown): ChatSenderRole {
+  if (raw === "admin") return "admin";
+  if (raw === "assistant") return "assistant";
+  return "client";
+}
+
+function normalizeClientFacingStaffName(role: ChatSenderRole, rawName: unknown): string {
+  const name = typeof rawName === "string" ? rawName.trim() : "";
+  if (role === "client") return name || "Client";
+  if (role === "assistant") return name || "Veritas AI Assistant";
+  if (!name || /configured administrator|private client advisory desk|\badmin\b/i.test(name)) {
+    return "Veritas Support";
+  }
+  return name;
+}
+
+function parseMetadata(raw: unknown): ChatMessageMetadata | null {
+  if (!raw) return null;
+  if (typeof raw === "object") return raw as ChatMessageMetadata;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? (parsed as ChatMessageMetadata) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function sendWsPayload(ws: WebSocket, event: ChatWebSocketEvent) {
   if (ws.readyState !== WebSocket.OPEN) return;
@@ -103,14 +146,41 @@ export async function ensureChatTables(pool: Pool): Promise<void> {
     CREATE TABLE IF NOT EXISTS client_advisor_messages (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      sender_role TEXT NOT NULL CHECK (sender_role IN ('client', 'admin')),
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('client', 'admin', 'assistant')),
       sender_staff_id INTEGER,
       sender_name TEXT NOT NULL,
       body TEXT NOT NULL,
+      metadata JSONB,
       read_by_client_at TIMESTAMPTZ,
       read_by_admin_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE client_advisor_messages ADD COLUMN IF NOT EXISTS metadata JSONB;
+    DO $$
+    DECLARE
+      c RECORD;
+    BEGIN
+      FOR c IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'client_advisor_messages'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%sender_role%'
+      LOOP
+        EXECUTE format('ALTER TABLE client_advisor_messages DROP CONSTRAINT IF EXISTS %I', c.conname);
+      END LOOP;
+      ALTER TABLE client_advisor_messages
+        ADD CONSTRAINT client_advisor_messages_sender_role_check
+        CHECK (sender_role IN ('client', 'admin', 'assistant'));
+    END $$;
+
+    CREATE TABLE IF NOT EXISTS client_chat_sessions (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL DEFAULT 'ai' CHECK (mode IN ('ai', 'support')),
+      escalated_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
     CREATE INDEX IF NOT EXISTS client_advisor_messages_user_idx
       ON client_advisor_messages(user_id, created_at ASC, id ASC);
     CREATE INDEX IF NOT EXISTS client_advisor_messages_unread_admin_idx
@@ -123,17 +193,84 @@ export async function ensureChatTables(pool: Pool): Promise<void> {
 }
 
 function mapRow(r: any): ChatMessageRecord {
+  const senderRole = normalizeSenderRole(r.senderRole);
   return {
     id: Number(r.id),
     userId: Number(r.userId),
-    senderRole: r.senderRole === "admin" ? "admin" : "client",
+    senderRole,
     senderStaffId: r.senderStaffId != null ? Number(r.senderStaffId) : null,
-    senderName: String(r.senderName || (r.senderRole === "admin" ? "Advisory Desk" : "Client")),
+    senderName: normalizeClientFacingStaffName(senderRole, r.senderName),
     body: String(r.body || ""),
+    metadata: parseMetadata(r.metadata),
     readByClientAt: r.readByClientAt ? new Date(r.readByClientAt).toISOString() : null,
     readByAdminAt: r.readByAdminAt ? new Date(r.readByAdminAt).toISOString() : null,
     createdAt: new Date(r.createdAt).toISOString(),
   };
+}
+
+export async function getChatSession(
+  pool: Pool,
+  userId: number,
+): Promise<{ mode: ChatSessionMode; escalatedAt: string | null }> {
+  if (!hasDatabaseConfig) {
+    const existing = memoryChatSessions.get(userId);
+    if (existing) {
+      if (existing.mode === "ai" && !isChatAiConfigured()) {
+        return { mode: "support", escalatedAt: existing.escalatedAt };
+      }
+      return existing;
+    }
+    return { mode: defaultChatMode(), escalatedAt: null };
+  }
+  const { rows } = await pool.query(
+    `SELECT mode, escalated_at AS "escalatedAt"
+     FROM client_chat_sessions
+     WHERE user_id = $1`,
+    [userId],
+  );
+  if (!rows[0]) {
+    return { mode: defaultChatMode(), escalatedAt: null };
+  }
+  const mode: ChatSessionMode = rows[0].mode === "support" ? "support" : defaultChatMode();
+  return {
+    mode,
+    escalatedAt: rows[0].escalatedAt ? new Date(rows[0].escalatedAt).toISOString() : null,
+  };
+}
+
+export async function setChatSessionMode(
+  pool: Pool,
+  userId: number,
+  mode: ChatSessionMode,
+  escalatedAt: string | null,
+): Promise<{ mode: ChatSessionMode; escalatedAt: string | null }> {
+  if (!hasDatabaseConfig) {
+    const next = { mode, escalatedAt };
+    memoryChatSessions.set(userId, next);
+    return next;
+  }
+  const { rows: [row] } = await pool.query(
+    `INSERT INTO client_chat_sessions (user_id, mode, escalated_at, updated_at)
+     VALUES ($1, $2, $3, NOW())
+     ON CONFLICT (user_id) DO UPDATE
+       SET mode = EXCLUDED.mode,
+           escalated_at = EXCLUDED.escalated_at,
+           updated_at = NOW()
+     RETURNING mode, escalated_at AS "escalatedAt"`,
+    [userId, mode, escalatedAt],
+  );
+  return {
+    mode: row?.mode === "support" ? "support" : "ai",
+    escalatedAt: row?.escalatedAt ? new Date(row.escalatedAt).toISOString() : null,
+  };
+}
+
+async function resetChatSession(pool: Pool, userId: number): Promise<void> {
+  if (!hasDatabaseConfig) {
+    memoryChatSessions.delete(userId);
+    return;
+  }
+  await pool.query(`DELETE FROM client_chat_sessions WHERE user_id = $1`, [userId]);
 }
 
 async function listMessagesForUser(pool: Pool, userId: number, limit = 200): Promise<ChatMessageRecord[]> {
@@ -148,7 +285,7 @@ async function listMessagesForUser(pool: Pool, userId: number, limit = 200): Pro
     `SELECT * FROM (
        SELECT id, user_id AS "userId", sender_role AS "senderRole",
               sender_staff_id AS "senderStaffId", sender_name AS "senderName",
-              body, read_by_client_at AS "readByClientAt",
+              body, metadata, read_by_client_at AS "readByClientAt",
               read_by_admin_at AS "readByAdminAt", created_at AS "createdAt"
        FROM client_advisor_messages
        WHERE user_id = $1 AND created_at >= NOW() - INTERVAL '3 days'
@@ -170,12 +307,14 @@ async function deleteConversationForUser(pool: Pool, userId: number): Promise<nu
         removed++;
       }
     }
+    await resetChatSession(pool, userId);
     return removed;
   }
   const { rowCount } = await pool.query(
     `DELETE FROM client_advisor_messages WHERE user_id = $1`,
     [userId],
   );
+  await resetChatSession(pool, userId);
   return rowCount ?? 0;
 }
 
@@ -187,11 +326,20 @@ async function insertChatMessage(
     senderStaffId: number | null;
     senderName: string;
     body: string;
+    metadata?: ChatMessageMetadata | null;
+    readByClient?: boolean;
+    readByAdmin?: boolean;
   },
 ): Promise<ChatMessageRecord> {
   const nowIso = new Date().toISOString();
-  const readByClientAt = input.senderRole === "client" ? nowIso : null;
-  const readByAdminAt = input.senderRole === "admin" ? nowIso : null;
+  const readByClientAt =
+    input.senderRole === "client" || (input.senderRole === "assistant" && input.readByClient !== false)
+      ? nowIso
+      : null;
+  const readByAdminAt =
+    input.senderRole === "admin" || input.senderRole === "assistant" || input.readByAdmin
+      ? nowIso
+      : null;
 
   if (!hasDatabaseConfig) {
     const rec: ChatMessageRecord = {
@@ -201,6 +349,7 @@ async function insertChatMessage(
       senderStaffId: input.senderStaffId,
       senderName: input.senderName,
       body: input.body,
+      metadata: input.metadata ?? null,
       readByClientAt,
       readByAdminAt,
       createdAt: nowIso,
@@ -212,11 +361,11 @@ async function insertChatMessage(
 
   const { rows: [row] } = await pool.query(
     `INSERT INTO client_advisor_messages
-       (user_id, sender_role, sender_staff_id, sender_name, body, read_by_client_at, read_by_admin_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+       (user_id, sender_role, sender_staff_id, sender_name, body, metadata, read_by_client_at, read_by_admin_at)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
      RETURNING id, user_id AS "userId", sender_role AS "senderRole",
                sender_staff_id AS "senderStaffId", sender_name AS "senderName",
-               body, read_by_client_at AS "readByClientAt",
+               body, metadata, read_by_client_at AS "readByClientAt",
                read_by_admin_at AS "readByAdminAt", created_at AS "createdAt"`,
     [
       input.userId,
@@ -224,6 +373,7 @@ async function insertChatMessage(
       input.senderStaffId,
       input.senderName,
       input.body,
+      input.metadata ? JSON.stringify(input.metadata) : null,
       readByClientAt,
       readByAdminAt,
     ],
@@ -234,13 +384,13 @@ async function insertChatMessage(
 async function markThreadRead(
   pool: Pool,
   userId: number,
-  readerRole: ChatSenderRole,
+  readerRole: "client" | "admin",
 ): Promise<string> {
   const nowIso = new Date().toISOString();
   if (!hasDatabaseConfig) {
     for (const msg of memoryChatMessages) {
       if (msg.userId !== userId) continue;
-      if (readerRole === "client" && msg.senderRole === "admin" && !msg.readByClientAt) {
+      if (readerRole === "client" && (msg.senderRole === "admin" || msg.senderRole === "assistant") && !msg.readByClientAt) {
         msg.readByClientAt = nowIso;
       } else if (readerRole === "admin" && msg.senderRole === "client" && !msg.readByAdminAt) {
         msg.readByAdminAt = nowIso;
@@ -252,7 +402,7 @@ async function markThreadRead(
     await pool.query(
       `UPDATE client_advisor_messages
        SET read_by_client_at = COALESCE(read_by_client_at, NOW())
-       WHERE user_id = $1 AND sender_role = 'admin' AND read_by_client_at IS NULL`,
+       WHERE user_id = $1 AND sender_role IN ('admin', 'assistant') AND read_by_client_at IS NULL`,
       [userId],
     );
   } else {
@@ -317,34 +467,62 @@ export function registerChatRoutes(
   }
 
   const staffLabel = (req: any) =>
-    req.adminStaff ? `${req.adminStaff.displayName}` : "Private Client Advisory Desk";
+    req.adminStaff?.displayName ? `${req.adminStaff.displayName}` : "Veritas Support";
 
   // ── Client Live Chat Routes ─────────────────────────────────────────────────
   app.get("/api/chat/messages", requireAuth, async (req, res) => {
     res.set("Cache-Control", "no-store");
     const userId = (req.user as User).id;
     try {
-      const messages = await listMessagesForUser(pool, userId);
+      const [messages, session] = await Promise.all([
+        listMessagesForUser(pool, userId),
+        getChatSession(pool, userId),
+      ]);
       const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
-      return res.json({ messages, unreadCount });
+      return res.json({
+        messages,
+        unreadCount,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+        aiAvailable: isChatAiConfigured(),
+      });
     } catch (err: any) {
-      return res.status(500).json({ message: err?.message || "Failed to load advisor messages" });
+      return res.status(500).json({ message: err?.message || "Failed to load chat messages" });
     }
   });
 
   app.post("/api/chat/messages", requireAuth, async (req, res) => {
     try {
       const user = req.user as User;
-      const { message } = sendChatMessageSchema.parse(req.body);
-      const record = await insertChatMessage(pool, {
+      const { message, mode: requestedMode } = sendChatMessageSchema.parse(req.body);
+      let session = await getChatSession(pool, user.id);
+
+      const effectiveMode: ChatSessionMode = requestedMode ?? session.mode;
+      if (requestedMode && requestedMode !== session.mode) {
+        const nextEscalatedAt =
+          requestedMode === "support" ? session.escalatedAt || new Date().toISOString() : null;
+        session = await setChatSessionMode(pool, user.id, requestedMode, nextEscalatedAt);
+        broadcastChatEvent(user.id, {
+          type: "chat:mode",
+          userId: user.id,
+          mode: session.mode,
+          escalatedAt: session.escalatedAt,
+        });
+      }
+
+      const historyBefore = await listMessagesForUser(pool, user.id, 30);
+
+      const clientRecord = await insertChatMessage(pool, {
         userId: user.id,
         senderRole: "client",
         senderStaffId: null,
         senderName: user.name || user.clientRef || "Client",
         body: message,
+        // If AI handles this message immediately, avoid flagging an unread Support item unless escalated
+        readByAdmin: effectiveMode === "ai",
       });
 
-      broadcastChatEvent(user.id, { type: "chat:message", message: record });
+      broadcastChatEvent(user.id, { type: "chat:message", message: clientRecord });
 
       await audit(pool, user.id, "client_advisor_chat_sent", {
         req,
@@ -352,15 +530,157 @@ export function registerChatRoutes(
         actorType: "client",
         actorLabel: user.clientRef || user.name,
         targetClientRef: user.clientRef ?? null,
-        metadata: { messageId: record.id, length: message.length },
+        metadata: { messageId: clientRecord.id, length: message.length, mode: effectiveMode },
       });
 
-      return res.status(201).json({ message: record });
+      if (effectiveMode === "ai") {
+        try {
+          const aiResult = await generateClientChatAiReply({
+            pool,
+            user,
+            userMessage: message,
+            history: historyBefore,
+          });
+
+          const assistantRecord = await insertChatMessage(pool, {
+            userId: user.id,
+            senderRole: "assistant",
+            senderStaffId: null,
+            senderName: "Veritas AI Assistant",
+            body: aiResult.reply,
+            metadata: {
+              suggestedRoutes: aiResult.suggestedRoutes,
+              offerSupport: aiResult.offerSupport,
+              escalatedToSupport: aiResult.handoffRequested,
+            },
+            readByClient: true,
+          });
+
+          broadcastChatEvent(user.id, { type: "chat:message", message: assistantRecord });
+
+          let nextMode: ChatSessionMode = session.mode;
+          let nextEscalatedAt: string | null = session.escalatedAt;
+          if (aiResult.handoffRequested) {
+            const escalated = await setChatSessionMode(
+              pool,
+              user.id,
+              "support",
+              new Date().toISOString(),
+            );
+            nextMode = escalated.mode;
+            nextEscalatedAt = escalated.escalatedAt;
+            broadcastChatEvent(user.id, {
+              type: "chat:mode",
+              userId: user.id,
+              mode: nextMode,
+              escalatedAt: nextEscalatedAt,
+            });
+          }
+
+          return res.status(201).json({
+            message: clientRecord,
+            assistantMessage: assistantRecord,
+            mode: nextMode,
+            escalatedAt: nextEscalatedAt,
+          });
+        } catch (aiErr) {
+          if (aiErr instanceof ChatAiUnavailableError) {
+            return res.status(503).json({
+              message: aiErr.message,
+              code: aiErr.code,
+              clientMessage: clientRecord,
+              mode: session.mode,
+              escalatedAt: session.escalatedAt,
+            });
+          }
+          throw aiErr;
+        }
+      }
+
+      return res.status(201).json({
+        message: clientRecord,
+        assistantMessage: null,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+      });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0]?.message || "Invalid chat message" });
       }
       return res.status(500).json({ message: err?.message || "Failed to send message" });
+    }
+  });
+
+  app.post("/api/chat/escalate", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as User;
+      const { note } = escalateChatSchema.parse(req.body ?? {});
+      const nowIso = new Date().toISOString();
+      const session = await setChatSessionMode(pool, user.id, "support", nowIso);
+
+      const handoffBody = note
+        ? `Connected to Veritas Support (${note}). Our Support team can see your conversation and will reply here shortly.`
+        : "You are now connected with Veritas Support. Your earlier conversation is visible to our Support team, and a specialist will reply here shortly.";
+
+      const handoffMessage = await insertChatMessage(pool, {
+        userId: user.id,
+        senderRole: "assistant",
+        senderStaffId: null,
+        senderName: "Veritas Support Desk",
+        body: handoffBody,
+        metadata: { escalatedToSupport: true },
+        readByClient: true,
+      });
+
+      broadcastChatEvent(user.id, {
+        type: "chat:mode",
+        userId: user.id,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+      });
+      broadcastChatEvent(user.id, { type: "chat:message", message: handoffMessage });
+
+      await audit(pool, user.id, "client_chat_escalated_to_support", {
+        req,
+        category: "admin_action",
+        actorType: "client",
+        actorLabel: user.clientRef || user.name,
+        targetClientRef: user.clientRef ?? null,
+        metadata: { note: note ?? null },
+      });
+
+      return res.json({
+        ok: true,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+        message: handoffMessage,
+      });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid support escalation request" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to connect to Support" });
+    }
+  });
+
+  app.post("/api/chat/ai-mode", requireAuth, async (req, res) => {
+    const userId = (req.user as User).id;
+    if (!isChatAiConfigured()) {
+      return res.status(503).json({
+        message: "AI Assistant is temporarily unavailable. Continue chatting directly with Veritas Support.",
+      });
+    }
+    try {
+      const session = await setChatSessionMode(pool, userId, "ai", null);
+      broadcastChatEvent(userId, {
+        type: "chat:mode",
+        userId,
+        mode: session.mode,
+        escalatedAt: null,
+      });
+      return res.json({ ok: true, mode: session.mode, escalatedAt: null });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to switch to AI Assistant" });
     }
   });
 
@@ -375,7 +695,7 @@ export function registerChatRoutes(
     }
   });
 
-  // ── Admin Live Chat Routes ──────────────────────────────────────────────────
+  // ── Admin / Support Live Chat Routes ────────────────────────────────────────
   app.post("/api/admin/chat/ws-ticket", requireAdmin, async (req, res) => {
     res.set("Cache-Control", "no-store");
     const now = Date.now();
@@ -404,6 +724,7 @@ export function registerChatRoutes(
           const msgs = memoryChatMessages.filter((m) => m.userId === u.id);
           const unreadCount = msgs.filter((m) => m.senderRole === "client" && !m.readByAdminAt).length;
           const last = msgs[msgs.length - 1] ?? null;
+          const session = memoryChatSessions.get(u.id);
           return {
             userId: u.id,
             clientRef: u.clientRef ?? null,
@@ -415,6 +736,8 @@ export function registerChatRoutes(
             lastMessage: last ? last.body : null,
             lastSenderRole: last ? last.senderRole : null,
             lastMessageAt: last ? last.createdAt : null,
+            chatMode: session?.mode ?? defaultChatMode(),
+            escalatedAt: session?.escalatedAt ?? null,
           };
         });
       } else {
@@ -428,7 +751,9 @@ export function registerChatRoutes(
                   COALESCE(agg.total_messages, 0)::int AS "totalMessages",
                   last_msg.body AS "lastMessage",
                   last_msg.sender_role AS "lastSenderRole",
-                  last_msg.created_at AS "lastMessageAt"
+                  last_msg.created_at AS "lastMessageAt",
+                  sess.mode AS "chatMode",
+                  sess.escalated_at AS "escalatedAt"
            FROM users u
            LEFT JOIN (
              SELECT user_id,
@@ -443,7 +768,8 @@ export function registerChatRoutes(
              WHERE m.user_id = u.id
              ORDER BY m.created_at DESC, m.id DESC
              LIMIT 1
-           ) last_msg ON TRUE`,
+           ) last_msg ON TRUE
+           LEFT JOIN client_chat_sessions sess ON sess.user_id = u.id`,
         );
         threads = rows.map((r: any) => ({
           userId: Number(r.userId),
@@ -454,13 +780,21 @@ export function registerChatRoutes(
           unreadCount: Number(r.unreadCount || 0),
           totalMessages: Number(r.totalMessages || 0),
           lastMessage: r.lastMessage ?? null,
-          lastSenderRole: r.lastSenderRole === "admin" || r.lastSenderRole === "client" ? r.lastSenderRole : null,
+          lastSenderRole:
+            r.lastSenderRole === "admin" || r.lastSenderRole === "client" || r.lastSenderRole === "assistant"
+              ? r.lastSenderRole
+              : null,
           lastMessageAt: r.lastMessageAt ? new Date(r.lastMessageAt).toISOString() : null,
+          chatMode: r.chatMode === "support" ? "support" : defaultChatMode(),
+          escalatedAt: r.escalatedAt ? new Date(r.escalatedAt).toISOString() : null,
         }));
       }
 
       threads.sort((a, b) => {
         if (b.unreadCount !== a.unreadCount) return b.unreadCount - a.unreadCount;
+        const aEsc = a.chatMode === "support" ? 1 : 0;
+        const bEsc = b.chatMode === "support" ? 1 : 0;
+        if (bEsc !== aEsc) return bEsc - aEsc;
         if (a.lastMessageAt && b.lastMessageAt) return b.lastMessageAt.localeCompare(a.lastMessageAt);
         if (b.lastMessageAt) return 1;
         if (a.lastMessageAt) return -1;
@@ -482,9 +816,18 @@ export function registerChatRoutes(
     try {
       const client = await findClientById(pool, parsedId.data);
       if (!client) return res.status(404).json({ message: "Client not found" });
-      const messages = await listMessagesForUser(pool, parsedId.data);
+      const [messages, session] = await Promise.all([
+        listMessagesForUser(pool, parsedId.data),
+        getChatSession(pool, parsedId.data),
+      ]);
       const unreadCount = messages.filter((m) => m.senderRole === "client" && !m.readByAdminAt).length;
-      return res.json({ client, messages, unreadCount });
+      return res.json({
+        client,
+        messages,
+        unreadCount,
+        chatMode: session.mode,
+        escalatedAt: session.escalatedAt,
+      });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to load client conversation" });
     }
@@ -500,6 +843,22 @@ export function registerChatRoutes(
 
       const { message } = sendChatMessageSchema.parse(req.body);
       const staffName = staffLabel(req);
+      const existingSession = await getChatSession(pool, client.id);
+      if (existingSession.mode !== "support") {
+        const updatedSession = await setChatSessionMode(
+          pool,
+          client.id,
+          "support",
+          existingSession.escalatedAt || new Date().toISOString(),
+        );
+        broadcastChatEvent(client.id, {
+          type: "chat:mode",
+          userId: client.id,
+          mode: updatedSession.mode,
+          escalatedAt: updatedSession.escalatedAt,
+        });
+      }
+
       const record = await insertChatMessage(pool, {
         userId: client.id,
         senderRole: "admin",
@@ -527,7 +886,7 @@ export function registerChatRoutes(
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0]?.message || "Invalid chat message" });
       }
-      return res.status(500).json({ message: err?.message || "Failed to send advisor reply" });
+      return res.status(500).json({ message: err?.message || "Failed to send support reply" });
     }
   });
 
@@ -552,6 +911,12 @@ export function registerChatRoutes(
       const deletedCount = await deleteConversationForUser(pool, client.id);
       const deletedAt = new Date().toISOString();
       broadcastChatEvent(client.id, { type: "chat:deleted", userId: client.id, deletedAt });
+      broadcastChatEvent(client.id, {
+        type: "chat:mode",
+        userId: client.id,
+        mode: defaultChatMode(),
+        escalatedAt: null,
+      });
 
       const staffName = staffLabel(req);
       await recordComplianceAudit({
@@ -589,7 +954,6 @@ export function setupChatWebSocket(
       return;
     }
     if (url.pathname !== "/ws/chat") {
-      // Leave Vite HMR (/vite-hmr) and any other upgrade endpoints untouched.
       return;
     }
 

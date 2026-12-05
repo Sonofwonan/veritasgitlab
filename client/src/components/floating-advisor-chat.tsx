@@ -52,13 +52,13 @@ export function FloatingAdvisorChat({ scrolled }: { scrolled: boolean }) {
         data-collapsed={collapsed ? "true" : "false"}
         aria-label={
           open
-            ? "Close advisor live chat"
+            ? "Close live support chat"
             : unreadChat > 0
-              ? `Message Advisor (${unreadChat} unread)`
-              : "Message Advisor"
+              ? `Support (${unreadChat} unread)`
+              : "Support"
         }
         aria-expanded={open}
-        title="Live Advisor Chat"
+        title="Live Support"
         className={cn(
           "pointer-events-auto group relative inline-flex items-center justify-center rounded-lg border border-white/15 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white shadow-lg transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--site-accent)] focus-visible:ring-offset-2",
           collapsed ? "h-11 w-11 px-0" : "h-11 px-4 gap-2",
@@ -76,7 +76,7 @@ export function FloatingAdvisorChat({ scrolled }: { scrolled: boolean }) {
             collapsed ? "max-w-0 opacity-0" : "max-w-[130px] opacity-100",
           )}
         >
-          {open ? "Close Chat" : "Message Advisor"}
+          {open ? "Close Support" : "Support"}
         </span>
 
         {!open && unreadChat > 0 && (

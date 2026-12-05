@@ -98,7 +98,7 @@ export function DesktopSidebar({
   return (
     <aside
       aria-label="Primary navigation"
-      className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col bg-[var(--site-brand)] text-white border-r border-[var(--site-brand-border)] px-4 py-0 select-none"
+      className="hidden lg:flex lg:sticky lg:top-0 lg:h-[100dvh] lg:self-start lg:w-64 lg:shrink-0 lg:flex-col bg-[var(--site-brand)] text-white border-r border-[var(--site-brand-border)] px-4 py-0 select-none"
     >
       <div className="min-h-[64px] flex items-center gap-3 px-2 border-b border-white/10 shrink-0">
         <span className="qd-brand-mark shrink-0">

@@ -458,11 +458,18 @@ export function NotificationCenterPanel({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-white truncate">{thread.userName}</span>
-                          {thread.unreadCount > 0 && (
-                            <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums shrink-0">
-                              {thread.unreadCount}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {thread.chatMode === "support" && (
+                              <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                Support
+                              </span>
+                            )}
+                            {thread.unreadCount > 0 && (
+                              <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                                {thread.unreadCount}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                           <span className="font-mono truncate">{thread.clientRef || `#${thread.userId}`}</span>
@@ -474,7 +481,11 @@ export function NotificationCenterPanel({
                         </div>
                         {thread.lastMessage && (
                           <p className="text-[11px] text-slate-400 truncate">
-                            {thread.lastSenderRole === "admin" ? "You: " : ""}
+                            {thread.lastSenderRole === "admin"
+                              ? "You: "
+                              : thread.lastSenderRole === "assistant"
+                                ? "AI: "
+                                : ""}
                             {thread.lastMessage}
                           </p>
                         )}
@@ -499,9 +510,18 @@ export function NotificationCenterPanel({
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#1E293B] bg-[#0B121D]">
                     <div>
-                      <p className="text-sm font-semibold text-white">
-                        {activeClient?.name || activeThread?.userName || `Client #${chatUserId}`}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-white">
+                          {activeClient?.name || activeThread?.userName || `Client #${chatUserId}`}
+                        </p>
+                        <StatusLabel
+                          tone={(chatDetailQuery.data?.chatMode ?? activeThread?.chatMode) === "support" ? "amber" : "neutral"}
+                        >
+                          {(chatDetailQuery.data?.chatMode ?? activeThread?.chatMode) === "support"
+                            ? "Connected to Support"
+                            : "AI Assistant Active"}
+                        </StatusLabel>
+                      </div>
                       <p className="text-[11px] text-slate-400 font-mono">
                         {activeClient?.clientRef || activeThread?.clientRef || `#${chatUserId}`} ·{" "}
                         {activeClient?.email || activeThread?.userEmail || ""}
@@ -542,7 +562,7 @@ export function NotificationCenterPanel({
                       className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-rose-900/50 bg-rose-950/35 text-xs"
                     >
                       <span className="text-rose-200">
-                        Permanently delete all messages in this conversation for both admin and client?
+                        Permanently delete all messages in this conversation for both support and client?
                       </span>
                       <div className="flex items-center gap-2 shrink-0">
                         <Button
@@ -583,6 +603,7 @@ export function NotificationCenterPanel({
                     ) : (
                       messages.map((msg) => {
                         const isAdmin = msg.senderRole === "admin";
+                        const isAssistant = msg.senderRole === "assistant";
                         return (
                           <div
                             key={msg.id}
@@ -593,15 +614,24 @@ export function NotificationCenterPanel({
                               className={`max-w-[82%] rounded-lg px-3.5 py-2.5 border ${
                                 isAdmin
                                   ? "bg-emerald-700/90 border-emerald-600 text-white"
-                                  : "bg-[#0E1623] border-[#1E293B] text-slate-100"
+                                  : isAssistant
+                                    ? "bg-sky-950/30 border-sky-800/50 text-slate-100"
+                                    : "bg-[#0E1623] border-[#1E293B] text-slate-100"
                               }`}
                             >
                               <div
                                 className={`flex items-center justify-between gap-3 text-[10px] mb-1 ${
-                                  isAdmin ? "text-emerald-100/80" : "text-slate-400"
+                                  isAdmin ? "text-emerald-100/80" : isAssistant ? "text-sky-300" : "text-slate-400"
                                 }`}
                               >
-                                <span className="font-semibold">{msg.senderName}</span>
+                                <span className="font-semibold flex items-center gap-1.5">
+                                  <span>{msg.senderName}</span>
+                                  {isAssistant && (
+                                    <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] uppercase tracking-wider text-sky-200">
+                                      AI Context
+                                    </span>
+                                  )}
+                                </span>
                                 <span className="tabular-nums">
                                   {new Date(msg.createdAt).toLocaleString([], {
                                     month: "short",

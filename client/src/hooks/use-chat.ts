@@ -155,15 +155,31 @@ export function useClientLiveEvents(enabled: boolean): boolean {
           const prevList = prev?.messages ?? [];
           const messages = mergeChatMessage(prevList, event.message);
           const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
-          return { messages, unreadCount };
+          return {
+            messages,
+            unreadCount,
+            mode: prev?.mode,
+            escalatedAt: prev?.escalatedAt ?? null,
+            aiAvailable: prev?.aiAvailable,
+          };
         });
+        return;
+      }
+      if (event.type === "chat:mode") {
+        queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => ({
+          messages: prev?.messages ?? [],
+          unreadCount: prev?.unreadCount ?? 0,
+          mode: event.mode,
+          escalatedAt: event.escalatedAt ?? null,
+          aiAvailable: prev?.aiAvailable,
+        }));
         return;
       }
       if (event.type === "chat:read") {
         queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
           if (!prev) return prev;
           const messages = prev.messages.map((m) => {
-            if (event.readerRole === "client" && m.senderRole === "admin" && !m.readByClientAt) {
+            if (event.readerRole === "client" && (m.senderRole === "admin" || m.senderRole === "assistant") && !m.readByClientAt) {
               return { ...m, readByClientAt: event.readAt };
             }
             if (event.readerRole === "admin" && m.senderRole === "client" && !m.readByAdminAt) {
@@ -172,15 +188,18 @@ export function useClientLiveEvents(enabled: boolean): boolean {
             return m;
           });
           const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
-          return { messages, unreadCount };
+          return { ...prev, messages, unreadCount };
         });
         return;
       }
       if (event.type === "chat:deleted") {
-        queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], {
+        queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => ({
           messages: [],
           unreadCount: 0,
-        });
+          mode: prev?.aiAvailable ? "ai" : "support",
+          escalatedAt: null,
+          aiAvailable: prev?.aiAvailable,
+        }));
         return;
       }
       if (event.type === "notification:new") {
@@ -237,6 +256,7 @@ export function useClientUnreadCounts(enabled: boolean) {
 export function useClientAdvisorChat(enabled: boolean) {
   const queryClient = useQueryClient();
   const wsConnected = useClientLiveEvents(enabled);
+  const [aiUnavailableError, setAiUnavailableError] = useState(false);
 
   const chatQuery = useQuery<ClientChatInboxResponse>({
     queryKey: ["/api/chat/messages"],
@@ -246,16 +266,105 @@ export function useClientAdvisorChat(enabled: boolean) {
   });
 
   const sendMutation = useMutation({
-    mutationFn: async (message: string) => {
-      const res = await apiRequest("POST", "/api/chat/messages", { message });
-      return (await res.json()) as { message: ChatMessageRecord };
-    },
-    onSuccess: ({ message }) => {
-      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
-        const messages = mergeChatMessage(prev?.messages ?? [], message);
-        const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
-        return { messages, unreadCount };
+    mutationFn: async (input: string | { message: string; mode?: "ai" | "support" }) => {
+      const payload = typeof input === "string" ? { message: input } : input;
+      const apiBase = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
+      const res = await fetch(`${apiBase}/chat/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(payload),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 503 && data?.clientMessage) {
+          queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+            const messages = mergeChatMessage(prev?.messages ?? [], data.clientMessage);
+            const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+            return {
+              messages,
+              unreadCount,
+              mode: data.mode ?? prev?.mode,
+              escalatedAt: data.escalatedAt ?? prev?.escalatedAt ?? null,
+              aiAvailable: prev?.aiAvailable,
+            };
+          });
+        }
+        const err = new Error(data?.message || `Failed to send message (${res.status})`) as Error & { code?: string };
+        err.code = data?.code;
+        throw err;
+      }
+      return data as {
+        message: ChatMessageRecord;
+        assistantMessage?: ChatMessageRecord | null;
+        mode?: "ai" | "support";
+        escalatedAt?: string | null;
+      };
+    },
+    onSuccess: (data) => {
+      setAiUnavailableError(false);
+      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+        let messages = mergeChatMessage(prev?.messages ?? [], data.message);
+        if (data.assistantMessage) {
+          messages = mergeChatMessage(messages, data.assistantMessage);
+        }
+        const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+        return {
+          messages,
+          unreadCount,
+          mode: data.mode ?? prev?.mode,
+          escalatedAt: data.escalatedAt !== undefined ? data.escalatedAt : (prev?.escalatedAt ?? null),
+          aiAvailable: prev?.aiAvailable,
+        };
+      });
+    },
+    onError: (err: any) => {
+      if (err?.code === "AI_UNAVAILABLE" || /temporarily unavailable/i.test(String(err?.message || ""))) {
+        setAiUnavailableError(true);
+      }
+    },
+  });
+
+  const escalateMutation = useMutation({
+    mutationFn: async (note?: string) => {
+      const res = await apiRequest("POST", "/api/chat/escalate", note ? { note } : {});
+      return (await res.json()) as {
+        ok: boolean;
+        mode: "support";
+        escalatedAt: string | null;
+        message: ChatMessageRecord;
+      };
+    },
+    onSuccess: (data) => {
+      setAiUnavailableError(false);
+      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+        const messages = data.message ? mergeChatMessage(prev?.messages ?? [], data.message) : (prev?.messages ?? []);
+        const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+        return {
+          messages,
+          unreadCount,
+          mode: data.mode,
+          escalatedAt: data.escalatedAt ?? null,
+          aiAvailable: prev?.aiAvailable,
+        };
+      });
+    },
+  });
+
+  const switchToAiMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/chat/ai-mode");
+      return (await res.json()) as { ok: boolean; mode: "ai"; escalatedAt: null };
+    },
+    onSuccess: (data) => {
+      setAiUnavailableError(false);
+      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => ({
+        messages: prev?.messages ?? [],
+        unreadCount: prev?.unreadCount ?? 0,
+        mode: data.mode,
+        escalatedAt: null,
+        aiAvailable: true,
+      }));
     },
   });
 
@@ -268,16 +377,25 @@ export function useClientAdvisorChat(enabled: boolean) {
       queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
         if (!prev) return prev;
         const messages = prev.messages.map((m) =>
-          m.senderRole === "admin" && !m.readByClientAt ? { ...m, readByClientAt: readAt } : m,
+          (m.senderRole === "admin" || m.senderRole === "assistant") && !m.readByClientAt
+            ? { ...m, readByClientAt: readAt }
+            : m,
         );
-        return { messages, unreadCount: 0 };
+        return { ...prev, messages, unreadCount: 0 };
       });
     },
   });
 
+  const aiAvailable = chatQuery.data?.aiAvailable ?? true;
+  const mode = chatQuery.data?.mode ?? (aiAvailable ? "ai" : "support");
+
   return {
     messages: chatQuery.data?.messages ?? [],
     unreadCount: chatQuery.data?.unreadCount ?? 0,
+    mode,
+    escalatedAt: chatQuery.data?.escalatedAt ?? null,
+    aiAvailable,
+    aiUnavailableError,
     isLoading: chatQuery.isLoading,
     isError: chatQuery.isError,
     refetch: chatQuery.refetch,
@@ -285,6 +403,10 @@ export function useClientAdvisorChat(enabled: boolean) {
     sendMessage: sendMutation.mutateAsync,
     sending: sendMutation.isPending,
     sendError: sendMutation.error instanceof Error ? sendMutation.error.message.replace(/^\d+:\s*/, "") : null,
+    escalateToSupport: escalateMutation.mutateAsync,
+    escalating: escalateMutation.isPending,
+    switchToAiMode: switchToAiMutation.mutateAsync,
+    switchingToAi: switchToAiMutation.isPending,
     markRead: markReadMutation.mutate,
   };
 }
@@ -369,6 +491,17 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
               void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
               return;
             }
+            if (event.type === "chat:mode") {
+              queryClient.setQueryData<AdminChatThreadDetailResponse>(
+                ["/api/admin/chat", event.userId, "messages"],
+                (prev) =>
+                  prev
+                    ? { ...prev, chatMode: event.mode, escalatedAt: event.escalatedAt ?? null }
+                    : prev,
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
             if (event.type === "chat:read") {
               queryClient.setQueryData<AdminChatThreadDetailResponse>(
                 ["/api/admin/chat", event.userId, "messages"],
@@ -378,7 +511,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
                     if (event.readerRole === "admin" && m.senderRole === "client" && !m.readByAdminAt) {
                       return { ...m, readByAdminAt: event.readAt };
                     }
-                    if (event.readerRole === "client" && m.senderRole === "admin" && !m.readByClientAt) {
+                    if (event.readerRole === "client" && (m.senderRole === "admin" || m.senderRole === "assistant") && !m.readByClientAt) {
                       return { ...m, readByClientAt: event.readAt };
                     }
                     return m;
@@ -393,7 +526,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
             if (event.type === "chat:deleted") {
               queryClient.setQueryData<AdminChatThreadDetailResponse>(
                 ["/api/admin/chat", event.userId, "messages"],
-                (prev) => (prev ? { ...prev, messages: [], unreadCount: 0 } : prev),
+                (prev) => (prev ? { ...prev, messages: [], unreadCount: 0, chatMode: "ai", escalatedAt: null } : prev),
               );
               void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
             }

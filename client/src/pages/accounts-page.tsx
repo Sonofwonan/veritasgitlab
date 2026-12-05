@@ -933,7 +933,7 @@ export default function AccountsPage() {
       </section>
 
       {/* ── Footer note ─────────────────────────────────────────────── */}
-      <div className="pt-2 pb-1 text-xs text-slate-400 dark:text-muted-foreground/60">
+      <div className="py-0 text-xs text-slate-400 dark:text-muted-foreground/60">
         <span>Veritas Wealth</span>
       </div>
 
