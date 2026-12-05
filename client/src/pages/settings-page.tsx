@@ -239,7 +239,10 @@ function AddressFields({
   );
 }
 
-export default function SettingsPage({ profile = false }: { profile?: boolean } = {}) {
+export default function SettingsPage({
+  profile = false,
+  defaultTab,
+}: { profile?: boolean; defaultTab?: SettingsTab } = {}) {
   const { user, logout } = useAuth();
   const { platform, features } = useClientControls();
   const [location] = useLocation();
@@ -259,7 +262,13 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
     canEditPreferences: features.canEditPreferences,
     canViewSupportTab: features.canViewSupportTab,
   };
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() => parseSettingsTab(tabFlags));
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
+    const parsed = parseSettingsTab(tabFlags);
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab")) {
+      return parsed;
+    }
+    return defaultTab || parsed;
+  });
 
   useEffect(() => {
     const allowed =
@@ -550,7 +559,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
 
   return (
     <LayoutShell>
-      <div className="mx-auto w-full max-w-6xl space-y-5 pb-10">
+      <div className="mx-auto w-full max-w-6xl space-y-5">
         {/* ── Page Header ───────────────────────────────────────────────── */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between px-0.5">
           <div>
@@ -644,12 +653,12 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
               { value: "security", label: "Security & Sessions", icon: Shield, badge: 0 },
               ...(canViewChatTab ? [{ value: "chat", label: "Live Chat", icon: MessageSquare, badge: unreadChat }] : []),
               ...(canViewNotificationsTab
-                ? [{ value: "notifications", label: "Inbox & Alerts", icon: Bell, badge: unreadNotifications }]
+                ? [{ value: "notifications", label: "Alerts & Inbox", icon: Bell, badge: unreadNotifications }]
                 : []),
               ...(features.canEditPreferences
                 ? [{ value: "preferences", label: "Portal & Display", icon: SlidersHorizontal, badge: 0 }]
                 : []),
-              ...(features.canViewSupportTab ? [{ value: "support", label: "Private Advisor", icon: Headphones, badge: 0 }] : []),
+              ...(features.canViewSupportTab ? [{ value: "support", label: "Support", icon: Headphones, badge: 0 }] : []),
             ].map(({ value, label, icon: Icon, badge }) => (
               <TabsTrigger
                 key={value}
@@ -995,12 +1004,12 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             </TabsContent>
           )}
 
-          {/* ── 5. Notifications & Statements ───────────────────────────── */}
+          {/* ── 5. Alerts, Inbox & Statements ───────────────────────────── */}
           {canViewNotificationsTab && (
           <TabsContent value="notifications" className="m-0 space-y-5" data-testid="settings-panel-notifications">
             {features.canViewInboxTab && <ClientNotificationsInbox />}
             {features.canEditPreferences && (
-              <>
+              <div className="grid gap-5 xl:grid-cols-[1.15fr_0.85fr] xl:items-start">
                 <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
                   <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
@@ -1008,10 +1017,10 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     </div>
                     <div>
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                        Security & Activity Alerts
+                        Alert Preferences
                       </h2>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                        Configure real-time notifications for sign-ins, transfers, and private client briefings.
+                        Choose which security, transfer, and briefing notices you receive.
                       </p>
                     </div>
                   </div>
@@ -1020,7 +1029,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     <div className="flex items-start justify-between gap-4 py-4">
                       <div className="pr-2">
                         <Label htmlFor="security-alerts" className="text-sm font-medium text-slate-900 dark:text-foreground">
-                          Security & sign-in alerts
+                          Security &amp; sign-in alerts
                         </Label>
                         <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
                           Immediate notices for password updates, authenticator changes, and new sign-ins.
@@ -1042,7 +1051,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     <div className="flex items-start justify-between gap-4 py-4">
                       <div className="pr-2">
                         <Label htmlFor="transaction-alerts" className="text-sm font-medium text-slate-900 dark:text-foreground">
-                          Transfer & wire activity alerts
+                          Transfer &amp; wire activity alerts
                         </Label>
                         <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
                           Notifications when deposits clear, wire transfers execute, or fee notices are posted.
@@ -1063,7 +1072,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     <div className="flex items-start justify-between gap-4 py-4">
                       <div className="pr-2">
                         <Label htmlFor="marketing-emails" className="text-sm font-medium text-slate-900 dark:text-foreground">
-                          Private wealth briefings & research
+                          Private wealth briefings &amp; research
                         </Label>
                         <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
                           Quarterly investment outlooks, estate notes, and institutional commentary.
@@ -1090,15 +1099,15 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     </div>
                     <div>
                       <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                        Statements & Document Delivery
+                        Statements &amp; Delivery
                       </h2>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                        Choose how monthly account statements and tax confirmations are delivered.
+                        How monthly statements and tax confirmations are delivered.
                       </p>
                     </div>
                   </div>
 
-                  <div className="grid gap-3 p-5 sm:grid-cols-2 sm:px-6">
+                  <div className="grid gap-3 p-5 sm:px-6">
                     {[
                       {
                         value: "electronic" as const,
@@ -1152,7 +1161,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                       {notificationsSaved && (
                         <p role="status" className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                           <Check className="h-3.5 w-3.5 shrink-0" />
-                          Notification and statement preferences saved.
+                          Preferences saved.
                         </p>
                       )}
                     </div>
@@ -1175,7 +1184,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                     </Button>
                   </div>
                 </section>
-              </>
+              </div>
             )}
           </TabsContent>
           )}
@@ -1408,7 +1417,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
             </TabsContent>
           )}
 
-          {/* ── 6. Private Advisor ──────────────────────────────────────── */}
+          {/* ── 6. Support ──────────────────────────────────────────────── */}
           {features.canViewSupportTab && (
           <TabsContent value="support" className="m-0 space-y-5" data-testid="settings-panel-support">
             <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
@@ -1419,7 +1428,7 @@ export default function SettingsPage({ profile = false }: { profile?: boolean } 
                   </div>
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
-                      {platform.advisorName ? `${platform.advisorName} — Advisory Desk` : "Private Client Advisory Desk"}
+                      Veritas Support Desk
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
                       Direct institutional support for record amendments, custody inquiries, and wire verification.

@@ -1,0 +1,290 @@
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { eq } from "drizzle-orm";
+import type { Pool } from "pg";
+import {
+  ALLOWED_CLIENT_HELP_ROUTES,
+  type ChatMessageRecord,
+  type ChatSuggestedAction,
+} from "@shared/chat";
+import type { ClientFeatureFlags } from "@shared/client-controls";
+import { accounts, type User } from "@shared/schema";
+import { getEffectiveClientControls } from "./admin-controls";
+import { db, hasDatabaseConfig } from "./db";
+import { getEffectiveKycStatus } from "./kyc";
+
+const CHAT_AI_MODEL = "gemini-4-hydrogen";
+
+export class ChatAiUnavailableError extends Error {
+  readonly code = "AI_UNAVAILABLE";
+  constructor(message = "AI Assistant is temporarily unavailable. Connect with Veritas Support below for live help.") {
+    super(message);
+    this.name = "ChatAiUnavailableError";
+  }
+}
+
+export function isChatAiConfigured(): boolean {
+  return Boolean((process.env.GEMINI_API_KEY || "").trim());
+}
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey) {
+    throw new ChatAiUnavailableError();
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+export function isRoutePermittedForClient(route: string, features: ClientFeatureFlags): boolean {
+  if (!ALLOWED_CLIENT_HELP_ROUTES.includes(route as (typeof ALLOWED_CLIENT_HELP_ROUTES)[number])) {
+    return false;
+  }
+  if (route === "/accounts" && !features.canViewAccounts) return false;
+  if (route === "/investments" && !features.canViewInvestments) return false;
+  if (route === "/cards" && !features.canAccessCards) return false;
+  if (route === "/transactions" && !features.canViewTransactions) return false;
+  if (
+    route.startsWith("/transfers") &&
+    !features.canTransferInternal &&
+    !features.canWireExternal &&
+    !features.canInstitutionalTransfer
+  ) {
+    return false;
+  }
+  if (route === "/settings?tab=kyc" && !features.canViewKycTab) return false;
+  if (route === "/settings?tab=notifications" && !features.canViewInboxTab && !features.canEditPreferences) {
+    return false;
+  }
+  if (route === "/settings?tab=preferences" && !features.canEditPreferences) return false;
+  if (route === "/settings?tab=support" && !features.canViewSupportTab) return false;
+  return true;
+}
+
+export function sanitizeSuggestedRoutes(
+  rawRoutes: unknown,
+  features: ClientFeatureFlags,
+): ChatSuggestedAction[] {
+  if (!Array.isArray(rawRoutes)) return [];
+  const seen = new Set<string>();
+  const out: ChatSuggestedAction[] = [];
+  for (const item of rawRoutes) {
+    if (!item || typeof item !== "object") continue;
+    const label = typeof (item as any).label === "string" ? (item as any).label.trim() : "";
+    const route = typeof (item as any).route === "string" ? (item as any).route.trim() : "";
+    if (!label || !route) continue;
+    if (!route.startsWith("/") || route.startsWith("//")) continue;
+    if (!isRoutePermittedForClient(route, features)) continue;
+    if (seen.has(route)) continue;
+    seen.add(route);
+    out.push({ label: label.slice(0, 48), route });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+async function buildClientPlatformContext(pool: Pool, user: User) {
+  const [controls, kycStatus] = await Promise.all([
+    getEffectiveClientControls(pool, user.id),
+    getEffectiveKycStatus(pool, user.id),
+  ]);
+  const features = controls.effective;
+
+  let accountSummary: Array<{ type: string; name: string | null }> = [];
+  if (hasDatabaseConfig) {
+    try {
+      const rows = await db
+        .select({
+          accountType: accounts.accountType,
+          displayName: accounts.displayName,
+          isHiddenFromClient: accounts.isHiddenFromClient,
+        })
+        .from(accounts)
+        .where(eq(accounts.userId, user.id));
+      accountSummary = rows
+        .filter((a) => !a.isHiddenFromClient)
+        .map((a) => ({ type: a.accountType, name: a.displayName ?? null }));
+    } catch {
+      accountSummary = [];
+    }
+  }
+
+  const permittedRoutes = ALLOWED_CLIENT_HELP_ROUTES.filter((r) => isRoutePermittedForClient(r, features));
+
+  return {
+    features,
+    snapshot: {
+      clientFirstName: (user.name || "Client").trim().split(/\s+/)[0] || "Client",
+      reportingCurrency: user.displayCurrency || "CAD",
+      kycStatus: kycStatus || "unverified",
+      initialDepositStatus: user.initialDepositStatus || "completed",
+      accountOnHold: Boolean(user.accountFrozen),
+      twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      visibleAccountsCount: accountSummary.length,
+      accountTypes: accountSummary.map((a) => (a.name ? `${a.name} (${a.type})` : a.type)),
+      permittedRoutes,
+      featureAccess: {
+        accounts: features.canViewAccounts,
+        investments: features.canViewInvestments,
+        internalTransfers: features.canTransferInternal,
+        wireTransfers: features.canWireExternal,
+        institutionalTransfers: features.canInstitutionalTransfer,
+        cards: features.canAccessCards,
+        transactions: features.canViewTransactions,
+        kycSettings: features.canViewKycTab,
+        notificationsInbox: features.canViewInboxTab,
+        preferences: features.canEditPreferences,
+        contactEditing: features.canEditContactDetails,
+      },
+    },
+  };
+}
+
+export interface GeneratedChatAiReply {
+  reply: string;
+  handoffRequested: boolean;
+  offerSupport: boolean;
+  suggestedRoutes: ChatSuggestedAction[];
+}
+
+export async function generateClientChatAiReply(input: {
+  pool: Pool;
+  user: User;
+  userMessage: string;
+  history: ChatMessageRecord[];
+}): Promise<GeneratedChatAiReply> {
+  const ai = getAiClient();
+  const { features, snapshot } = await buildClientPlatformContext(input.pool, input.user);
+
+  const systemInstruction = [
+    "You are Veritas AI Assistant, the intelligent in-portal concierge inside the Veritas Wealth private banking client portal.",
+    "Your role is to help the authenticated client navigate the platform UI, configure settings, understand onboarding/KYC/deposit steps, check why a feature or transaction shows its current status, and smoothly hand off to human Veritas Support whenever the client asks for Support or needs manual human action.",
+    "",
+    "STRICT TERMINOLOGY & PRIVACY RULES:",
+    "- Always refer to human staff as 'Veritas Support' or 'our Support team'. NEVER use the words 'admin' or 'administrator' when speaking to the client.",
+    "- Never claim you can directly execute transfers, approve KYC, unlock holds, change passwords, or edit user data yourself; explain the exact page/tab in the portal where the client can do it, or offer to connect them to Veritas Support.",
+    "- Never fabricate account balances, account numbers, transaction IDs, or private records not provided in the Client Context.",
+    "- Be concise, calm, clear, and helpful (typically 2-5 short sentences or crisp numbered steps).",
+    "",
+    "VERITAS WEALTH PORTAL MAP (ONLY recommend routes listed in permittedRoutes):",
+    "- /dashboard : Portfolio overview, total balance, accounts summary, recent transactions, holdings, Alerts & Inbox button.",
+    "- /accounts : View cash/custody/trust accounts and submit new account opening requests.",
+    "- /investments : Equities, ETFs, cash positions, live market watch (requires KYC verified + initial deposit completed if onboarding).",
+    "- /transfers : Internal transfers between own accounts, Domestic & International SWIFT wires, Saved Beneficiaries, and Institutional Transfers.",
+    "- /transfers?tab=deposit : Initial Deposit submission / status page for accounts completing onboarding activation.",
+    "- /cards : Manage physical, virtual, and one-time cards (lock/unlock, fraud protection, online/international toggles, issue cards).",
+    "- /transactions : Full Transaction History with search, account filter, and statuses ('pending' while undergoing compliance/second-stage review, 'completed', 'failed').",
+    "- /settings?tab=contact : Update email, telephone, residential and mailing addresses (requires current password and 2FA code if enabled).",
+    "- /settings?tab=kyc : KYC Verification — upload/submit identity documents and compliance profile (Step 1 of onboarding).",
+    "- /settings?tab=security : Security & Sessions — change password, set up/manage 2FA authenticator app, view/revoke active sign-in sessions.",
+    "- /settings?tab=chat : Full-screen Live Chat with Veritas AI Assistant & Veritas Support.",
+    "- /settings?tab=notifications : Alerts & Inbox — view portal notices (which auto-clear once read/opened) and manage security/transfer alert toggles and paperless vs mailed statement delivery.",
+    "- /settings?tab=preferences : Portal & Display — Light/Dark/System theme, display text size, automatic session timeout, and reporting currency summary.",
+    "- /settings?tab=support : Support desk contact details and inquiry categories.",
+    "",
+    "ESCALATION RULE:",
+    "- Set handoffRequested=true ONLY if the client explicitly asks to speak with a human, Support team, specialist, representative, or asks you to connect/transfer them to Support.",
+    "- Set offerSupport=true if human Veritas Support review would help (e.g., frozen account on hold, pending wire/KYC review updates, legal name change, reporting currency change, or complex billing/dispute).",
+    "- Provide 0 to 3 suggestedRoutes strictly from snapshot.permittedRoutes with short button labels (e.g. 'Security & Sessions', 'KYC Verification', 'Alerts & Inbox').",
+    "",
+    `LIVE CLIENT CONTEXT: ${JSON.stringify(snapshot)}`,
+  ].join("\n");
+
+  const recentHistory = input.history
+    .slice(-10)
+    .map((m) => {
+      const speaker =
+        m.senderRole === "client"
+          ? "Client"
+          : m.senderRole === "admin"
+            ? "Veritas Support"
+            : "Veritas AI Assistant";
+      return `${speaker}: ${m.body}`;
+    })
+    .join("\n");
+
+  const prompt = recentHistory
+    ? `Recent conversation:\n${recentHistory}\n\nLatest client message:\n${input.userMessage}`
+    : `Latest client message:\n${input.userMessage}`;
+
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      reply: {
+        type: Type.STRING,
+        description: "Clear, helpful response for the client in private-banking tone without mentioning 'admin'.",
+      },
+      handoffRequested: {
+        type: Type.BOOLEAN,
+        description: "True only when the client asked to be connected to human Support.",
+      },
+      offerSupport: {
+        type: Type.BOOLEAN,
+        description: "True when offering a Connect to Support action would be helpful.",
+      },
+      suggestedRoutes: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            label: { type: Type.STRING },
+            route: { type: Type.STRING },
+          },
+          required: ["label", "route"],
+        },
+      },
+    },
+    required: ["reply", "handoffRequested", "offerSupport", "suggestedRoutes"],
+  };
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: CHAT_AI_MODEL,
+        contents: prompt,
+        config: {
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW,
+          },
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema,
+        },
+      });
+
+      const rawText = (response.text || "").trim();
+      if (!rawText) {
+        throw new Error("Empty response from Gemini");
+      }
+      const parsed = JSON.parse(rawText);
+      const replyText = typeof parsed?.reply === "string" ? parsed.reply.trim() : "";
+      if (!replyText) {
+        throw new Error("Missing reply text");
+      }
+
+      return {
+        reply: replyText,
+        handoffRequested: Boolean(parsed?.handoffRequested),
+        offerSupport: Boolean(parsed?.offerSupport || parsed?.handoffRequested),
+        suggestedRoutes: sanitizeSuggestedRoutes(parsed?.suggestedRoutes, features),
+      };
+    } catch (err) {
+      lastErr = err;
+      const status = (err as any)?.status;
+      if (attempt === 0 && (status === 429 || (typeof status === "number" && status >= 500) || status == null)) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      break;
+    }
+  }
+
+  console.error("[chat-ai] Gemini generation failed:", lastErr instanceof Error ? lastErr.message : lastErr);
+  throw new ChatAiUnavailableError();
+}

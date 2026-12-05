@@ -610,6 +610,14 @@ export async function dispatchSecurityVerificationOtp(
   return deliverSmsOrWhatsappChannel(channel, config, targetUser.phoneNumber, subject, body, true);
 }
 
+export function sanitizeClientStaffName(raw: string | null | undefined): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed || /configured administrator|private client advisory desk|\badmin\b/i.test(trimmed)) {
+    return "Veritas Support";
+  }
+  return trimmed;
+}
+
 export function registerNotificationRoutes(
   app: Express,
   pool: Pool,
@@ -617,7 +625,7 @@ export function registerNotificationRoutes(
   requireAuth: RequestHandler,
 ) {
   const staffLabel = (req: any) =>
-    req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Configured Administrator";
+    req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Veritas Support";
 
   // ── Client Notification Inbox Routes ────────────────────────────────────────
   app.get("/api/notifications", requireAuth, async (req, res) => {
@@ -625,9 +633,14 @@ export function registerNotificationRoutes(
     const userId = (req.user as User).id;
     try {
       if (!hasDatabaseConfig) {
-        const items = memoryNotifications.filter((n) => n.userId === userId).slice(0, 50);
-        const unreadCount = items.filter((n) => !n.readAt).length;
-        return res.json({ items, unreadCount });
+        const items = memoryNotifications
+          .filter((n) => n.userId === userId && n.channelsRequested.includes("in_app") && !n.readAt)
+          .slice(0, 60)
+          .map((n) => ({
+            ...n,
+            sentByStaffName: sanitizeClientStaffName(n.sentByStaffName),
+          }));
+        return res.json({ items, unreadCount: items.length });
       }
       const { rows } = await pool.query(
         `SELECT id, user_id AS "userId", category, priority, template_key AS "templateKey",
@@ -635,18 +648,18 @@ export function registerNotificationRoutes(
                 delivery_results AS "deliveryResults", sent_by_staff_name AS "sentByStaffName",
                 read_at AS "readAt", created_at AS "createdAt"
          FROM client_notifications
-         WHERE user_id = $1 AND 'in_app' = ANY(channels_requested)
+         WHERE user_id = $1 AND 'in_app' = ANY(channels_requested) AND read_at IS NULL
          ORDER BY created_at DESC, id DESC
          LIMIT 60`,
         [userId],
       );
       const items = rows.map((r: any) => ({
         ...r,
+        sentByStaffName: sanitizeClientStaffName(r.sentByStaffName),
         readAt: r.readAt ? new Date(r.readAt).toISOString() : null,
         createdAt: new Date(r.createdAt).toISOString(),
       }));
-      const unreadCount = items.filter((n: any) => !n.readAt).length;
-      return res.json({ items, unreadCount });
+      return res.json({ items, unreadCount: items.length });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to load notifications" });
     }
@@ -658,21 +671,50 @@ export function registerNotificationRoutes(
     const userId = (req.user as User).id;
     try {
       if (!hasDatabaseConfig) {
-        const item = memoryNotifications.find((n) => n.id === parsedId.data && n.userId === userId);
-        if (!item) return res.status(404).json({ message: "Notification not found" });
-        item.readAt = item.readAt || new Date().toISOString();
-        return res.json({ ok: true });
+        const idx = memoryNotifications.findIndex((n) => n.id === parsedId.data && n.userId === userId);
+        if (idx === -1) return res.status(404).json({ message: "Notification not found" });
+        const [removed] = memoryNotifications.splice(idx, 1);
+        await audit(pool, userId, "client_notification_read_deleted", {
+          req,
+          category: "security",
+          actorType: "client",
+          metadata: { notificationId: parsedId.data, category: removed.category },
+        }).catch(() => {});
+        return res.json({
+          ok: true,
+          deleted: true,
+          deletedId: parsedId.data,
+          notification: {
+            ...removed,
+            sentByStaffName: sanitizeClientStaffName(removed.sentByStaffName),
+          },
+        });
       }
-      const { rowCount } = await pool.query(
-        `UPDATE client_notifications
-         SET read_at = COALESCE(read_at, NOW())
-         WHERE id = $1 AND user_id = $2`,
+      const { rows } = await pool.query(
+        `DELETE FROM client_notifications
+         WHERE id = $1 AND user_id = $2
+         RETURNING id, user_id AS "userId", category, priority, template_key AS "templateKey",
+                   subject, body, channels_requested AS "channelsRequested",
+                   delivery_results AS "deliveryResults", sent_by_staff_name AS "sentByStaffName",
+                   read_at AS "readAt", created_at AS "createdAt"`,
         [parsedId.data, userId],
       );
-      if (!rowCount) return res.status(404).json({ message: "Notification not found" });
-      return res.json({ ok: true });
+      if (!rows[0]) return res.status(404).json({ message: "Notification not found" });
+      const removed = {
+        ...rows[0],
+        sentByStaffName: sanitizeClientStaffName(rows[0].sentByStaffName),
+        readAt: rows[0].readAt ? new Date(rows[0].readAt).toISOString() : null,
+        createdAt: new Date(rows[0].createdAt).toISOString(),
+      };
+      await audit(pool, userId, "client_notification_read_deleted", {
+        req,
+        category: "security",
+        actorType: "client",
+        metadata: { notificationId: parsedId.data, category: removed.category },
+      }).catch(() => {});
+      return res.json({ ok: true, deleted: true, deletedId: parsedId.data, notification: removed });
     } catch (err: any) {
-      return res.status(500).json({ message: err?.message || "Failed to mark notification read" });
+      return res.status(500).json({ message: err?.message || "Failed to open and remove notification" });
     }
   });
 
@@ -680,19 +722,35 @@ export function registerNotificationRoutes(
     const userId = (req.user as User).id;
     try {
       if (!hasDatabaseConfig) {
-        const now = new Date().toISOString();
-        for (const item of memoryNotifications) {
-          if (item.userId === userId && !item.readAt) item.readAt = now;
+        let deletedCount = 0;
+        for (let i = memoryNotifications.length - 1; i >= 0; i--) {
+          if (memoryNotifications[i].userId === userId) {
+            memoryNotifications.splice(i, 1);
+            deletedCount++;
+          }
         }
-        return res.json({ ok: true });
+        await audit(pool, userId, "client_notifications_cleared_all", {
+          req,
+          category: "security",
+          actorType: "client",
+          metadata: { deletedCount },
+        }).catch(() => {});
+        return res.json({ ok: true, deleted: true, deletedCount });
       }
-      await pool.query(
-        `UPDATE client_notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL`,
+      const { rowCount } = await pool.query(
+        `DELETE FROM client_notifications WHERE user_id = $1`,
         [userId],
       );
-      return res.json({ ok: true });
+      const deletedCount = rowCount ?? 0;
+      await audit(pool, userId, "client_notifications_cleared_all", {
+        req,
+        category: "security",
+        actorType: "client",
+        metadata: { deletedCount },
+      }).catch(() => {});
+      return res.json({ ok: true, deleted: true, deletedCount });
     } catch (err: any) {
-      return res.status(500).json({ message: err?.message || "Failed to mark notifications read" });
+      return res.status(500).json({ message: err?.message || "Failed to clear notifications" });
     }
   });
 

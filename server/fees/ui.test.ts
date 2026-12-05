@@ -1215,6 +1215,8 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(clientChatHtml.includes("Messages auto-delete after 3 days."));
     assert(clientChatHtml.includes('data-testid="client-chat-input"'));
     assert(clientChatHtml.includes('data-testid="client-chat-send"'));
+    assert(clientChatHtml.includes('data-testid="button-connect-support"'));
+    assert(!clientChatHtml.toLowerCase().includes("administrator"));
 
     const adminChatHtml = render(
       NotificationCenterPanel,
@@ -1276,8 +1278,8 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(adminChatHtml.includes('data-testid="admin-chat-input"'));
   });
 
-  it("renders Live Chat as a dedicated Settings tab separated from Inbox & Alerts and Private Advisor", () => {
-    const settingsHtml = render(SettingsPage, {}, [
+  it("renders Live Chat as a dedicated Settings tab separated from Alerts & Inbox and Support, and renders Notification Center", () => {
+    const settingsBaseData = [
       ...dashboardData([{ id: 61, accountType: "Brokerage Account", balance: "5000.00" }]),
       { key: ["/api/client/contact-details"], value: { email: "alex@example.com", phoneNumber: "", residentialAddress: null, mailingAddress: null } },
       { key: ["/api/client/banking-preferences"], value: { statementDelivery: "electronic", loginAlerts: true, transactionAlerts: true, sessionTimeoutMinutes: 15 } },
@@ -1285,7 +1287,10 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
         key: ["/api/notifications"],
         value: {
           unreadCount: 2,
-          items: [],
+          items: [
+            { id: 1, userId: 1, category: "security", priority: "high", templateKey: null, subject: "Sign-in Alert", body: "New sign-in detected", channelsRequested: ["in_app"], deliveryResults: {}, sentByStaffName: "Veritas Support", readAt: null, createdAt: "2026-12-04T01:00:00Z" },
+            { id: 2, userId: 1, category: "advisory", priority: "normal", templateKey: null, subject: "Statement Ready", body: "Monthly statement ready", channelsRequested: ["in_app"], deliveryResults: {}, sentByStaffName: "Veritas Support", readAt: null, createdAt: "2026-12-04T02:00:00Z" },
+          ],
         },
       },
       {
@@ -1295,15 +1300,35 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
           messages: [],
         },
       },
-    ]);
+    ];
+    const settingsHtml = render(SettingsPage, {}, settingsBaseData);
     assert(settingsHtml.includes('data-testid="settings-tab-chat"'));
     assert(settingsHtml.includes("Live Chat"));
     assert.equal(displayedValue(settingsHtml, "settings-tab-chat-badge"), "1");
     assert(settingsHtml.includes('data-testid="settings-tab-notifications"'));
+    assert(settingsHtml.includes("Alerts &amp; Inbox"));
     assert.equal(displayedValue(settingsHtml, "settings-tab-notifications-badge"), "2");
-    assert(settingsHtml.includes('data-testid="settings-panel-chat"'));
-    assert(settingsHtml.includes('data-testid="settings-panel-notifications"'));
-    assert(settingsHtml.includes('data-testid="settings-panel-support"'));
+    assert(settingsHtml.includes('data-testid="settings-tab-support"'));
+    const supportTabButton = settingsHtml.match(/<button[^>]*data-testid="settings-tab-support"[\s\S]*?<\/button>/)?.[0] || "";
+    assert(supportTabButton.includes("Support"));
+    assert(!supportTabButton.includes("Private Advisor"));
+
+    const notificationsTabHtml = render(SettingsPage, { defaultTab: "notifications" }, settingsBaseData);
+    assert(notificationsTabHtml.includes('data-testid="settings-panel-notifications"'));
+    assert(notificationsTabHtml.includes('data-testid="client-notifications-inbox"'));
+    assert(notificationsTabHtml.includes("Notification Center"));
+    assert(notificationsTabHtml.includes('data-testid="button-clear-all-notifications"'));
+    assert(notificationsTabHtml.includes('data-testid="notification-filter-security"'));
+
+    const supportTabHtml = render(SettingsPage, { defaultTab: "support" }, settingsBaseData);
+    assert(supportTabHtml.includes('data-testid="settings-panel-support"'));
+    assert(supportTabHtml.includes("Veritas Support Desk"));
+    const supportPanelSlice = supportTabHtml.slice(supportTabHtml.indexOf('data-testid="settings-panel-support"'));
+    assert(!supportPanelSlice.includes("Private Advisor"));
+
+    const chatTabHtml = render(SettingsPage, { defaultTab: "chat" }, settingsBaseData);
+    assert(chatTabHtml.includes('data-testid="settings-panel-chat"'));
+    assert(chatTabHtml.includes('data-testid="client-advisor-chat"'));
   });
 });
 

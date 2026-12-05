@@ -45,10 +45,20 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     setMainScrolled(false);
-    if (mainRef.current) {
-      mainRef.current.scrollTop = 0;
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0 });
     }
   }, [location]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onScroll = () => {
+      setMainScrolled(window.scrollY > 48);
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   const acknowledgeNotice = useMutation({
     mutationFn: async () => {
@@ -120,9 +130,9 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
 
   return (
     <>
-      <div onClickCapture={guardFundsAction} className="flex h-[100dvh] w-full overflow-hidden bg-[#F6F7F8] dark:bg-background">
+      <div onClickCapture={guardFundsAction} className="flex min-h-[100dvh] w-full overflow-x-clip bg-[#F6F7F8] dark:bg-background">
         <DesktopSidebar location={location} onNavigate={setLocation} onLogout={() => logout.mutate()} />
-        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0">
           <SlideOutNavigation location={location} userName={user?.name}
             open={sidebarOpen} onOpenChange={setSidebarOpen} onNavigate={setLocation} onLogout={() => logout.mutate()} />
 
@@ -246,10 +256,9 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           )}
           <main
             ref={mainRef}
-            onScroll={(e) => setMainScrolled(e.currentTarget.scrollTop > 48)}
-            className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 bg-[#F6F7F8] dark:bg-background custom-scrollbar"
+            className="w-full px-4 pt-4 pb-6 sm:px-6 sm:pt-5 sm:pb-6 lg:px-8 lg:pt-6 lg:pb-6 bg-[#F6F7F8] dark:bg-background"
           >
-            <div className="w-full max-w-6xl mx-auto min-w-0 space-y-5 sm:space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
+            <div className="w-full max-w-6xl mx-auto min-w-0 space-y-5 animate-in fade-in duration-200">
               {children}
             </div>
           </main>
