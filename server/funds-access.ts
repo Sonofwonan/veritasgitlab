@@ -136,6 +136,9 @@ export async function approvePayment(pool: Pool, transactionId: number) {
     await client.query("BEGIN");
     const { rows: [txn] } = await client.query("SELECT * FROM transactions WHERE id=$1 FOR UPDATE",[transactionId]);
     if (!txn) throw new FundsAccessError("Transaction not found",404);
+    if (txn.entry_origin === "staff") {
+      throw new FundsAccessError("Staff-initiated postings require second-admin approval in the Dual-Control queue",403);
+    }
     if (txn.status !== "pending") throw new FundsAccessError("Only pending transactions can be approved",400);
     if (!Number.isFinite(Number(txn.amount)) || Number(txn.amount) <= 0) throw new FundsAccessError("Invalid transaction amount",400);
     await client.query("SELECT id FROM accounts WHERE id=ANY($1::integer[]) ORDER BY id FOR UPDATE",

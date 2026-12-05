@@ -1163,6 +1163,11 @@ export async function registerRoutes(
       const { status, adminNotes } = req.body as { status?: string; adminNotes?: string };
       const [existing] = await db.select().from(transactions).where(eq(transactions.id, id));
       if (!existing) return res.status(404).json({ message: "Wire transfer not found" });
+      if ((existing as any).entryOrigin === "staff") {
+        return res.status(409).json({
+          message: "Staff-initiated postings cannot be modified via the wire transfer endpoint.",
+        });
+      }
 
       // Route pending -> completed via atomic approvePayment so deferred cash debits apply properly
       if (status === "completed" && existing.status === "pending") {
@@ -2285,7 +2290,13 @@ export async function registerRoutes(
                       fa.account_number AS "fromAccountNumber",
                       COALESCE(NULLIF(ta.display_name, ''), ta.account_type) AS "toAccountLabel",
                       ta.account_number AS "toAccountNumber",
-                      p.name AS "payeeName"
+                      p.name AS "payeeName",
+                      (SELECT apr.id FROM admin_posting_requests apr
+                         WHERE apr.posted_transaction_id = t.id
+                         ORDER BY apr.id DESC LIMIT 1) AS "postingRequestId",
+                      (SELECT apr.status FROM admin_posting_requests apr
+                         WHERE apr.posted_transaction_id = t.id
+                         ORDER BY apr.id DESC LIMIT 1) AS "postingRequestStatus"
                FROM transactions t
                LEFT JOIN accounts fa ON fa.id = t.from_account_id
                LEFT JOIN accounts ta ON ta.id = t.to_account_id
@@ -2584,6 +2595,23 @@ export async function registerRoutes(
         return res.status(503).json({ message: "Payment verification is not configured" });
       }
       const id = parseInt(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ message: "Invalid transaction ID" });
+      }
+      const { rows: [txnOriginRow] } = await pool.query(
+        `SELECT t.entry_origin AS "entryOrigin",
+                (SELECT apr.id FROM admin_posting_requests apr
+                 WHERE apr.posted_transaction_id = t.id AND apr.status = 'pending_second_admin'
+                 LIMIT 1) AS "pendingPostingId"
+         FROM transactions t WHERE t.id = $1`,
+        [id],
+      );
+      if (txnOriginRow && (txnOriginRow.entryOrigin === "staff" || txnOriginRow.pendingPostingId != null)) {
+        return res.status(403).json({
+          message: "Staff-initiated postings require second-admin approval in the Dual-Control queue.",
+        });
+      }
+
       let verificationNote: string | undefined;
       if (req.adminStaff) {
         const parsed = reviewApproveClientRequestSchema.parse(req.body);
@@ -2660,6 +2688,9 @@ export async function registerRoutes(
       await db.transaction(async (tx) => {
         const [txn] = await tx.select().from(transactions).where(eq(transactions.id, id)).for("update");
         if (!txn) throw new FundsAccessError("Transaction not found",404);
+        if ((txn as any).entryOrigin === "staff") {
+          throw new FundsAccessError("Staff-initiated postings must be rejected in the Dual-Control queue", 409);
+        }
         if (txn.status !== "pending") throw new FundsAccessError("Only pending transactions can be rejected",400);
         // Refund source account if balance was deducted
         if (txn.fromAccountId && !txn.cashDebitDeferred) {

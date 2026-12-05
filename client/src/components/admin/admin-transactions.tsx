@@ -144,8 +144,8 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
   };
 
   const { data: pendingClientTxns = [], isLoading: pendingLoading } = useQuery({
-    queryKey: ["/api/admin/transactions", "pending"],
-    queryFn: () => adminGet("/api/admin/transactions?status=pending"),
+    queryKey: ["/api/admin/transactions", "pending", "client"],
+    queryFn: () => adminGet("/api/admin/transactions?status=pending&origin=client"),
     refetchInterval: 15000,
   });
 
@@ -457,7 +457,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     onSuccess: (created) => {
       toast({
         title: "Posting Queued for Second Admin",
-        description: `Request APR-${created.id} submitted. Another administrator must approve before balances update.`,
+        description: `Request APR-${created.id}${created.postedTransactionId ? ` (TXN-${created.postedTransactionId})` : ""} submitted. It now appears as pending in the client portal until a second administrator approves and posts it.`,
       });
       setPostingPreview(null);
       setPostingForm({
@@ -883,6 +883,11 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                               <span className="text-xs px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 capitalize">
                                 {req.postingType.replace(/_/g, " ")}
                               </span>
+                              {req.postedTransactionId && req.actionKind === "posting" && (
+                                <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/30 font-mono">
+                                  TXN-{req.postedTransactionId} · Pending in Client UI
+                                </span>
+                              )}
                               {req.targetTransactionId && (
                                 <span className="text-xs px-2 py-0.5 rounded-full bg-slate-600/50 text-slate-200 font-mono">
                                   Target: TXN-{req.targetTransactionId}
@@ -1496,6 +1501,11 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                             <td className="py-3 pr-3 text-right font-semibold text-white whitespace-nowrap">{formatCAD(txn.amount)}</td>
                             <td className="py-3 pr-3 whitespace-nowrap">
                               <StatusBadge status={txn.status} />
+                              {txn.postingRequestId && txn.postingRequestStatus === "pending_second_admin" && (
+                                <div className="text-[11px] text-amber-300 mt-1 font-mono">
+                                  APR-{txn.postingRequestId} · Awaiting 2nd Admin
+                                </div>
+                              )}
                               {txn.reversedByTransactionId && (
                                 <div className="text-[11px] text-amber-300 font-mono mt-1">
                                   Reversed by TXN-{txn.reversedByTransactionId}
@@ -1545,16 +1555,18 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 <History className="w-3.5 h-3.5 mr-1" />
                                 Audit
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 px-2 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
-                                onClick={() => setEditDialogTxn(txn)}
-                                data-testid={`button-edit-txn-${txn.id}`}
-                              >
-                                <PencilLine className="w-3 h-3 mr-1" />
-                                Edit
-                              </Button>
+                              {txn.postingRequestStatus !== "pending_second_admin" && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+                                  onClick={() => setEditDialogTxn(txn)}
+                                  data-testid={`button-edit-txn-${txn.id}`}
+                                >
+                                  <PencilLine className="w-3 h-3 mr-1" />
+                                  Edit
+                                </Button>
+                              )}
                               {canReverse && (
                                 <Button
                                   size="sm"

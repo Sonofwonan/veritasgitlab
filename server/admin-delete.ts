@@ -527,6 +527,20 @@ async function executeDeleteInTx(
 
       const cashChanges = await safeSelectRows(client, `SELECT * FROM account_cash_changes WHERE transaction_id = $1`, [txnId]);
       const auditTrailRows = await safeSelectRows(client, `SELECT * FROM transaction_audit_trail WHERE transaction_id = $1`, [txnId]);
+      const pendingPostingRows = await safeSelectRows(
+        client,
+        `SELECT * FROM admin_posting_requests WHERE posted_transaction_id = $1 AND status = 'pending_second_admin'`,
+        [txnId],
+      );
+      const pendingPostingIds: number[] = pendingPostingRows.map((r: any) => r.id);
+      const pendingPostingAuditRows =
+        pendingPostingIds.length > 0
+          ? await safeSelectRows(
+              client,
+              `SELECT * FROM transaction_audit_trail WHERE posting_request_id = ANY($1::int[])`,
+              [pendingPostingIds],
+            )
+          : [];
 
       let balanceReversed = false;
       const acctIds = Array.from(
@@ -545,10 +559,16 @@ async function executeDeleteInTx(
           transaction: txn,
           accountCashChanges: cashChanges,
           auditTrail: auditTrailRows,
+          linkedPendingPostingRequests: pendingPostingRows,
+          linkedPendingPostingAuditTrail: pendingPostingAuditRows,
         },
         req,
       });
 
+      if (pendingPostingIds.length > 0) {
+        await client.query(`DELETE FROM transaction_audit_trail WHERE posting_request_id = ANY($1::int[])`, [pendingPostingIds]);
+        await client.query(`DELETE FROM admin_posting_requests WHERE id = ANY($1::int[])`, [pendingPostingIds]);
+      }
       await client.query(`DELETE FROM transaction_audit_trail WHERE transaction_id = $1`, [txnId]);
       await client.query(`UPDATE admin_posting_requests SET target_transaction_id = NULL WHERE target_transaction_id = $1`, [txnId]);
       await client.query(`UPDATE admin_posting_requests SET posted_transaction_id = NULL WHERE posted_transaction_id = $1`, [txnId]);
@@ -594,17 +614,44 @@ async function executeDeleteInTx(
       const { rows: [existing] } = await client.query(`SELECT * FROM admin_posting_requests WHERE id = $1 FOR UPDATE`, [id]);
       if (!existing) throw new AdminDeleteError(404, "Posting request not found");
       const auditTrailRows = await safeSelectRows(client, `SELECT * FROM transaction_audit_trail WHERE posting_request_id = $1`, [id]);
+
+      let linkedPendingTxn: any = null;
+      let linkedTxnAuditRows: any[] = [];
+      if (existing.posted_transaction_id != null && existing.status !== "approved") {
+        const { rows: [txnRow] } = await client.query(
+          `SELECT * FROM transactions WHERE id = $1 FOR UPDATE`,
+          [existing.posted_transaction_id],
+        );
+        if (txnRow && txnRow.status !== "completed" && txnRow.cash_debit_deferred === true) {
+          linkedPendingTxn = txnRow;
+          linkedTxnAuditRows = await safeSelectRows(
+            client,
+            `SELECT * FROM transaction_audit_trail WHERE transaction_id = $1`,
+            [txnRow.id],
+          );
+        }
+      }
+
       const undoId = await recordSnapshot(client, {
         entityKind: "posting",
         entityId: id,
         batchId,
         title: `Posting Request #${id} (${existing.posting_type})`,
         summary: `${existing.amount} · ${existing.status}`,
-        snapshot: { row: existing, auditTrail: auditTrailRows },
+        snapshot: {
+          row: existing,
+          auditTrail: auditTrailRows,
+          linkedPendingTransaction: linkedPendingTxn,
+          linkedTxnAuditTrail: linkedTxnAuditRows,
+        },
         req,
       });
       await client.query(`DELETE FROM transaction_audit_trail WHERE posting_request_id = $1`, [id]);
       await client.query(`DELETE FROM admin_posting_requests WHERE id = $1`, [id]);
+      if (linkedPendingTxn) {
+        await client.query(`DELETE FROM transaction_audit_trail WHERE transaction_id = $1`, [linkedPendingTxn.id]);
+        await client.query(`DELETE FROM transactions WHERE id = $1`, [linkedPendingTxn.id]);
+      }
       return { ok: true, id, undoId };
     }
 
@@ -1063,10 +1110,13 @@ async function restoreArchiveRecordTx(client: PoolClient, record: any, staffName
         );
       }
       for (const cc of snap.accountCashChanges || []) await restoreRow(client, "account_cash_changes", CASH_CHANGE_COLS, cc);
+      for (const ppr of snap.linkedPendingPostingRequests || []) await restoreRow(client, "admin_posting_requests", POSTING_REQ_COLS, ppr);
       for (const at of snap.auditTrail || []) await restoreRow(client, "transaction_audit_trail", AUDIT_TRAIL_COLS, at);
+      for (const pat of snap.linkedPendingPostingAuditTrail || []) await restoreRow(client, "transaction_audit_trail", AUDIT_TRAIL_COLS, pat);
       await Promise.all([
         syncSerialSeq(client, "transactions"),
         syncSerialSeq(client, "account_cash_changes"),
+        syncSerialSeq(client, "admin_posting_requests"),
         syncSerialSeq(client, "transaction_audit_trail"),
       ]);
       break;
@@ -1121,8 +1171,13 @@ async function restoreArchiveRecordTx(client: PoolClient, record: any, staffName
     }
 
     case "posting": {
+      if (snap.linkedPendingTransaction) {
+        await restoreRow(client, "transactions", TRANSACTION_COLS, snap.linkedPendingTransaction);
+        await syncSerialSeq(client, "transactions");
+      }
       await restoreRow(client, "admin_posting_requests", POSTING_REQ_COLS, snap.row);
       for (const at of snap.auditTrail || []) await restoreRow(client, "transaction_audit_trail", AUDIT_TRAIL_COLS, at);
+      for (const tat of snap.linkedTxnAuditTrail || []) await restoreRow(client, "transaction_audit_trail", AUDIT_TRAIL_COLS, tat);
       await syncSerialSeq(client, "admin_posting_requests");
       await syncSerialSeq(client, "transaction_audit_trail");
       break;

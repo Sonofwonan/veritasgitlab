@@ -467,6 +467,363 @@ async function computePostingPreview(
   };
 }
 
+export async function createStaffPostingRequest(
+  pool: Pool,
+  staff: AdminStaffIdentity,
+  input: z.infer<typeof createPostingSchema>,
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const preview = await computePostingPreview(client, input);
+    if (!preview.canSubmit) {
+      throw new AdminLedgerError(400, preview.warnings[0] || "Cannot queue posting due to account constraints");
+    }
+
+    const { rows: [created] } = await client.query(
+      `INSERT INTO admin_posting_requests
+         (action_kind, posting_type, client_user_id, from_account_id, to_account_id,
+          amount, effective_date, reason, evidence_ref, description, status,
+          created_by_staff_id, created_by_staff_username, created_by_staff_name)
+       VALUES ('posting', $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_second_admin', $10, $11, $12)
+       RETURNING id, action_kind AS "actionKind", posting_type AS "postingType",
+         client_user_id AS "clientUserId", from_account_id AS "fromAccountId", to_account_id AS "toAccountId",
+         amount::text AS "amount", effective_date AS "effectiveDate", reason, evidence_ref AS "evidenceRef",
+         description, status, created_by_staff_id AS "createdByStaffId",
+         created_by_staff_username AS "createdByStaffUsername", created_by_staff_name AS "createdByStaffName",
+         created_at AS "createdAt"`,
+      [
+        input.postingType,
+        input.clientUserId,
+        input.fromAccountId ?? null,
+        input.toAccountId,
+        preview.amount,
+        preview.effectiveDate,
+        input.reason,
+        input.evidenceRef,
+        preview.description,
+        staff.id,
+        staff.username,
+        staff.displayName,
+      ],
+    );
+
+    // Immediately create a pending transaction visible in the client portal while balances remain deferred
+    const { rows: [pendingTxn] } = await client.query(
+      `INSERT INTO transactions
+         (from_account_id, to_account_id, amount, description, transaction_type, status,
+          cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
+          evidence_ref, audit_reason, is_demo, created_at)
+       VALUES ($1, $2, $3, $4, 'transfer', 'pending',
+               TRUE, 'staff', $5, $6, $7, $8, FALSE, $9)
+       RETURNING id`,
+      [
+        input.fromAccountId ?? null,
+        input.toAccountId,
+        preview.amount,
+        preview.description,
+        staff.id,
+        staffLabel(staff),
+        input.evidenceRef,
+        input.reason,
+        preview.effectiveDate,
+      ],
+    );
+
+    await client.query(
+      `UPDATE admin_posting_requests SET posted_transaction_id = $2 WHERE id = $1`,
+      [created.id, pendingTxn.id],
+    );
+    created.postedTransactionId = pendingTxn.id;
+
+    await recordTransactionAudit(client, {
+      transactionId: pendingTxn.id,
+      postingRequestId: created.id,
+      entryOrigin: "staff",
+      action: "posting_created",
+      actorType: "staff",
+      actorStaffId: staff.id,
+      actorName: staffLabel(staff),
+      reason: input.reason,
+      evidenceRef: input.evidenceRef,
+      metadata: {
+        postingType: input.postingType,
+        amount: preview.amount,
+        effectiveDate: preview.effectiveDate,
+        affectedAccounts: preview.affectedAccounts,
+        pendingTransactionId: pendingTxn.id,
+      },
+    });
+
+    await client.query("COMMIT");
+    return created;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function approvePostingRequestTx(
+  client: PoolClient,
+  request: any,
+  checker: AdminStaffIdentity,
+  reviewNote?: string,
+) {
+  const requestId = request.id as number;
+  const accountIds = [request.from_account_id, request.to_account_id]
+    .filter((id): id is number => id != null)
+    .sort((a, b) => a - b);
+  const { rows: lockedAccounts } = await client.query(
+    `SELECT id, user_id, account_number, account_type, display_name, balance::text
+     FROM accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
+    [accountIds],
+  );
+  const byId = new Map<number, any>(lockedAccounts.map(a => [a.id, a]));
+
+  if (request.from_account_id != null) {
+    const fromAcc = byId.get(request.from_account_id);
+    if (!fromAcc) throw new AdminLedgerError(404, "Source account unavailable");
+    if (compareDecimalStrings(fromAcc.balance, request.amount) < 0) {
+      throw new AdminLedgerError(400, "Insufficient funds in source account to execute transfer");
+    }
+    await client.query(
+      `UPDATE accounts SET balance = balance - $2::numeric WHERE id = $1`,
+      [request.from_account_id, request.amount],
+    );
+  }
+
+  if (request.to_account_id != null) {
+    const toAcc = byId.get(request.to_account_id);
+    if (!toAcc) throw new AdminLedgerError(404, "Destination account unavailable");
+    await client.query(
+      `UPDATE accounts SET balance = balance + $2::numeric WHERE id = $1`,
+      [request.to_account_id, request.amount],
+    );
+  }
+
+  let postedTxnId: number | null = null;
+  if (request.posted_transaction_id != null) {
+    const { rows: [existingTxn] } = await client.query(
+      `SELECT id, status FROM transactions WHERE id = $1 FOR UPDATE`,
+      [request.posted_transaction_id],
+    );
+    if (existingTxn) {
+      if (existingTxn.status !== "pending") {
+        throw new AdminLedgerError(409, `Linked transaction TXN-${existingTxn.id} is already ${existingTxn.status}`);
+      }
+      const { rows: [updatedTxn] } = await client.query(
+        `UPDATE transactions
+         SET status = 'completed',
+             cash_debit_deferred = FALSE,
+             approved_by_staff_id = $2,
+             approved_by_staff_name = $3,
+             approved_at = NOW(),
+             evidence_ref = COALESCE($4, evidence_ref),
+             audit_reason = COALESCE($5, audit_reason)
+         WHERE id = $1
+         RETURNING id`,
+        [
+          existingTxn.id,
+          checker.id,
+          staffLabel(checker),
+          request.evidence_ref,
+          reviewNote?.trim() || request.reason,
+        ],
+      );
+      postedTxnId = updatedTxn.id;
+    }
+  }
+
+  if (postedTxnId == null) {
+    const { rows: [insertedTxn] } = await client.query(
+      `INSERT INTO transactions
+         (from_account_id, to_account_id, amount, description, transaction_type, status,
+          cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
+          approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
+          is_demo, created_at)
+       VALUES ($1, $2, $3, $4, 'transfer', 'completed',
+               FALSE, 'staff', $5, $6, $7, $8, NOW(), $9, $10, FALSE, $11)
+       RETURNING id`,
+      [
+        request.from_account_id ?? null,
+        request.to_account_id,
+        request.amount,
+        request.description || `Staff-posted ${request.posting_type}`,
+        request.created_by_staff_id,
+        `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
+        checker.id,
+        staffLabel(checker),
+        request.evidence_ref,
+        request.reason,
+        request.effective_date,
+      ],
+    );
+    postedTxnId = insertedTxn.id;
+  }
+
+  if (request.from_account_id != null) {
+    await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxnId, request.from_account_id]);
+  }
+  if (request.to_account_id != null) {
+    await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxnId, request.to_account_id]);
+    if (request.from_account_id == null) {
+      const destAcc = byId.get(request.to_account_id);
+      if (destAcc?.user_id) {
+        await client.query(
+          `UPDATE users
+           SET initial_deposit_status = 'completed'
+           WHERE id = $1 AND initial_deposit_status IN ('required', 'pending_review')`,
+          [destAcc.user_id],
+        );
+      }
+    }
+  }
+
+  await client.query(
+    `UPDATE admin_posting_requests
+     SET status = 'approved',
+         reviewed_by_staff_id = $2,
+         reviewed_by_staff_username = $3,
+         reviewed_by_staff_name = $4,
+         reviewed_at = NOW(),
+         posted_transaction_id = $5
+     WHERE id = $1`,
+    [requestId, checker.id, checker.username, checker.displayName, postedTxnId],
+  );
+
+  await recordTransactionAudit(client, {
+    transactionId: postedTxnId,
+    postingRequestId: requestId,
+    entryOrigin: "staff",
+    action: "posting_approved",
+    actorType: "staff",
+    actorStaffId: checker.id,
+    actorName: staffLabel(checker),
+    reason: reviewNote?.trim() || request.reason,
+    evidenceRef: request.evidence_ref,
+    metadata: {
+      createdBy: `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
+      amount: request.amount,
+      effectiveDate: request.effective_date,
+    },
+  });
+
+  return {
+    ok: true,
+    message: `Posting approved and recorded as TXN-${postedTxnId}`,
+    transactionId: postedTxnId,
+  };
+}
+
+export async function approveStaffPostingRequest(
+  pool: Pool,
+  checker: AdminStaffIdentity,
+  requestId: number,
+  parsed: z.infer<typeof approvePostingRequestSchema>,
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [request] } = await client.query(
+      `SELECT * FROM admin_posting_requests WHERE id = $1 FOR UPDATE`,
+      [requestId],
+    );
+    if (!request) throw new AdminLedgerError(404, "Posting request not found");
+    if (request.status !== "pending_second_admin") {
+      throw new AdminLedgerError(400, "Only pending posting requests can be approved");
+    }
+    if (request.created_by_staff_id === checker.id) {
+      throw new AdminLedgerError(403, "Dual control required: a different administrator must approve this entry.");
+    }
+    if (request.action_kind !== "posting") {
+      throw new AdminLedgerError(400, "Use the reversal approval flow for reversal requests");
+    }
+    const result = await approvePostingRequestTx(client, request, checker, parsed.reviewNote);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function rejectStaffPostingRequest(
+  pool: Pool,
+  reviewer: AdminStaffIdentity,
+  requestId: number,
+  reason: string,
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: [request] } = await client.query(
+      `SELECT * FROM admin_posting_requests WHERE id = $1 FOR UPDATE`,
+      [requestId],
+    );
+    if (!request) throw new AdminLedgerError(404, "Posting request not found");
+    if (request.status !== "pending_second_admin") {
+      throw new AdminLedgerError(400, "Only pending posting requests can be rejected");
+    }
+
+    await client.query(
+      `UPDATE admin_posting_requests
+       SET status = 'rejected',
+           reviewed_by_staff_id = $2,
+           reviewed_by_staff_username = $3,
+           reviewed_by_staff_name = $4,
+           reviewed_at = NOW(),
+           rejection_reason = $5
+       WHERE id = $1`,
+      [requestId, reviewer.id, reviewer.username, reviewer.displayName, reason],
+    );
+
+    if (request.action_kind === "posting" && request.posted_transaction_id != null) {
+      const { rows: [linkedTxn] } = await client.query(
+        `SELECT id, status FROM transactions WHERE id = $1 FOR UPDATE`,
+        [request.posted_transaction_id],
+      );
+      if (linkedTxn && linkedTxn.status === "pending") {
+        await client.query(
+          `UPDATE transactions
+           SET status = 'failed',
+               cash_debit_deferred = TRUE,
+               admin_notes = $2,
+               approved_by_staff_id = $3,
+               approved_by_staff_name = $4,
+               approved_at = NOW(),
+               audit_reason = $2
+           WHERE id = $1`,
+          [linkedTxn.id, reason, reviewer.id, staffLabel(reviewer)],
+        );
+      }
+    }
+
+    await recordTransactionAudit(client, {
+      transactionId: request.posted_transaction_id ?? request.target_transaction_id ?? null,
+      postingRequestId: requestId,
+      entryOrigin: "staff",
+      action: request.action_kind === "reversal" ? "reversal_rejected" : "posting_rejected",
+      actorType: "staff",
+      actorStaffId: reviewer.id,
+      actorName: staffLabel(reviewer),
+      reason,
+      evidenceRef: request.evidence_ref,
+    });
+
+    await client.query("COMMIT");
+    return { ok: true, message: "Posting request rejected" };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export function registerAdminLedgerRoutes(
   app: Express,
   pool: Pool,
@@ -570,7 +927,13 @@ export function registerAdminLedgerRoutes(
            rev.id AS "reversedByTransactionId",
            (SELECT apr.id FROM admin_posting_requests apr
               WHERE apr.target_transaction_id = t.id AND apr.status = 'pending_second_admin'
-              ORDER BY apr.id DESC LIMIT 1) AS "pendingReversalRequestId"
+              ORDER BY apr.id DESC LIMIT 1) AS "pendingReversalRequestId",
+           (SELECT apr.id FROM admin_posting_requests apr
+              WHERE apr.posted_transaction_id = t.id
+              ORDER BY apr.id DESC LIMIT 1) AS "postingRequestId",
+           (SELECT apr.status FROM admin_posting_requests apr
+              WHERE apr.posted_transaction_id = t.id
+              ORDER BY apr.id DESC LIMIT 1) AS "postingRequestStatus"
          FROM transactions t
          LEFT JOIN accounts fa ON fa.id = t.from_account_id
          LEFT JOIN users fu ON fu.id = fa.user_id
@@ -671,7 +1034,7 @@ export function registerAdminLedgerRoutes(
     }
   });
 
-  // Create a staff-initiated posting request (queued for second-admin approval)
+  // Create a staff-initiated posting request (queued for second-admin approval, immediately visible as pending in client UI)
   app.post("/api/admin/postings", requireIdentifiedStaff, async (req, res) => {
     try {
       const staff = req.adminStaff!;
@@ -681,67 +1044,8 @@ export function registerAdminLedgerRoutes(
         throw new AdminLedgerError(503, "Database connection is required to queue account postings");
       }
 
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        const preview = await computePostingPreview(client, input);
-        if (!preview.canSubmit) {
-          throw new AdminLedgerError(400, preview.warnings[0] || "Cannot queue posting due to account constraints");
-        }
-
-        const { rows: [created] } = await client.query(
-          `INSERT INTO admin_posting_requests
-             (action_kind, posting_type, client_user_id, from_account_id, to_account_id,
-              amount, effective_date, reason, evidence_ref, description, status,
-              created_by_staff_id, created_by_staff_username, created_by_staff_name)
-           VALUES ('posting', $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_second_admin', $10, $11, $12)
-           RETURNING id, action_kind AS "actionKind", posting_type AS "postingType",
-             client_user_id AS "clientUserId", from_account_id AS "fromAccountId", to_account_id AS "toAccountId",
-             amount::text AS "amount", effective_date AS "effectiveDate", reason, evidence_ref AS "evidenceRef",
-             description, status, created_by_staff_id AS "createdByStaffId",
-             created_by_staff_username AS "createdByStaffUsername", created_by_staff_name AS "createdByStaffName",
-             created_at AS "createdAt"`,
-          [
-            input.postingType,
-            input.clientUserId,
-            input.fromAccountId ?? null,
-            input.toAccountId,
-            preview.amount,
-            preview.effectiveDate,
-            input.reason,
-            input.evidenceRef,
-            preview.description,
-            staff.id,
-            staff.username,
-            staff.displayName,
-          ],
-        );
-
-        await recordTransactionAudit(client, {
-          postingRequestId: created.id,
-          entryOrigin: "staff",
-          action: "posting_created",
-          actorType: "staff",
-          actorStaffId: staff.id,
-          actorName: staffLabel(staff),
-          reason: input.reason,
-          evidenceRef: input.evidenceRef,
-          metadata: {
-            postingType: input.postingType,
-            amount: preview.amount,
-            effectiveDate: preview.effectiveDate,
-            affectedAccounts: preview.affectedAccounts,
-          },
-        });
-
-        await client.query("COMMIT");
-        res.status(201).json(created);
-      } catch (err) {
-        await client.query("ROLLBACK");
-        throw err;
-      } finally {
-        client.release();
-      }
+      const created = await createStaffPostingRequest(pool, staff, input);
+      res.status(201).json(created);
     } catch (err) {
       handleError(res, err, "Failed to create posting request");
     }
@@ -970,114 +1274,9 @@ export function registerAdminLedgerRoutes(
         }
 
         if (request.action_kind === "posting") {
-          const accountIds = [request.from_account_id, request.to_account_id]
-            .filter((id): id is number => id != null)
-            .sort((a, b) => a - b);
-          const { rows: lockedAccounts } = await client.query(
-            `SELECT id, user_id, account_number, account_type, display_name, balance::text
-             FROM accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
-            [accountIds],
-          );
-          const byId = new Map<number, any>(lockedAccounts.map(a => [a.id, a]));
-
-          if (request.from_account_id != null) {
-            const fromAcc = byId.get(request.from_account_id);
-            if (!fromAcc) throw new AdminLedgerError(404, "Source account unavailable");
-            if (compareDecimalStrings(fromAcc.balance, request.amount) < 0) {
-              throw new AdminLedgerError(400, "Insufficient funds in source account to execute transfer");
-            }
-            await client.query(
-              `UPDATE accounts SET balance = balance - $2::numeric WHERE id = $1`,
-              [request.from_account_id, request.amount],
-            );
-          }
-
-          if (request.to_account_id != null) {
-            const toAcc = byId.get(request.to_account_id);
-            if (!toAcc) throw new AdminLedgerError(404, "Destination account unavailable");
-            await client.query(
-              `UPDATE accounts SET balance = balance + $2::numeric WHERE id = $1`,
-              [request.to_account_id, request.amount],
-            );
-          }
-
-          const { rows: [postedTxn] } = await client.query(
-            `INSERT INTO transactions
-               (from_account_id, to_account_id, amount, description, transaction_type, status,
-                cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
-                approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
-                is_demo, created_at)
-             VALUES ($1, $2, $3, $4, 'transfer', 'completed',
-                     FALSE, 'staff', $5, $6, $7, $8, NOW(), $9, $10, FALSE, $11)
-             RETURNING id`,
-            [
-              request.from_account_id ?? null,
-              request.to_account_id,
-              request.amount,
-              request.description || `Staff-posted ${request.posting_type}`,
-              request.created_by_staff_id,
-              `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
-              checker.id,
-              staffLabel(checker),
-              request.evidence_ref,
-              request.reason,
-              request.effective_date,
-            ],
-          );
-
-          if (request.from_account_id != null) {
-            await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxn.id, request.from_account_id]);
-          }
-          if (request.to_account_id != null) {
-            await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxn.id, request.to_account_id]);
-            if (request.from_account_id == null) {
-              const destAcc = byId.get(request.to_account_id);
-              if (destAcc?.user_id) {
-                await client.query(
-                  `UPDATE users
-                   SET initial_deposit_status = 'completed'
-                   WHERE id = $1 AND initial_deposit_status IN ('required', 'pending_review')`,
-                  [destAcc.user_id],
-                );
-              }
-            }
-          }
-
-          await client.query(
-            `UPDATE admin_posting_requests
-             SET status = 'approved',
-                 reviewed_by_staff_id = $2,
-                 reviewed_by_staff_username = $3,
-                 reviewed_by_staff_name = $4,
-                 reviewed_at = NOW(),
-                 posted_transaction_id = $5
-             WHERE id = $1`,
-            [requestId, checker.id, checker.username, checker.displayName, postedTxn.id],
-          );
-
-          await recordTransactionAudit(client, {
-            transactionId: postedTxn.id,
-            postingRequestId: requestId,
-            entryOrigin: "staff",
-            action: "posting_approved",
-            actorType: "staff",
-            actorStaffId: checker.id,
-            actorName: staffLabel(checker),
-            reason: parsed.reviewNote?.trim() || request.reason,
-            evidenceRef: request.evidence_ref,
-            metadata: {
-              createdBy: `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
-              amount: request.amount,
-              effectiveDate: request.effective_date,
-            },
-          });
-
+          const result = await approvePostingRequestTx(client, request, checker, parsed.reviewNote);
           await client.query("COMMIT");
-          return void res.json({
-            ok: true,
-            message: `Posting approved and recorded as TXN-${postedTxn.id}`,
-            transactionId: postedTxn.id,
-          });
+          return void res.json(result);
         }
 
         // Reversal (and optional replacement)
@@ -1297,50 +1496,8 @@ export function registerAdminLedgerRoutes(
         throw new AdminLedgerError(503, "Database connection is required");
       }
 
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        const { rows: [request] } = await client.query(
-          `SELECT * FROM admin_posting_requests WHERE id = $1 FOR UPDATE`,
-          [requestId],
-        );
-        if (!request) throw new AdminLedgerError(404, "Posting request not found");
-        if (request.status !== "pending_second_admin") {
-          throw new AdminLedgerError(400, "Only pending posting requests can be rejected");
-        }
-
-        await client.query(
-          `UPDATE admin_posting_requests
-           SET status = 'rejected',
-               reviewed_by_staff_id = $2,
-               reviewed_by_staff_username = $3,
-               reviewed_by_staff_name = $4,
-               reviewed_at = NOW(),
-               rejection_reason = $5
-           WHERE id = $1`,
-          [requestId, reviewer.id, reviewer.username, reviewer.displayName, reason],
-        );
-
-        await recordTransactionAudit(client, {
-          transactionId: request.target_transaction_id ?? null,
-          postingRequestId: requestId,
-          entryOrigin: "staff",
-          action: request.action_kind === "reversal" ? "reversal_rejected" : "posting_rejected",
-          actorType: "staff",
-          actorStaffId: reviewer.id,
-          actorName: staffLabel(reviewer),
-          reason,
-          evidenceRef: request.evidence_ref,
-        });
-
-        await client.query("COMMIT");
-        res.json({ ok: true, message: "Posting request rejected" });
-      } catch (err) {
-        await client.query("ROLLBACK");
-        throw err;
-      } finally {
-        client.release();
-      }
+      const result = await rejectStaffPostingRequest(pool, reviewer, requestId, reason);
+      res.json(result);
     } catch (err) {
       handleError(res, err, "Failed to reject posting request");
     }
@@ -1372,6 +1529,21 @@ export function registerAdminLedgerRoutes(
         );
         if (!existing) {
           throw new AdminLedgerError(404, "Transaction not found");
+        }
+
+        const { rows: [pendingPostingReq] } = await client.query(
+          `SELECT id FROM admin_posting_requests
+           WHERE posted_transaction_id = $1 AND status = 'pending_second_admin'
+           LIMIT 1`,
+          [txnId],
+        );
+        if (pendingPostingReq || (existing.entry_origin === "staff" && existing.status === "pending")) {
+          throw new AdminLedgerError(
+            409,
+            pendingPostingReq
+              ? `TXN-${txnId} is awaiting second-admin approval (APR-${pendingPostingReq.id}). Approve or reject it in the Dual-Control queue instead.`
+              : `Staff-initiated pending transaction TXN-${txnId} must be completed through the Dual-Control queue.`,
+          );
         }
 
         const oldFromId: number | null = existing.from_account_id ?? null;
