@@ -36,7 +36,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { formatCAD } from "@shared/fees";
-import { accountLabel } from "@shared/account-display";
+import { accountLabel, ADMIN_TRANSACTION_TYPES, transactionTypeLabel, type AdminTransactionType } from "@shared/account-display";
 import { validatePositiveAmount } from "@shared/banking-validation";
 
 export type AdminStaff = {
@@ -377,6 +377,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
   // ── Create Posting Form + Preview ────────────────────────────────────────────
   const [postingForm, setPostingForm] = useState({
     postingType: "deposit" as "deposit" | "transfer",
+    transactionType: "transfer" as AdminTransactionType,
     clientUserId: "",
     fromAccountId: "",
     toAccountId: "",
@@ -402,6 +403,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       }
       const payload = {
         postingType: postingForm.postingType,
+        transactionType: postingForm.transactionType,
         clientUserId: Number(postingForm.clientUserId),
         fromAccountId: postingForm.postingType === "transfer" ? Number(postingForm.fromAccountId) : null,
         toAccountId: Number(postingForm.toAccountId),
@@ -437,6 +439,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     mutationFn: async () => {
       const payload = {
         postingType: postingForm.postingType,
+        transactionType: postingForm.transactionType,
         clientUserId: Number(postingForm.clientUserId),
         fromAccountId: postingForm.postingType === "transfer" ? Number(postingForm.fromAccountId) : null,
         toAccountId: Number(postingForm.toAccountId),
@@ -462,6 +465,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       setPostingPreview(null);
       setPostingForm({
         postingType: "deposit",
+        transactionType: "transfer",
         clientUserId: "",
         fromAccountId: "",
         toAccountId: "",
@@ -524,6 +528,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     evidenceRef: "",
     includeReplacement: false,
     postingType: "deposit" as "deposit" | "transfer",
+    transactionType: "transfer" as AdminTransactionType,
     fromAccountId: "",
     toAccountId: "",
     amount: "",
@@ -545,6 +550,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       if (reverseForm.includeReplacement) {
         body.replacement = {
           postingType: reverseForm.postingType,
+          transactionType: reverseForm.transactionType,
           fromAccountId: reverseForm.postingType === "transfer" ? Number(reverseForm.fromAccountId) : null,
           toAccountId: Number(reverseForm.toAccountId),
           amount: reverseForm.amount.trim(),
@@ -883,6 +889,11 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                               <span className="text-xs px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 capitalize">
                                 {req.postingType.replace(/_/g, " ")}
                               </span>
+                              {req.actionKind === "posting" && req.transactionType && (
+                                <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-200 border border-indigo-500/30">
+                                  {transactionTypeLabel(req.transactionType)}
+                                </span>
+                              )}
                               {req.postedTransactionId && req.actionKind === "posting" && (
                                 <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/30 font-mono">
                                   TXN-{req.postedTransactionId} · Pending in Client UI
@@ -1055,6 +1066,29 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       <p className="text-xs opacity-80 mt-0.5">Move funds between a client’s source account and a destination account.</p>
                     </button>
                   </div>
+                </div>
+
+                <div className="md:col-span-2 space-y-1.5">
+                  <label htmlFor="posting-transaction-type" className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+                    Transaction Type
+                  </label>
+                  <select
+                    id="posting-transaction-type"
+                    name="transactionType"
+                    value={postingForm.transactionType}
+                    onChange={(e) => setPostingForm(f => ({ ...f, transactionType: e.target.value as AdminTransactionType }))}
+                    className="w-full h-10 rounded-md bg-slate-700 border border-slate-600 px-3 text-sm text-white"
+                    data-testid="select-posting-transaction-type"
+                  >
+                    {ADMIN_TRANSACTION_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-400">
+                    Categorizes how this entry appears in the ledger and client Transaction Detail modal.
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -1249,9 +1283,14 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       Review all affected balances and audit fields before queuing for second-admin approval.
                     </p>
                   </div>
-                  <span className="text-xs px-2.5 py-1 rounded-full bg-primary/15 text-primary border border-primary/30 uppercase font-semibold">
-                    {postingPreview.postingType}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-200 border border-indigo-500/30 font-medium">
+                      {transactionTypeLabel(postingPreview.transactionType)}
+                    </span>
+                    <span className="text-xs px-2.5 py-1 rounded-full bg-primary/15 text-primary border border-primary/30 uppercase font-semibold">
+                      {postingPreview.postingType}
+                    </span>
+                  </div>
                 </div>
 
                 {Array.isArray(postingPreview.warnings) && postingPreview.warnings.length > 0 && (
@@ -1286,7 +1325,11 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       {currentStaff?.displayName} (@{currentStaff?.username})
                     </p>
                   </div>
-                  <div className="sm:col-span-2 bg-slate-800/60 rounded-lg p-3 border border-slate-700">
+                  <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
+                    <span className="text-slate-400 uppercase">Transaction Type</span>
+                    <p className="text-white font-medium mt-0.5">{transactionTypeLabel(postingPreview.transactionType)}</p>
+                  </div>
+                  <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
                     <span className="text-slate-400 uppercase">Reason</span>
                     <p className="text-slate-200 mt-0.5">{postingPreview.reason}</p>
                   </div>
@@ -1579,6 +1622,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                       evidenceRef: "",
                                       includeReplacement: false,
                                       postingType: txn.fromAccountId ? "transfer" : "deposit",
+                                      transactionType: (txn.transactionType as AdminTransactionType) || "transfer",
                                       fromAccountId: txn.fromAccountId ? String(txn.fromAccountId) : "",
                                       toAccountId: txn.toAccountId ? String(txn.toAccountId) : "",
                                       amount: String(txn.amount),
@@ -1809,7 +1853,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
             <div className="rounded-lg bg-slate-900/60 border border-slate-700 p-3 space-y-1.5">
-              <p className="text-slate-400">Type: <span className="text-white capitalize font-medium">{String(approvePostingDialog?.postingType || "").replace(/_/g, " ")}</span></p>
+              <p className="text-slate-400">Posting Kind: <span className="text-white capitalize font-medium">{String(approvePostingDialog?.postingType || "").replace(/_/g, " ")}</span></p>
+              {approvePostingDialog?.actionKind === "posting" && (
+                <p className="text-slate-400">Transaction Type: <span className="text-white font-medium">{transactionTypeLabel(approvePostingDialog?.transactionType)}</span></p>
+              )}
               <p className="text-slate-400">Client: <span className="text-white">{approvePostingDialog?.clientName}</span></p>
               <p className="text-slate-400">Amount: <span className="text-white font-semibold">{approvePostingDialog ? formatCAD(approvePostingDialog.amount) : ""}</span></p>
               <p className="text-slate-400">Created By: <span className="text-white">{approvePostingDialog?.createdByStaffName} (@{approvePostingDialog?.createdByStaffUsername})</span></p>
@@ -1957,6 +2004,21 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       className="h-9 bg-slate-700 border-slate-600 text-white"
                     />
                   </div>
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Transaction Type</label>
+                  <select
+                    value={reverseForm.transactionType}
+                    onChange={(e) => setReverseForm(f => ({ ...f, transactionType: e.target.value as AdminTransactionType }))}
+                    className="w-full h-9 rounded bg-slate-700 border border-slate-600 px-2 text-white"
+                    data-testid="select-replacement-transaction-type"
+                  >
+                    {ADMIN_TRANSACTION_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 {reverseForm.postingType === "transfer" && (
                   <div>

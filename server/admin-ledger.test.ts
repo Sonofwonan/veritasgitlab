@@ -97,10 +97,11 @@ function createMockPool(state: MockDbState): Pool {
             reason: params[6],
             evidence_ref: params[7],
             description: params[8],
+            transaction_type: params[9],
             status: "pending_second_admin",
-            created_by_staff_id: params[9],
-            created_by_staff_username: params[10],
-            created_by_staff_name: params[11],
+            created_by_staff_id: params[10],
+            created_by_staff_username: params[11],
+            created_by_staff_name: params[12],
             posted_transaction_id: null as number | null,
             created_at: new Date().toISOString(),
           };
@@ -111,6 +112,7 @@ function createMockPool(state: MockDbState): Pool {
                 id: row.id,
                 actionKind: row.action_kind,
                 postingType: row.posting_type,
+                transactionType: row.transaction_type,
                 clientUserId: row.client_user_id,
                 fromAccountId: row.from_account_id,
                 toAccountId: row.to_account_id,
@@ -139,19 +141,19 @@ function createMockPool(state: MockDbState): Pool {
                 to_account_id: params[1],
                 amount: params[2],
                 description: params[3],
-                transaction_type: "transfer",
+                transaction_type: params[4],
                 status: "pending",
                 cash_debit_deferred: true,
                 entry_origin: "staff",
-                created_by_staff_id: params[4],
-                created_by_staff_name: params[5],
+                created_by_staff_id: params[5],
+                created_by_staff_name: params[6],
                 approved_by_staff_id: null,
                 approved_by_staff_name: null,
                 approved_at: null,
-                evidence_ref: params[6],
-                audit_reason: params[7],
+                evidence_ref: params[7],
+                audit_reason: params[8],
                 is_demo: false,
-                created_at: params[8],
+                created_at: params[9],
               }
             : {
                 id,
@@ -159,19 +161,19 @@ function createMockPool(state: MockDbState): Pool {
                 to_account_id: params[1],
                 amount: params[2],
                 description: params[3],
-                transaction_type: "transfer",
+                transaction_type: params[4],
                 status: "completed",
                 cash_debit_deferred: false,
                 entry_origin: "staff",
-                created_by_staff_id: params[4],
-                created_by_staff_name: params[5],
-                approved_by_staff_id: params[6],
-                approved_by_staff_name: params[7],
+                created_by_staff_id: params[5],
+                created_by_staff_name: params[6],
+                approved_by_staff_id: params[7],
+                approved_by_staff_name: params[8],
                 approved_at: new Date().toISOString(),
-                evidence_ref: params[8],
-                audit_reason: params[9],
+                evidence_ref: params[9],
+                audit_reason: params[10],
                 is_demo: false,
-                created_at: params[10],
+                created_at: params[11],
               };
           state.transactions.push(row);
           return { rows: [{ id: row.id }] };
@@ -400,6 +402,7 @@ describe("Dual-control staff posting lifecycle", () => {
 
     const parsedInput = createPostingSchema.parse({
       postingType: "transfer",
+      transactionType: "payment",
       clientUserId: 10,
       fromAccountId: 20,
       toAccountId: 21,
@@ -410,6 +413,9 @@ describe("Dual-control staff posting lifecycle", () => {
     });
 
     const created = await createStaffPostingRequest(pool, ADMIN_ONE, parsedInput);
+    assert.equal(created.transactionType, "payment");
+    assert.equal(state.postingRequests[0].transaction_type, "payment");
+    assert.equal(state.transactions[0].transaction_type, "payment");
     assert.equal(state.transactions[0].status, "pending");
     assert.equal(state.accounts[0].balance, "5000.00");
     assert.equal(state.accounts[1].balance, "1000.00");
@@ -418,8 +424,59 @@ describe("Dual-control staff posting lifecycle", () => {
     assert.equal(rejected.ok, true);
     assert.equal(state.postingRequests[0].status, "rejected");
     assert.equal(state.transactions[0].status, "failed");
+    assert.equal(state.transactions[0].transaction_type, "payment");
     assert.equal(state.accounts[0].balance, "5000.00");
     assert.equal(state.accounts[1].balance, "1000.00");
     assert.equal(state.cashPostings.length, 0);
+  });
+
+  it("persists admin-selected transactionType from pending through second-admin completion", async () => {
+    const state: MockDbState = {
+      users: [{ id: 10, name: "Alice Client", email: "alice@example.com", initial_deposit_status: "completed" }],
+      accounts: [
+        {
+          id: 20,
+          user_id: 10,
+          account_number: "401800001001",
+          account_type: "Checking Account",
+          display_name: "Checking Account",
+          balance: "5000.00",
+        },
+        {
+          id: 21,
+          user_id: 10,
+          account_number: "401800001002",
+          account_type: "Brokerage Account",
+          display_name: "Brokerage Account",
+          balance: "1000.00",
+        },
+      ],
+      postingRequests: [],
+      transactions: [],
+      cashPostings: [],
+    };
+    const pool = createMockPool(state);
+
+    const parsedInput = createPostingSchema.parse({
+      postingType: "transfer",
+      transactionType: "withdrawal",
+      clientUserId: 10,
+      fromAccountId: 20,
+      toAccountId: 21,
+      amount: "1200.00",
+      effectiveDate: new Date(Date.now() - 60_000).toISOString(),
+      reason: "Client disbursement transfer",
+      evidenceRef: "WD-2026-44",
+    });
+
+    const created = await createStaffPostingRequest(pool, ADMIN_ONE, parsedInput);
+    assert.equal(state.transactions[0].transaction_type, "withdrawal");
+    assert.equal(state.transactions[0].status, "pending");
+
+    await approveStaffPostingRequest(pool, ADMIN_TWO, created.id, { confirmSummary: true });
+    assert.equal(state.transactions[0].status, "completed");
+    assert.equal(state.transactions[0].transaction_type, "withdrawal");
+    assert.equal(state.accounts[0].balance, "3800.00");
+    assert.equal(state.accounts[1].balance, "2200.00");
   });
 });

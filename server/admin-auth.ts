@@ -154,6 +154,7 @@ export async function initializeAdminTables(pool: Pool) {
       id SERIAL PRIMARY KEY,
       action_kind TEXT NOT NULL,
       posting_type TEXT NOT NULL,
+      transaction_type TEXT NOT NULL DEFAULT 'transfer',
       client_user_id INTEGER NOT NULL,
       from_account_id INTEGER,
       to_account_id INTEGER,
@@ -178,7 +179,9 @@ export async function initializeAdminTables(pool: Pool) {
       replacement_transaction_id INTEGER,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    ALTER TABLE admin_posting_requests ALTER COLUMN created_by_staff_id DROP NOT NULL;
+    ALTER TABLE admin_posting_requests
+      ADD COLUMN IF NOT EXISTS transaction_type TEXT NOT NULL DEFAULT 'transfer',
+      ALTER COLUMN created_by_staff_id DROP NOT NULL;
     CREATE INDEX IF NOT EXISTS admin_posting_requests_status_idx ON admin_posting_requests(status, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS transaction_audit_trail (
