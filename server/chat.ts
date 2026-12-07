@@ -575,7 +575,7 @@ export function registerChatRoutes(
         userId: user.id,
         senderRole: "client",
         senderStaffId: null,
-        senderName: user.name || user.clientRef || "Client",
+        senderName: user.name || "Client",
         body: message,
         // If AI handles this message immediately, avoid flagging an unread Support item unless escalated
         readByAdmin: effectiveMode === "ai",

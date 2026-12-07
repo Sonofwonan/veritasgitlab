@@ -1325,6 +1325,10 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(supportTabHtml.includes("Veritas Support Desk"));
     const supportPanelSlice = supportTabHtml.slice(supportTabHtml.indexOf('data-testid="settings-panel-support"'));
     assert(!supportPanelSlice.includes("Private Advisor"));
+    assert(!supportTabHtml.includes("VWMS2024"), "Logged-in client Settings Support UI must not expose clientRef");
+
+    const prefsTabHtml = render(SettingsPage, { defaultTab: "preferences" }, settingsBaseData);
+    assert(!prefsTabHtml.includes("VWMS2024"), "Logged-in client Settings Preferences UI must not expose clientRef");
 
     const chatTabHtml = render(SettingsPage, { defaultTab: "chat" }, settingsBaseData);
     assert(chatTabHtml.includes('data-testid="settings-panel-chat"'));

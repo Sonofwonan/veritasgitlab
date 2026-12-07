@@ -597,7 +597,7 @@ async function resolveUserKycStatus(userId: number): Promise<KycStatus> {
 }
 
 export async function safeUser(user: User) {
-  const { password: _password, ...publicUser } = user;
+  const { password: _password, clientRef: _clientRef, ...publicUser } = user;
   const [state, kycStatus] = await Promise.all([
     getSecurity(user.id),
     resolveUserKycStatus(user.id),

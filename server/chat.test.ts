@@ -13,7 +13,7 @@ import {
   sanitizeClientStaffName,
 } from "./notifications";
 import { registerAdminControlRoutes } from "./admin-controls";
-import { upsertClientActiveSession, markSessionRevoked } from "./security/store";
+import { safeUser, upsertClientActiveSession, markSessionRevoked } from "./security/store";
 import { cleanupIfUserSessionExpired, clearUserSessionArtifacts } from "./session-cleanup";
 
 describe("AI Chat route safety & Support labeling", () => {
@@ -256,6 +256,7 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
     app.use(express.json());
 
     let currentUserId = 9001;
+    let currentClientRef = "VW-9001";
     const noop: express.RequestHandler = (_req, _res, next) => next();
     const requireAuth: express.RequestHandler = (req, _res, next) => {
       (req as any).user = {
@@ -263,7 +264,7 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
         username: `client_${currentUserId}`,
         name: "Clara Sterling",
         email: "clara.sterling@example.com",
-        clientRef: "VW-9001",
+        clientRef: currentClientRef,
       };
       next();
     };
@@ -305,8 +306,9 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
         }),
       });
       assert.equal(createUserRes.status, 201);
-      const createdUser = (await createUserRes.json()) as { user: { id: number } };
+      const createdUser = (await createUserRes.json()) as { user: { id: number; clientRef: string } };
       currentUserId = createdUser.user.id;
+      currentClientRef = createdUser.user.clientRef;
 
       const sends = [
         {
@@ -362,7 +364,52 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
         assert.ok(!item.subject.includes("{{") && !item.body.includes("{{"));
         assert.ok(item.body.includes("Brokerage Account"));
         assert.ok(item.body.includes("TXN-4091"));
+        assert.equal((item as any).userClientRef, null);
+        assert.deepEqual((item as any).deliveryResults, {});
       }
+
+      // Ensure clientRef login detail is never exposed in templates, client notifications, or safeUser
+      const allTplDetail = (await (await fetch(`${baseUrl}/api/admin/notifications/templates`)).json()) as Array<{
+        key: string;
+        subject: string;
+        body: string;
+      }>;
+      for (const t of allTplDetail) {
+        assert.ok(!t.subject.includes("{{clientRef}}") && !t.body.includes("{{clientRef}}"), `Template ${t.key} leaked {{clientRef}}`);
+      }
+
+      const secretRef = currentClientRef;
+      const safeProfile = await safeUser({
+        id: currentUserId,
+        clientRef: secretRef,
+        name: "Clara Sterling",
+        email: "clara.sterling@example.com",
+        password: "hashed-password",
+      } as any);
+      assert.equal((safeProfile as any).clientRef, undefined);
+      assert.equal((safeProfile as any).password, undefined);
+      assert.equal(safeProfile.name, "Clara Sterling");
+
+      const leakySend = await fetch(`${baseUrl}/api/admin/notifications/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userIds: [currentUserId],
+          channels: ["in_app"],
+          category: "advisory",
+          priority: "normal",
+          subject: `Update — {{clientRef}} (${secretRef})`,
+          body: `Hello {{clientName}}, ref {{clientRef}} and ${secretRef} should stay hidden.`,
+        }),
+      });
+      assert.equal(leakySend.status, 201);
+
+      const clientInboxAfter = (await (await fetch(`${baseUrl}/api/notifications`)).json()) as {
+        items: Array<any>;
+      };
+      const serialized = JSON.stringify(clientInboxAfter);
+      assert.ok(!serialized.includes(secretRef), "Client inbox leaked literal clientRef");
+      assert.ok(!serialized.includes("{{clientRef}}"), "Client inbox leaked clientRef placeholder");
     } finally {
       server.close();
     }

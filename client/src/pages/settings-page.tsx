@@ -1407,7 +1407,7 @@ export default function SettingsPage({
                     </div>
                   </div>
                   <a
-                    href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`Reporting currency inquiry (${user?.clientRef || name})`)}`}
+                    href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`Reporting currency inquiry (${name})`)}`}
                     className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline underline-offset-4"
                   >
                     Request review <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1481,7 +1481,7 @@ export default function SettingsPage({
                   ].map((item) => (
                     <a
                       key={item.title}
-                      href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`${item.subject}${user?.clientRef ? ` (${user.clientRef})` : ""}`)}`}
+                      href={`mailto:${advisorEmail}?subject=${encodeURIComponent(`${item.subject} (${name})`)}`}
                       className="flex flex-col justify-between rounded-md border border-slate-200 dark:border-border p-4 hover:border-slate-300 dark:hover:border-primary/40 transition-colors group"
                     >
                       <div>

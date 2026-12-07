@@ -1201,7 +1201,7 @@ export function NotificationCenterPanel({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 data-testid="input-notification-subject"
-                placeholder="Supports {{clientName}} and {{clientRef}} placeholders"
+                placeholder="Supports {{clientName}} placeholder"
                 className="h-9 bg-[#080D15] border-[#1E293B] text-white"
               />
             </div>
@@ -1213,7 +1213,7 @@ export function NotificationCenterPanel({
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 data-testid="input-notification-body"
-                placeholder="Write your advisory, security, or KYC notification message… Supports {{clientName}} and {{clientRef}}."
+                placeholder="Write your advisory, security, or transfer notification message… Supports {{clientName}}."
                 className="bg-[#080D15] border-[#1E293B] text-white"
               />
             </div>

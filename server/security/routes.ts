@@ -178,7 +178,11 @@ export function registerSecurityRoutes(app: Express) {
     await rateLimit(`security:${user.id}`);
     const secret = generateSecret();
     const encrypted = encryptSecret(secret, user.id);
-    const uri = generateURI({ secret, issuer: "Veritas Wealth", label: user.clientRef || String(user.id) });
+    const uri = generateURI({
+      secret,
+      issuer: "Veritas Wealth",
+      label: user.email || user.name || "Private Client",
+    });
     const qrCodeDataUrl = await QRCode.toDataURL(uri);
     const policy = await resolveEffective2faPolicy(user.id);
     const expiresAt = await withSecurity(user.id, async (db, state, current) => {

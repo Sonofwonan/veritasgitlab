@@ -29,7 +29,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "2fa_expiration_extended",
     name: "2FA Verification Window Extended",
     category: "security",
-    subject: "Two-Factor Authentication Window Updated — {{clientRef}}",
+    subject: "Two-Factor Authentication Window Updated",
     body: "Hello {{clientName}},\n\nYour Veritas Wealth advisor has updated your two-factor authentication verification windows: {{details}}.\n\nIf you did not request this adjustment, please contact your Private Client Advisory Desk immediately.",
     defaultChannels: ["in_app", "email"],
     enabled: true,
@@ -38,7 +38,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "kyc_submitted",
     name: "KYC Submission Received",
     category: "kyc",
-    subject: "KYC Identity Package Received — {{clientRef}}",
+    subject: "KYC Identity Package Received",
     body: "Hello {{clientName}},\n\nWe have received your KYC verification details and supporting documents for compliance review. Our onboarding desk typically completes verification within 1–2 business days.",
     defaultChannels: ["in_app", "email"],
     enabled: true,
@@ -47,7 +47,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "kyc_verified",
     name: "KYC Verification Approved",
     category: "kyc",
-    subject: "Identity & KYC Verification Complete — {{clientRef}}",
+    subject: "Identity & KYC Verification Complete",
     body: "Hello {{clientName}},\n\nYour Veritas Wealth identity and KYC compliance review is now verified. {{details}}",
     defaultChannels: ["in_app", "email", "sms"],
     enabled: true,
@@ -56,7 +56,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "kyc_action_required",
     name: "KYC Additional Documentation Needed",
     category: "kyc",
-    subject: "Action Required: KYC Documentation Update — {{clientRef}}",
+    subject: "Action Required: KYC Documentation Update",
     body: "Hello {{clientName}},\n\nPlease sign in to your Veritas Wealth Settings → KYC Verification tab to provide updated documentation: {{details}}",
     defaultChannels: ["in_app", "email", "sms"],
     enabled: true,
@@ -65,7 +65,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "kyc_rejected",
     name: "KYC Review Declined",
     category: "kyc",
-    subject: "Important: KYC Verification Update — {{clientRef}}",
+    subject: "Important: KYC Verification Update",
     body: "Hello {{clientName}},\n\nYour recent KYC verification submission could not be approved. Reason: {{details}}\n\nPlease review and resubmit clear documentation or contact your private advisor.",
     defaultChannels: ["in_app", "email"],
     enabled: true,
@@ -74,7 +74,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "kyc_expiring_soon",
     name: "KYC Periodic Re-Verification Notice",
     category: "kyc",
-    subject: "Periodic KYC Re-Verification Notice — {{clientRef}}",
+    subject: "Periodic KYC Re-Verification Notice",
     body: "Hello {{clientName}},\n\nAs part of regulatory custody maintenance, your KYC profile requires periodic renewal: {{details}}.",
     defaultChannels: ["in_app", "email"],
     enabled: true,
@@ -83,7 +83,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "wire_status_update",
     name: "Wire & Transfer Status Notice",
     category: "transfer",
-    subject: "Wire Instruction Update — {{clientRef}}",
+    subject: "Wire Instruction Update",
     body: "Hello {{clientName}},\n\nThere is an update regarding your transfer or wire instruction: {{details}}",
     defaultChannels: ["in_app", "email"],
     enabled: true,
@@ -92,7 +92,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "security_alert",
     name: "Account Security Notice",
     category: "security",
-    subject: "Security Notice for Account {{clientRef}}",
+    subject: "Account Security Notice",
     body: "Hello {{clientName}},\n\n{{details}}\n\nPlease review your Security & Sessions activity in your Veritas Wealth portal.",
     defaultChannels: ["in_app", "email", "sms"],
     enabled: true,
@@ -101,7 +101,7 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     key: "custom_advisory",
     name: "Private Client Advisory Message",
     category: "advisory",
-    subject: "Message from Veritas Wealth Advisory — {{clientRef}}",
+    subject: "Message from Veritas Wealth Advisory",
     body: "Hello {{clientName}},\n\n{{details}}\n\nWarm regards,\nVeritas Wealth Private Client Desk",
     defaultChannels: ["in_app", "email"],
     enabled: true,
@@ -202,8 +202,10 @@ function escapeHtml(text: string): string {
 
 function renderTemplateText(text: string, vars: Record<string, string>): string {
   return text
+    .replace(/\s*[—–-]\s*\{\{\s*clientRef\s*\}\}/g, "")
+    .replace(/\s*for Account\s*\{\{\s*clientRef\s*\}\}/gi, "")
+    .replace(/\{\{\s*clientRef\s*\}\}/g, "Private Client")
     .replace(/\{\{\s*clientName\s*\}\}/g, vars.clientName || "Valued Client")
-    .replace(/\{\{\s*clientRef\s*\}\}/g, vars.clientRef || "Private Client")
     .replace(/\{\{\s*amount\s*\}\}/g, vars.amount || "scheduled funds")
     .replace(/\{\{\s*accountName\s*\}\}/g, vars.accountName || "designated account")
     .replace(/\{\{\s*reference\s*\}\}/g, vars.reference || "Pending")
@@ -297,6 +299,20 @@ export async function ensureNotificationTables(pool: Pool): Promise<void> {
       [tpl.key, tpl.name, tpl.category, tpl.subject, tpl.body, tpl.defaultChannels, tpl.enabled],
     );
   }
+
+  await pool.query(`
+    UPDATE notification_templates
+    SET subject = CASE
+      WHEN key = 'security_alert' AND subject ~* 'for Account\\s*\\{\\{\\s*clientRef\\s*\\}\\}' THEN 'Account Security Notice'
+      ELSE regexp_replace(regexp_replace(subject, '\\s*[—–-]\\s*\\{\\{\\s*clientRef\\s*\\}\\}', '', 'g'), '\\{\\{\\s*clientRef\\s*\\}\\}', 'Private Client', 'g')
+    END
+    WHERE subject ~ '\\{\\{\\s*clientRef\\s*\\}\\}';
+  `);
+  await pool.query(`
+    UPDATE notification_templates
+    SET body = regexp_replace(body, '\\{\\{\\s*clientRef\\s*\\}\\}', 'Private Client', 'g')
+    WHERE body ~ '\\{\\{\\s*clientRef\\s*\\}\\}';
+  `);
 }
 
 export async function getChannelConfig(pool: Pool): Promise<NotificationChannelConfig> {
@@ -517,14 +533,13 @@ export async function dispatchNotificationToClient(
   const config = await getChannelConfig(pool);
   const vars = {
     clientName: targetUser.name || "Valued Client",
-    clientRef: targetUser.clientRef || `Client #${targetUser.id}`,
     details: input.details || "",
     amount: input.amount || "",
     accountName: input.accountName || "",
     reference: input.reference || "",
   };
-  const renderedSubject = renderTemplateText(input.subject, vars);
-  const renderedBody = renderTemplateText(input.body, vars);
+  const renderedSubject = redactClientRefFromText(renderTemplateText(input.subject, vars), targetUser.clientRef);
+  const renderedBody = redactClientRefFromText(renderTemplateText(input.body, vars), targetUser.clientRef);
   const now = new Date().toISOString();
 
   const isAdminUpdateTemplate = Boolean(
@@ -536,7 +551,7 @@ export async function dispatchNotificationToClient(
 
   if (uniqueChannels.includes("in_app")) {
     deliveryResults.in_app = config.inAppEnabled
-      ? { status: "delivered", target: targetUser.clientRef || targetUser.email, detail: "Delivered to client portal inbox.", timestamp: now }
+      ? { status: "delivered", target: targetUser.email || "Portal Inbox", detail: "Delivered to client portal inbox.", timestamp: now }
       : { status: "skipped", detail: "In-app inbox channel disabled.", timestamp: now };
   }
   if (uniqueChannels.includes("email")) {
@@ -594,7 +609,7 @@ export async function dispatchNotificationToClient(
     if (uniqueChannels.includes("in_app") && config.inAppEnabled) {
       broadcastNotificationToClient(targetUser.id, {
         id: record.id,
-        subject: record.subject,
+        subject: redactClientRefFromText(record.subject, targetUser.clientRef),
         category: record.category,
         priority: record.priority,
         createdAt: record.createdAt,
@@ -637,7 +652,7 @@ export async function dispatchNotificationToClient(
   if (uniqueChannels.includes("in_app") && config.inAppEnabled) {
     broadcastNotificationToClient(targetUser.id, {
       id: createdRecord.id,
-      subject: createdRecord.subject,
+      subject: redactClientRefFromText(createdRecord.subject, targetUser.clientRef),
       category: createdRecord.category,
       priority: createdRecord.priority,
       createdAt: createdRecord.createdAt,
@@ -716,8 +731,7 @@ export async function dispatchSecurityVerificationOtp(
   noticeTitle: string,
 ): Promise<ChannelDeliveryResult> {
   const config = await getChannelConfig(pool);
-  const clientLabel = targetUser.clientRef || `Client #${targetUser.id}`;
-  const subject = `Veritas Wealth Security Verification Code (${clientLabel})`;
+  const subject = `Veritas Wealth Security Verification Code`;
   const body =
     `Hello ${targetUser.name || "Valued Client"},\n\n` +
     `Notice: ${noticeTitle}\n\n` +
@@ -737,6 +751,32 @@ export function sanitizeClientStaffName(raw: string | null | undefined): string 
   return trimmed;
 }
 
+function redactClientRefFromText(text: string, clientRef: string | null | undefined): string {
+  const ref = typeof clientRef === "string" ? clientRef.trim() : "";
+  if (!ref) return text;
+  const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text
+    .replace(new RegExp(`\\s*[—–-]\\s*${escaped}`, "gi"), "")
+    .replace(new RegExp(`\\s*\\(${escaped}\\)`, "gi"), "")
+    .replace(new RegExp(`\\b${escaped}\\b`, "gi"), "Private Client")
+    .trim();
+}
+
+function sanitizeNotificationForClient(
+  n: ClientNotificationRecord,
+  clientRef: string | null | undefined,
+): ClientNotificationRecord {
+  const { userClientRef: _omitRef, ...rest } = n;
+  return {
+    ...rest,
+    userClientRef: null,
+    deliveryResults: {},
+    subject: redactClientRefFromText(n.subject, clientRef),
+    body: redactClientRefFromText(n.body, clientRef),
+    sentByStaffName: sanitizeClientStaffName(n.sentByStaffName),
+  };
+}
+
 export function registerNotificationRoutes(
   app: Express,
   pool: Pool,
@@ -749,7 +789,8 @@ export function registerNotificationRoutes(
   // ── Client Notification Inbox Routes ────────────────────────────────────────
   app.get("/api/notifications", requireAuth, async (req, res) => {
     res.set("Cache-Control", "no-store");
-    const userId = (req.user as User).id;
+    const currentUser = req.user as User;
+    const userId = currentUser.id;
     const blockedTemplates = Array.from(ADMIN_UPDATE_TEMPLATE_KEYS);
     try {
       if (!hasDatabaseConfig) {
@@ -762,10 +803,7 @@ export function registerNotificationRoutes(
               (!n.templateKey || !ADMIN_UPDATE_TEMPLATE_KEYS.has(n.templateKey)),
           )
           .slice(0, 60)
-          .map((n) => ({
-            ...n,
-            sentByStaffName: sanitizeClientStaffName(n.sentByStaffName),
-          }));
+          .map((n) => sanitizeNotificationForClient(n, currentUser.clientRef));
         return res.json({ items, unreadCount: items.length });
       }
       const { rows } = await pool.query(
@@ -782,12 +820,16 @@ export function registerNotificationRoutes(
          LIMIT 60`,
         [userId, blockedTemplates],
       );
-      const items = rows.map((r: any) => ({
-        ...r,
-        sentByStaffName: sanitizeClientStaffName(r.sentByStaffName),
-        readAt: r.readAt ? new Date(r.readAt).toISOString() : null,
-        createdAt: new Date(r.createdAt).toISOString(),
-      }));
+      const items = rows.map((r: any) =>
+        sanitizeNotificationForClient(
+          {
+            ...r,
+            readAt: r.readAt ? new Date(r.readAt).toISOString() : null,
+            createdAt: new Date(r.createdAt).toISOString(),
+          },
+          currentUser.clientRef,
+        ),
+      );
       return res.json({ items, unreadCount: items.length });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to load notifications" });
@@ -797,7 +839,8 @@ export function registerNotificationRoutes(
   app.post("/api/notifications/:id/read", requireAuth, async (req, res) => {
     const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
     if (!parsedId.success) return res.status(400).json({ message: "Invalid notification ID" });
-    const userId = (req.user as User).id;
+    const currentUser = req.user as User;
+    const userId = currentUser.id;
     try {
       if (!hasDatabaseConfig) {
         const idx = memoryNotifications.findIndex((n) => n.id === parsedId.data && n.userId === userId);
@@ -813,10 +856,7 @@ export function registerNotificationRoutes(
           ok: true,
           deleted: true,
           deletedId: parsedId.data,
-          notification: {
-            ...removed,
-            sentByStaffName: sanitizeClientStaffName(removed.sentByStaffName),
-          },
+          notification: sanitizeNotificationForClient(removed, currentUser.clientRef),
         });
       }
       const { rows } = await pool.query(
@@ -829,12 +869,14 @@ export function registerNotificationRoutes(
         [parsedId.data, userId],
       );
       if (!rows[0]) return res.status(404).json({ message: "Notification not found" });
-      const removed = {
-        ...rows[0],
-        sentByStaffName: sanitizeClientStaffName(rows[0].sentByStaffName),
-        readAt: rows[0].readAt ? new Date(rows[0].readAt).toISOString() : null,
-        createdAt: new Date(rows[0].createdAt).toISOString(),
-      };
+      const removed = sanitizeNotificationForClient(
+        {
+          ...rows[0],
+          readAt: rows[0].readAt ? new Date(rows[0].readAt).toISOString() : null,
+          createdAt: new Date(rows[0].createdAt).toISOString(),
+        },
+        currentUser.clientRef,
+      );
       await audit(pool, userId, "client_notification_read_deleted", {
         req,
         category: "security",
