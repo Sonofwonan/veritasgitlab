@@ -47,7 +47,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { BALANCE_CURRENCY_INFO, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import {
+  BALANCE_CURRENCIES,
+  BALANCE_CURRENCY_INFO,
+  accountCurrency,
+  accountHasCurrencyOverride,
+  clientBalanceCurrency,
+  formatBalance,
+  type BalanceCurrency,
+} from "@shared/balance-currency";
 import { accountLabel } from "@shared/account-display";
 import { formatCAD } from "@shared/fees";
 import { DESTINATION_COUNTRIES, destinationCountryName } from "@shared/institutional-destination";
@@ -731,9 +739,11 @@ export function ClientDetailView({
   // ── Accounts & Holdings CRUD ────────────────────────────────────────────────
   const [newAccType, setNewAccType] = useState<(typeof ACCOUNT_TYPES)[number]>("Brokerage Account");
   const [newAccDisplayName, setNewAccDisplayName] = useState("");
+  const [newAccCurrency, setNewAccCurrency] = useState<string>("");
   const [editingAccount, setEditingAccount] = useState<any | null>(null);
   const [editAccType, setEditAccType] = useState<(typeof ACCOUNT_TYPES)[number]>("Brokerage Account");
   const [editAccDisplayName, setEditAccDisplayName] = useState("");
+  const [editAccCurrency, setEditAccCurrency] = useState<string>("");
   const [editAccDemo, setEditAccDemo] = useState(false);
   const [acctLockDraft, setAcctLockDraft] = useState({
     isHiddenFromClient: false,
@@ -810,18 +820,118 @@ export function ClientDetailView({
     },
     onSuccess: (body) => {
       const targetAcc = adjustBalanceAccount;
+      const targetCurr = accountCurrency(targetAcc, data?.user);
       setAdjustBalanceAccount(null);
       invalidateAll();
       invalidateAllAdminQueries(queryClient);
       toast({
         title: "Account Balance Updated",
-        description: `${accountLabel(targetAcc)}: ${formatBalance(body.previousBalance ?? 0, currency)} → ${formatBalance(body.newBalance ?? 0, currency)}`,
+        description: `${accountLabel(targetAcc)}: ${formatBalance(body.previousBalance ?? 0, targetCurr)} → ${formatBalance(body.newBalance ?? 0, targetCurr)}`,
       });
     },
     onError: (err: any) =>
       toast({
         title: "Balance update failed",
         description: err?.message || "Could not adjust account balance.",
+        variant: "destructive",
+      }),
+  });
+
+  // ── Switch Individual Account Currency Modal ────────────────────────────────
+  const [currencySwitchAccount, setCurrencySwitchAccount] = useState<any | null>(null);
+  const [switchCurrTarget, setSwitchCurrTarget] = useState<string>("USD");
+  const [switchCurrMode, setSwitchCurrMode] = useState<"convert" | "relabel">("convert");
+  const [switchCurrRate, setSwitchCurrRate] = useState<string>("");
+  const [switchCurrRateFetching, setSwitchCurrRateFetching] = useState(false);
+  const [switchCurrRateUnavailable, setSwitchCurrRateUnavailable] = useState(false);
+  const [switchCurrConvertHoldings, setSwitchCurrConvertHoldings] = useState(true);
+  const [switchCurrReason, setSwitchCurrReason] = useState("");
+
+  const openSwitchCurrencyModal = (acc: any) => {
+    const currentAccCurr = accountCurrency(acc, data?.user);
+    setCurrencySwitchAccount(acc);
+    setSwitchCurrTarget(currentAccCurr);
+    setSwitchCurrMode(Math.abs(Number(acc?.balance || 0)) > 0 ? "convert" : "relabel");
+    setSwitchCurrRate("1");
+    setSwitchCurrRateUnavailable(false);
+    setSwitchCurrConvertHoldings(true);
+    setSwitchCurrReason("");
+  };
+
+  useEffect(() => {
+    if (!currencySwitchAccount) return;
+    const prevCurr = accountCurrency(currencySwitchAccount, data?.user);
+    const nextCurr: BalanceCurrency =
+      switchCurrTarget === "__inherit__"
+        ? clientBalanceCurrency(data?.user)
+        : (switchCurrTarget as BalanceCurrency);
+    if (prevCurr === nextCurr) {
+      setSwitchCurrRate("1");
+      setSwitchCurrRateUnavailable(false);
+      setSwitchCurrRateFetching(false);
+      return;
+    }
+    let cancelled = false;
+    setSwitchCurrRateFetching(true);
+    setSwitchCurrRateUnavailable(false);
+    adminFetch(`/api/admin/fx-rate?from=${encodeURIComponent(prevCurr)}&to=${encodeURIComponent(nextCurr)}`, adminKey)
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (res.ok && body?.available && typeof body.rate === "number" && Number.isFinite(body.rate) && body.rate > 0) {
+          setSwitchCurrRate(String(body.rate));
+          setSwitchCurrRateUnavailable(false);
+        } else {
+          setSwitchCurrRate("");
+          setSwitchCurrRateUnavailable(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSwitchCurrRate("");
+          setSwitchCurrRateUnavailable(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSwitchCurrRateFetching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currencySwitchAccount?.id, switchCurrTarget, data?.user?.displayCurrency, adminKey]);
+
+  const switchAccountCurrencyMutation = useMutation({
+    mutationFn: async () => {
+      if (!currencySwitchAccount) throw new Error("No account selected");
+      const targetOverride = switchCurrTarget === "__inherit__" ? null : (switchCurrTarget as BalanceCurrency);
+      const res = await adminFetch(`/api/admin/accounts/${currencySwitchAccount.id}/currency`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({
+          currency: targetOverride,
+          mode: switchCurrMode,
+          customRate: switchCurrMode === "convert" && switchCurrRate.trim() ? Number(switchCurrRate.trim()) : undefined,
+          convertHoldings: switchCurrConvertHoldings,
+          reason: switchCurrReason.trim() || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to switch account currency");
+      return body;
+    },
+    onSuccess: (body) => {
+      const targetAcc = currencySwitchAccount;
+      setCurrencySwitchAccount(null);
+      invalidateAll();
+      invalidateAllAdminQueries(queryClient);
+      toast({
+        title: "Account Currency Updated",
+        description: `${accountLabel(targetAcc)}: ${body.previousCurrency} → ${body.newCurrency} (${formatBalance(body.newBalance ?? 0, body.newCurrency)})`,
+      });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Currency switch failed",
+        description: err?.message || "Could not switch account currency.",
         variant: "destructive",
       }),
   });
@@ -868,6 +978,7 @@ export function ClientDetailView({
         body: JSON.stringify({
           accountType: newAccType,
           displayName: newAccDisplayName.trim() || null,
+          currency: newAccCurrency ? (newAccCurrency as BalanceCurrency) : null,
           isDemo: false,
         }),
       });
@@ -877,6 +988,7 @@ export function ClientDetailView({
     },
     onSuccess: () => {
       setNewAccDisplayName("");
+      setNewAccCurrency("");
       invalidateAll();
       toast({ title: "Account provisioned" });
     },
@@ -891,6 +1003,7 @@ export function ClientDetailView({
         body: JSON.stringify({
           accountType: editAccType,
           displayName: editAccDisplayName.trim() || null,
+          currency: editAccCurrency ? (editAccCurrency as BalanceCurrency) : null,
           isDemo: editAccDemo,
         }),
       });
@@ -1965,6 +2078,8 @@ export function ClientDetailView({
           : null;
 
         if (openedAccount) {
+          const openedCurrency = accountCurrency(openedAccount, user);
+          const openedIsCustomCurr = accountHasCurrencyOverride(openedAccount);
           const accountHoldings = investments.filter((inv) => Number(inv.accountId) === openedAccount.id);
           const accountHoldingsValue = accountHoldings.reduce(
             (sum, inv) => sum + Number(inv.shares || 0) * Number(inv.currentPrice || inv.purchasePrice || 0),
@@ -1998,13 +2113,28 @@ export function ClientDetailView({
                       <StatusLabel tone={openedAccount.isDemo ? "amber" : "emerald"}>
                         {openedAccount.isDemo ? "Demo" : openedAccount.accountType}
                       </StatusLabel>
+                      <StatusLabel tone={openedIsCustomCurr ? "amber" : "neutral"}>
+                        {openedCurrency}{openedIsCustomCurr ? " · Custom" : " · Default"}
+                      </StatusLabel>
                     </div>
                     <p className="text-xs text-slate-400">
-                      {user.name} · {openedAccount.accountType} · Currency {currency}
+                      {user.name} · {openedAccount.accountType} · Account Currency{" "}
+                      <span className="text-white font-medium">{openedCurrency}</span>{" "}
+                      ({BALANCE_CURRENCY_INFO[openedCurrency]?.name || openedCurrency})
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openSwitchCurrencyModal(openedAccount)}
+                      data-testid="button-workspace-switch-currency"
+                      className="border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Globe className="w-3.5 h-3.5" /> Switch Currency ({openedCurrency})
+                    </Button>
                     <Button
                       type="button"
                       size="sm"
@@ -2022,6 +2152,7 @@ export function ClientDetailView({
                         setEditingAccount(openedAccount);
                         setEditAccType(openedAccount.accountType);
                         setEditAccDisplayName(openedAccount.displayName || "");
+                        setEditAccCurrency(openedAccount.currency || "");
                         setEditAccDemo(Boolean(openedAccount.isDemo));
                       }}
                       data-testid="button-workspace-edit-account"
@@ -2045,24 +2176,24 @@ export function ClientDetailView({
                 {/* Account Metrics Strip */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-800">
                   <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
-                    <p className="text-[11px] text-slate-400">Cash Balance</p>
+                    <p className="text-[11px] text-slate-400">Cash Balance ({openedCurrency})</p>
                     <p
                       className={`text-base font-semibold font-mono tabular-nums mt-0.5 ${accountCash < 0 ? "text-rose-400" : "text-white"}`}
                       data-testid={`workspace-account-balance-${openedAccount.id}`}
                     >
-                      {formatBalance(openedAccount.balance, currency)}
+                      {formatBalance(openedAccount.balance, openedCurrency)}
                     </p>
                   </div>
                   <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
-                    <p className="text-[11px] text-slate-400">Holdings Market Value</p>
+                    <p className="text-[11px] text-slate-400">Holdings Market Value ({openedCurrency})</p>
                     <p className="text-base font-semibold font-mono tabular-nums text-white mt-0.5">
-                      {formatBalance(accountHoldingsValue, currency)}
+                      {formatBalance(accountHoldingsValue, openedCurrency)}
                     </p>
                   </div>
                   <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
-                    <p className="text-[11px] text-slate-400">Total Account Value</p>
+                    <p className="text-[11px] text-slate-400">Total Account Value ({openedCurrency})</p>
                     <p className="text-base font-semibold font-mono tabular-nums text-emerald-300 mt-0.5">
-                      {formatBalance(accountCash + accountHoldingsValue, currency)}
+                      {formatBalance(accountCash + accountHoldingsValue, openedCurrency)}
                     </p>
                   </div>
                   <div className="rounded-md bg-slate-950/60 border border-slate-800/80 px-3.5 py-2.5">
@@ -2159,7 +2290,7 @@ export function ClientDetailView({
                             <> · {activeAccEnrollment.scheduleName} ({formatCAD(activeAccEnrollment.scheduleTotal || "0")}/mo)</>
                           )}
                           {accountCash < 0 && (
-                            <> · <span className="text-rose-300 font-mono">Overdrawn {formatBalance(accountCash, currency)}</span></>
+                            <> · <span className="text-rose-300 font-mono">Overdrawn {formatBalance(accountCash, openedCurrency)}</span></>
                           )}
                         </p>
                       </div>
@@ -2328,7 +2459,7 @@ export function ClientDetailView({
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="font-mono tabular-nums text-emerald-300">
-                            {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), currency)}
+                            {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), openedCurrency)}
                           </span>
                           <Button
                             size="sm"
@@ -2369,7 +2500,7 @@ export function ClientDetailView({
                           <div className="flex items-center gap-2.5 shrink-0">
                             <span className={`font-mono tabular-nums font-semibold ${isInbound ? "text-emerald-300" : isOutbound ? "text-rose-300" : "text-white"}`}>
                               {isInbound ? "+" : isOutbound ? "-" : ""}
-                              {formatCAD(t.amount)}
+                              {formatBalance(t.amount, openedCurrency)}
                             </span>
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                               {t.status}
@@ -2473,7 +2604,7 @@ export function ClientDetailView({
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <Wallet className="w-4 h-4 text-emerald-400" /> Provision New Custody Account
             </h3>
-            <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+            <div className="grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
               <select
                 value={newAccType}
                 onChange={(e) => setNewAccType(e.target.value as any)}
@@ -2489,11 +2620,25 @@ export function ClientDetailView({
                 placeholder="Optional custom label (e.g. Family Trust)"
                 className="bg-slate-900 border-slate-700 text-white text-xs h-9"
               />
+              <select
+                value={newAccCurrency}
+                onChange={(e) => setNewAccCurrency(e.target.value)}
+                aria-label="New account currency"
+                data-testid="select-new-account-currency"
+                className="h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white"
+              >
+                <option value="">Inherit client default ({currency})</option>
+                {BALANCE_CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code} — {BALANCE_CURRENCY_INFO[code].name}
+                  </option>
+                ))}
+              </select>
               <Button
                 size="sm"
                 onClick={() => createAccountMutation.mutate()}
                 disabled={createAccountMutation.isPending}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" /> Create Account
               </Button>
@@ -2504,13 +2649,15 @@ export function ClientDetailView({
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-white">Client Accounts ({accounts.length})</h3>
-              <span className="text-[11px] text-slate-400">Select any account to open its workspace or adjust balance</span>
+              <span className="text-[11px] text-slate-400">Select any account to open its workspace, switch currency, or adjust balance</span>
             </div>
             <div className="divide-y divide-slate-800/70">
               {accounts.length === 0 ? (
                 <p className="p-6 text-center text-xs text-slate-500">No accounts found.</p>
               ) : (
                 accounts.map((acc) => {
+                  const accCurr = accountCurrency(acc, user);
+                  const isCustomCurr = accountHasCurrencyOverride(acc);
                   const accEnrollment =
                     fees.enrollments.find((e) => Number(e.accountId) === acc.id && e.state !== "ended") ||
                     fees.enrollments.find((e) => Number(e.accountId) === acc.id);
@@ -2533,6 +2680,9 @@ export function ClientDetailView({
                     >
                       <div className="font-medium text-white group-hover:text-emerald-300 transition-colors inline-flex flex-wrap items-center gap-1.5">
                         <span>{accountLabel(acc)}</span>
+                        <StatusLabel tone={isCustomCurr ? "amber" : "neutral"}>
+                          {accCurr}
+                        </StatusLabel>
                         {acc.isFrozen && <StatusLabel tone="red">Frozen</StatusLabel>}
                         {acc.isHiddenFromClient && <StatusLabel tone="neutral">Hidden</StatusLabel>}
                         {acc.blockOutgoingTransfers && <StatusLabel tone="amber">No Outgoing</StatusLabel>}
@@ -2548,8 +2698,18 @@ export function ClientDetailView({
                         className={`font-mono tabular-nums font-semibold text-sm mr-1 ${Number(acc.balance || 0) < 0 ? "text-rose-400" : "text-white"}`}
                         data-testid={`admin-account-balance-${acc.id}`}
                       >
-                        {formatBalance(acc.balance, currency)}
+                        {formatBalance(acc.balance, accCurr)}
                       </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-[11px] border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0"
+                        data-testid={`button-switch-currency-${acc.id}`}
+                        onClick={() => openSwitchCurrencyModal(acc)}
+                      >
+                        Switch Currency
+                      </Button>
                       <Button
                         type="button"
                         size="sm"
@@ -2570,6 +2730,7 @@ export function ClientDetailView({
                           setEditingAccount(acc);
                           setEditAccType(acc.accountType);
                           setEditAccDisplayName(acc.displayName || "");
+                          setEditAccCurrency(acc.currency || "");
                           setEditAccDemo(Boolean(acc.isDemo));
                         }}
                       >
@@ -2643,15 +2804,21 @@ export function ClientDetailView({
               {investments.length === 0 ? (
                 <p className="py-4 text-center text-slate-500">No holdings recorded.</p>
               ) : (
-                investments.map((inv) => (
+                investments.map((inv) => {
+                  const invAcc = accounts.find((a) => a.id === Number(inv.accountId));
+                  const invCurr = accountCurrency(invAcc, user);
+                  return (
                   <div key={inv.id} className="flex items-center justify-between py-2.5 gap-3">
                     <div>
                       <span className="font-mono font-semibold text-white">{inv.symbol}</span>{" "}
-                      <span className="text-slate-400">· {Number(inv.shares).toFixed(4)} shares</span>
+                      <span className="text-slate-400">
+                        · {Number(inv.shares).toFixed(4)} shares
+                        {invAcc ? ` · ${accountLabel(invAcc)} (${invCurr})` : ""}
+                      </span>
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="font-mono tabular-nums text-emerald-300">
-                        {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), currency)}
+                        {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), invCurr)}
                       </span>
                       <Button
                         size="sm"
@@ -2663,7 +2830,8 @@ export function ClientDetailView({
                       </Button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </section>
@@ -3138,7 +3306,15 @@ export function ClientDetailView({
                             </div>
                           </div>
                           <div className="flex items-center gap-2.5 shrink-0">
-                            <span className="font-mono tabular-nums font-semibold text-white">{formatCAD(t.amount)}</span>
+                            <span className="font-mono tabular-nums font-semibold text-white">
+                              {formatBalance(
+                                t.amount,
+                                accountCurrency(
+                                  { currency: t.fromAccountCurrency ?? t.toAccountCurrency },
+                                  user,
+                                ),
+                              )}
+                            </span>
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
@@ -3959,26 +4135,60 @@ export function ClientDetailView({
                 className="bg-slate-900 border-slate-700 text-white h-9"
               />
             </div>
+            <div className="space-y-1">
+              <label className="text-slate-300">Account Currency Label</label>
+              <select
+                value={editAccCurrency}
+                onChange={(e) => setEditAccCurrency(e.target.value)}
+                aria-label="Account currency label"
+                className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-white"
+              >
+                <option value="">Inherit client default ({currency})</option>
+                {BALANCE_CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code} — {BALANCE_CURRENCY_INFO[code].name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400">
+                Use &ldquo;Switch Currency…&rdquo; below if you want to convert the balance at an FX rate.
+              </p>
+            </div>
             <div className="flex items-center justify-between pt-1">
               <span className="text-slate-300">Demo Account Flag</span>
               <Switch checked={editAccDemo} onCheckedChange={setEditAccDemo} />
             </div>
           </div>
-          <DialogFooter className="gap-2 sm:justify-between">
+          <DialogFooter className="gap-2 sm:justify-between flex-wrap">
             {editingAccount ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const target = editingAccount;
-                  setEditingAccount(null);
-                  openAdjustBalanceModal(target, "set");
-                }}
-                className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
-              >
-                Change Balance…
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const target = editingAccount;
+                    setEditingAccount(null);
+                    openSwitchCurrencyModal(target);
+                  }}
+                  className="border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap"
+                >
+                  Switch Currency…
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const target = editingAccount;
+                    setEditingAccount(null);
+                    openAdjustBalanceModal(target, "set");
+                  }}
+                  className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap"
+                >
+                  Change Balance…
+                </Button>
+              </div>
             ) : <span />}
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" onClick={() => setEditingAccount(null)} className="border-slate-700 text-slate-300">Cancel</Button>
@@ -3987,6 +4197,229 @@ export function ClientDetailView({
               </Button>
             </div>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Switch Individual Account Currency Modal */}
+      <Dialog
+        open={Boolean(currencySwitchAccount)}
+        onOpenChange={(open) => {
+          if (!open && !switchAccountCurrencyMutation.isPending) setCurrencySwitchAccount(null);
+        }}
+      >
+        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto" data-testid="dialog-switch-account-currency">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold text-white">
+              <Globe className="w-4 h-4 text-amber-400" />
+              Switch Account Currency
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              {currencySwitchAccount
+                ? `${accountLabel(currencySwitchAccount)} · ${currencySwitchAccount.accountNumber}`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {currencySwitchAccount && (() => {
+            const currentAccCurr = accountCurrency(currencySwitchAccount, user);
+            const hasExplicitOverride = accountHasCurrencyOverride(currencySwitchAccount);
+            const nextCurrency: BalanceCurrency =
+              switchCurrTarget === "__inherit__" ? currency : (switchCurrTarget as BalanceCurrency);
+            const currentBalNum = Number(currencySwitchAccount.balance || 0);
+            const isSameEffectiveCurrency = currentAccCurr === nextCurrency;
+            const rateNum = Number(switchCurrRate);
+            const hasValidRate =
+              isSameEffectiveCurrency ||
+              (switchCurrMode === "relabel") ||
+              (switchCurrRate.trim() !== "" && Number.isFinite(rateNum) && rateNum > 0);
+            const projectedBalanceNum =
+              isSameEffectiveCurrency || switchCurrMode === "relabel"
+                ? currentBalNum
+                : hasValidRate
+                  ? currentBalNum * rateNum
+                  : null;
+            const accountHoldingsCount = investments.filter(
+              (inv) => Number(inv.accountId) === currencySwitchAccount.id,
+            ).length;
+            const willChangeOverride =
+              (switchCurrTarget === "__inherit__" && hasExplicitOverride) ||
+              (switchCurrTarget !== "__inherit__" && switchCurrTarget !== (currencySwitchAccount.currency || "")) ||
+              !isSameEffectiveCurrency;
+
+            return (
+              <div className="space-y-4 py-2 text-xs">
+                <div className="grid grid-cols-2 gap-3 rounded-md border border-slate-800 bg-slate-950/60 p-3">
+                  <div>
+                    <p className="text-[11px] text-slate-400">Current Account Currency</p>
+                    <p className="mt-0.5 font-semibold text-white">
+                      {currentAccCurr} · {BALANCE_CURRENCY_INFO[currentAccCurr]?.name}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] text-slate-400">Current Cash Balance</p>
+                    <p className="mt-0.5 font-mono tabular-nums font-semibold text-white">
+                      {formatBalance(currentBalNum, currentAccCurr)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="switch-account-target-currency" className="text-slate-300 font-medium block">
+                    Target Account Currency
+                  </label>
+                  <select
+                    id="switch-account-target-currency"
+                    value={switchCurrTarget}
+                    onChange={(e) => setSwitchCurrTarget(e.target.value)}
+                    data-testid="select-switch-account-currency"
+                    className="w-full h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white"
+                  >
+                    <option value="__inherit__">
+                      Use client default ({currency} — {BALANCE_CURRENCY_INFO[currency]?.name})
+                    </option>
+                    {BALANCE_CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {code} ({BALANCE_CURRENCY_INFO[code].symbol}) — {BALANCE_CURRENCY_INFO[code].name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-slate-300 font-medium block">Balance Handling</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSwitchCurrMode("convert")}
+                      data-testid="button-currency-mode-convert"
+                      className={`rounded-md border p-2.5 text-left transition-colors ${
+                        switchCurrMode === "convert"
+                          ? "border-emerald-500/60 bg-emerald-500/10 text-white"
+                          : "border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-700"
+                      }`}
+                    >
+                      <p className="font-semibold">Convert Balance via FX Rate</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        Converts cash balance &amp; holdings from {currentAccCurr} into {nextCurrency}.
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSwitchCurrMode("relabel")}
+                      data-testid="button-currency-mode-relabel"
+                      className={`rounded-md border p-2.5 text-left transition-colors ${
+                        switchCurrMode === "relabel"
+                          ? "border-amber-500/60 bg-amber-500/10 text-white"
+                          : "border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-700"
+                      }`}
+                    >
+                      <p className="font-semibold">Switch Currency Label Only</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        Keeps exact balance number ({currentBalNum.toFixed(2)}) in {nextCurrency}.
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {switchCurrMode === "convert" && !isSameEffectiveCurrency && (
+                  <div className="space-y-3 rounded-md border border-slate-800 bg-slate-950/60 p-3">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="switch-currency-fx-rate" className="text-slate-300 font-medium">
+                          FX Rate (1 {currentAccCurr} = ? {nextCurrency})
+                        </label>
+                        {switchCurrRateFetching && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                            <RefreshCw className="w-3 h-3 animate-spin" /> Fetching live FX…
+                          </span>
+                        )}
+                      </div>
+                      <Input
+                        id="switch-currency-fx-rate"
+                        type="text"
+                        inputMode="decimal"
+                        value={switchCurrRate}
+                        onChange={(e) => setSwitchCurrRate(e.target.value)}
+                        placeholder="e.g. 0.7250"
+                        data-testid="input-switch-currency-fx-rate"
+                        className="h-9 bg-slate-900 border-slate-700 text-white font-mono tabular-nums"
+                      />
+                      {switchCurrRateUnavailable && !switchCurrRate.trim() && (
+                        <p className="text-[11px] text-amber-300">
+                          Live market FX quote unavailable. Enter a custom rate or choose &ldquo;Switch Currency Label Only&rdquo;.
+                        </p>
+                      )}
+                    </div>
+
+                    {accountHoldingsCount > 0 && (
+                      <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                        <Checkbox
+                          checked={switchCurrConvertHoldings}
+                          onCheckedChange={(v) => setSwitchCurrConvertHoldings(v === true)}
+                        />
+                        <span>
+                          Also convert cost basis &amp; market prices for {accountHoldingsCount} holding{accountHoldingsCount === 1 ? "" : "s"} in this account
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
+
+                <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3 space-y-1.5 font-mono text-[11px]">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Before ({currentAccCurr})</span>
+                    <span className="tabular-nums text-slate-200">{formatBalance(currentBalNum, currentAccCurr)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-slate-800 pt-1.5 font-semibold text-xs">
+                    <span className="text-slate-300">After ({nextCurrency})</span>
+                    <span className="tabular-nums text-emerald-300" data-testid="text-switch-currency-preview">
+                      {projectedBalanceNum == null ? "Enter valid FX rate" : formatBalance(projectedBalanceNum, nextCurrency)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="switch-currency-reason" className="text-slate-300 font-medium block">
+                    Audit Reason / Note <span className="text-slate-500 font-normal">(optional)</span>
+                  </label>
+                  <Input
+                    id="switch-currency-reason"
+                    value={switchCurrReason}
+                    onChange={(e) => setSwitchCurrReason(e.target.value)}
+                    placeholder="e.g. Client requested USD custody settlement account"
+                    className="h-9 bg-slate-900 border-slate-700 text-white text-xs"
+                  />
+                </div>
+
+                <DialogFooter className="gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={switchAccountCurrencyMutation.isPending}
+                    onClick={() => setCurrencySwitchAccount(null)}
+                    className="border-slate-700 text-slate-300"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={
+                      !willChangeOverride ||
+                      !hasValidRate ||
+                      switchCurrRateFetching ||
+                      switchAccountCurrencyMutation.isPending
+                    }
+                    onClick={() => switchAccountCurrencyMutation.mutate()}
+                    data-testid="button-confirm-switch-account-currency"
+                    className="bg-amber-600 hover:bg-amber-500 text-white"
+                  >
+                    {switchAccountCurrencyMutation.isPending ? "Switching…" : `Switch to ${nextCurrency}`}
+                  </Button>
+                </DialogFooter>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -4008,6 +4441,7 @@ export function ClientDetailView({
             </DialogDescription>
           </DialogHeader>
           {adjustBalanceAccount && (() => {
+            const adjustCurr = accountCurrency(adjustBalanceAccount, user);
             const currentBal = Number(adjustBalanceAccount.balance || 0);
             const cleaned = balanceAmountInput.trim().replace(/[,\s]/g, "");
             const validNumeric = /^-?\d+(\.\d{1,2})?$/.test(cleaned);
@@ -4061,10 +4495,10 @@ export function ClientDetailView({
                 <div className="space-y-1.5">
                   <label htmlFor="adjust-balance-amount" className="text-slate-300 font-medium block">
                     {balanceMode === "set"
-                      ? `New Cash Balance (${currency})`
+                      ? `New Cash Balance (${adjustCurr})`
                       : balanceMode === "credit"
-                        ? `Amount to Credit (${currency})`
-                        : `Amount to Deduct (${currency})`}
+                        ? `Amount to Credit (${adjustCurr})`
+                        : `Amount to Deduct (${adjustCurr})`}
                   </label>
                   <Input
                     id="adjust-balance-amount"
@@ -4081,20 +4515,20 @@ export function ClientDetailView({
                 <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3 space-y-1.5 font-mono text-[11px]">
                   <div className="flex justify-between text-slate-400">
                     <span>Current Balance</span>
-                    <span className="tabular-nums text-slate-200">{formatBalance(currentBal, currency)}</span>
+                    <span className="tabular-nums text-slate-200">{formatBalance(currentBal, adjustCurr)}</span>
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>Adjustment</span>
                     <span className={`tabular-nums ${projectedDelta == null ? "text-slate-500" : projectedDelta >= 0 ? "text-emerald-300" : "text-rose-400"}`}>
                       {projectedDelta == null
                         ? "—"
-                        : `${projectedDelta >= 0 ? "+" : "-"}${formatBalance(Math.abs(projectedDelta), currency)}`}
+                        : `${projectedDelta >= 0 ? "+" : "-"}${formatBalance(Math.abs(projectedDelta), adjustCurr)}`}
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-slate-800 pt-1.5 font-semibold text-xs">
                     <span className="text-slate-300">Resulting Balance</span>
                     <span className={`tabular-nums ${projectedBalance == null ? "text-slate-500" : projectedBalance < 0 ? "text-rose-400" : "text-white"}`}>
-                      {projectedBalance == null ? "Invalid input" : formatBalance(projectedBalance, currency)}
+                      {projectedBalance == null ? "Invalid input" : formatBalance(projectedBalance, adjustCurr)}
                     </span>
                   </div>
                 </div>

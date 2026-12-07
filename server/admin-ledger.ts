@@ -1057,9 +1057,12 @@ export function registerAdminLedgerRoutes(
       const userId = z.coerce.number().int().positive().parse(req.params.userId);
       if (!hasDatabaseConfig) return void res.json([]);
       const { rows } = await pool.query(
-        `SELECT id, user_id AS "userId", account_number AS "accountNumber", account_type AS "accountType",
-           display_name AS "displayName", balance::text AS "balance", is_demo AS "isDemo"
-         FROM accounts WHERE user_id = $1 ORDER BY id ASC`,
+        `SELECT a.id, a.user_id AS "userId", a.account_number AS "accountNumber", a.account_type AS "accountType",
+           a.display_name AS "displayName", a.balance::text AS "balance", a.currency, a.is_demo AS "isDemo",
+           u.display_currency AS "displayCurrency"
+         FROM accounts a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.user_id = $1 ORDER BY a.id ASC`,
         [userId],
       );
       res.json(rows);
@@ -1075,7 +1078,8 @@ export function registerAdminLedgerRoutes(
       const { rows } = await pool.query(
         `SELECT a.id, a.user_id AS "userId", a.account_number AS "accountNumber",
            a.account_type AS "accountType", a.display_name AS "displayName",
-           a.balance::text AS "balance", u.name AS "userName", u.email AS "userEmail",
+           a.balance::text AS "balance", a.currency, u.display_currency AS "displayCurrency",
+           u.name AS "userName", u.email AS "userEmail",
            u.client_ref AS "userClientRef"
          FROM accounts a
          JOIN users u ON u.id = a.user_id
@@ -1120,16 +1124,20 @@ export function registerAdminLedgerRoutes(
            t.created_at AS "createdAt",
            fa.account_number AS "fromAccountNumber",
            COALESCE(NULLIF(fa.display_name, ''), fa.account_type) AS "fromAccountLabel",
+           fa.currency AS "fromAccountCurrency",
            fa.user_id AS "fromUserId",
            fu.name AS "fromUserName",
            fu.email AS "fromUserEmail",
            fu.client_ref AS "fromClientRef",
+           fu.display_currency AS "fromUserDisplayCurrency",
            ta.account_number AS "toAccountNumber",
            COALESCE(NULLIF(ta.display_name, ''), ta.account_type) AS "toAccountLabel",
+           ta.currency AS "toAccountCurrency",
            ta.user_id AS "toUserId",
            tu.name AS "toUserName",
            tu.email AS "toUserEmail",
            tu.client_ref AS "toClientRef",
+           tu.display_currency AS "toUserDisplayCurrency",
            p.name AS "payeeName",
            rev.id AS "reversedByTransactionId",
            (SELECT apr.id FROM admin_posting_requests apr

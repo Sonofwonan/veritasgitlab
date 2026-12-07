@@ -64,6 +64,7 @@ export const accounts = pgTable("accounts", {
   ownershipStructure: text("ownership_structure"),
   displayName: text("display_name"),
   balance: numeric("balance").notNull().default("0"),
+  currency: text("currency", { enum: BALANCE_CURRENCIES }),
   isHiddenFromClient: boolean("is_hidden_from_client").notNull().default(false),
   isFrozen: boolean("is_frozen").notNull().default(false),
   blockOutgoingTransfers: boolean("block_outgoing_transfers").notNull().default(false),

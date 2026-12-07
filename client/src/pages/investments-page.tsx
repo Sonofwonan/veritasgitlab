@@ -1,7 +1,7 @@
 import { useInvestments, useAccounts, useBuyInvestment, useSellInvestment } from "@/hooks/use-finances";
 import { DEFAULT_ETF_SYMBOLS, DEFAULT_STOCK_SYMBOLS } from "@shared/market";
 import { accountLabel } from "@shared/account-display";
-import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountCurrency, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { LayoutShell } from "@/components/layout-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,7 +24,7 @@ import { LiveMarketPanel } from "@/components/market/live-market-panel";
 import { formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { validatePositiveAmount } from "@shared/banking-validation";
-import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
+import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
 
 const STOCKS = [...DEFAULT_STOCK_SYMBOLS];
 const ETFS = [...DEFAULT_ETF_SYMBOLS];
@@ -88,17 +88,31 @@ export default function InvestmentsPage() {
 
   const clientCurrency = clientBalanceCurrency(user);
   const liveValuationEnabled = resolveEffectiveLiveValuation(platform, features);
-  const formatVal = (v: any) => (features.forceHideBalances ? "••••••" : formatBalance(v, clientCurrency));
+  const formatVal = (v: any, curr: BalanceCurrency = clientCurrency) =>
+    features.forceHideBalances ? "••••••" : formatBalance(v, curr);
+
+  const accountById = useMemo(
+    () => new Map((accounts || []).map((a) => [a.id, a])),
+    [accounts],
+  );
+  const accountCurrencies = useMemo(
+    () => Array.from(new Set((accounts || []).map((a) => accountCurrency(a, user)))),
+    [accounts, user],
+  );
+  const hasMixedCurrencies = useMemo(
+    () => accountCurrencies.some((c) => c !== clientCurrency),
+    [accountCurrencies, clientCurrency],
+  );
 
   const watchlistSymbols = useMemo(() => {
     const held = (investments ?? []).map((inv) => inv.symbol.toUpperCase());
-    const fx = fxSymbolsNeededForCurrency(clientCurrency);
+    const fx = fxSymbolsNeededForCurrency(clientCurrency, accountCurrencies);
     return Array.from(new Set([...STOCKS, ...ETFS, ...held, ...fx]));
-  }, [investments, clientCurrency]);
+  }, [investments, clientCurrency, accountCurrencies]);
 
   const liveQuotesQuery = useLiveMarketQuotes(
     watchlistSymbols,
-    Boolean(user && features.canViewInvestments && !needsInitialDeposit && (features.canViewMarketWatch || liveValuationEnabled)),
+    Boolean(user && features.canViewInvestments && !needsInitialDeposit && (hasMixedCurrencies || features.canViewMarketWatch || liveValuationEnabled)),
   );
 
   const liveQuoteMap = useMemo(() => {
@@ -115,15 +129,17 @@ export default function InvestmentsPage() {
     let costTotal = 0;
     let hasLive = false;
     for (const inv of rows) {
-      const val = evaluateHoldingValuation(inv, liveQuoteMap, clientCurrency, liveValuationEnabled);
-      marketTotal += val.marketValue;
-      costTotal += val.costBasis;
+      const hCurr = accountCurrency(accountById.get(inv.accountId), user);
+      const val = evaluateHoldingValuation(inv, liveQuoteMap, hCurr, liveValuationEnabled);
+      const fx = hCurr === clientCurrency ? 1 : (resolveClientFxFactor(hCurr, clientCurrency, liveQuoteMap) ?? 1);
+      marketTotal += val.marketValue * fx;
+      costTotal += val.costBasis * fx;
       if (val.isLive) hasLive = true;
     }
     const totalGain = marketTotal - costTotal;
     const totalGainPercent = costTotal > 0 ? (totalGain / costTotal) * 100 : null;
     return { marketTotal, costTotal, totalGain, totalGainPercent, hasLive };
-  }, [investments, liveQuoteMap, clientCurrency, liveValuationEnabled]);
+  }, [investments, accountById, user, liveQuoteMap, clientCurrency, liveValuationEnabled]);
 
   // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
@@ -150,12 +166,14 @@ export default function InvestmentsPage() {
     () => investmentAccounts.find((a) => String(a.id) === selectedAccount) || null,
     [investmentAccounts, selectedAccount],
   );
+  const stockAccCurrency = selectedStockAccObj ? accountCurrency(selectedStockAccObj, user) : clientCurrency;
   const stockAccTradingBlocked = Boolean((selectedStockAccObj as any)?.isFrozen || (selectedStockAccObj as any)?.blockTrading);
 
   const selectedEtfAccObj = useMemo(
     () => investmentAccounts.find((a) => String(a.id) === etfAccount) || null,
     [investmentAccounts, etfAccount],
   );
+  const etfAccCurrency = selectedEtfAccObj ? accountCurrency(selectedEtfAccObj, user) : clientCurrency;
   const etfAccTradingBlocked = Boolean((selectedEtfAccObj as any)?.isFrozen || (selectedEtfAccObj as any)?.blockTrading);
 
   const handleBuy = () => {
@@ -180,7 +198,7 @@ export default function InvestmentsPage() {
       amount: amount
     }, {
       onSuccess: () => {
-        toast({ title: "Purchase Successful", description: `Bought ${formatVal(amount)} of ${selectedSymbol}` });
+        toast({ title: "Purchase Successful", description: `Bought ${formatVal(amount, stockAccCurrency)} of ${selectedSymbol}` });
         setAmount("");
       },
       onError: (err) => {
@@ -244,7 +262,7 @@ export default function InvestmentsPage() {
       },
       {
         onSuccess: () => {
-          toast({ title: "Purchase Successful", description: `Bought ${formatVal(etfAmount)} of ${selectedETF}` });
+          toast({ title: "Purchase Successful", description: `Bought ${formatVal(etfAmount, etfAccCurrency)} of ${selectedETF}` });
           setEtfAmount("");
         },
         onError: (err) => {
@@ -386,11 +404,14 @@ export default function InvestmentsPage() {
                             <SelectValue placeholder="Select Account" />
                           </SelectTrigger>
                           <SelectContent>
-                            {investmentAccounts.map(a => (
-                              <SelectItem key={a.id} value={a.id.toString()}>
-                                {accountLabel(a)} ({formatVal(a.balance)})
-                              </SelectItem>
-                            ))}
+                            {investmentAccounts.map(a => {
+                              const acctCurr = accountCurrency(a, user);
+                              return (
+                                <SelectItem key={a.id} value={a.id.toString()}>
+                                  {accountLabel(a)} ({formatVal(a.balance, acctCurr)})
+                                </SelectItem>
+                              );
+                            })}
                           </SelectContent>
                         </Select>
                       </div>
@@ -410,7 +431,7 @@ export default function InvestmentsPage() {
                         {canBuy && (
                         <TabsContent value="buy" className="space-y-4">
                           <div className="space-y-1.5">
-                            <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Amount</Label>
+                            <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Amount ({stockAccCurrency})</Label>
                             <Input
                               type="number"
                               placeholder="0.00"
@@ -420,7 +441,7 @@ export default function InvestmentsPage() {
                             />
                             {features.maxTradeAmount !== null && (
                               <p className="text-[11px] text-slate-600 dark:text-muted-foreground">
-                                Max single order: {formatBalance(features.maxTradeAmount, clientCurrency)}
+                                Max single order: {formatBalance(features.maxTradeAmount, stockAccCurrency)}
                               </p>
                             )}
                           </div>
@@ -508,13 +529,14 @@ export default function InvestmentsPage() {
                               <TableHead className="text-xs text-right">Shares</TableHead>
                               <TableHead className="text-xs text-right">Avg Price</TableHead>
                               <TableHead className="text-xs text-right">Live Quote</TableHead>
-                              <TableHead className="text-xs text-right">Mark Price ({clientCurrency})</TableHead>
-                              <TableHead className="text-xs text-right">Market Value ({clientCurrency})</TableHead>
+                              <TableHead className="text-xs text-right">{hasMixedCurrencies ? "Mark Price" : `Mark Price (${clientCurrency})`}</TableHead>
+                              <TableHead className="text-xs text-right">{hasMixedCurrencies ? "Market Value" : `Market Value (${clientCurrency})`}</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
                             {investments.map((inv) => {
-                              const valuation = evaluateHoldingValuation(inv, liveQuoteMap, clientCurrency, liveValuationEnabled);
+                              const holdingCurr = accountCurrency(accountById.get(inv.accountId), user);
+                              const valuation = evaluateHoldingValuation(inv, liveQuoteMap, holdingCurr, liveValuationEnabled);
                               const liveQuote = valuation.quote ?? liveQuoteMap.get(inv.symbol.toUpperCase());
                               const up = (liveQuote?.changePercent ?? 0) >= 0;
                               const pnlUp = (valuation.gainLoss ?? 0) >= 0;
@@ -525,8 +547,13 @@ export default function InvestmentsPage() {
                                   onClick={() => setChartSymbol(inv.symbol.toUpperCase())}
                                 >
                                   <TableCell className="font-semibold text-slate-900 dark:text-foreground">
-                                    <div className="inline-flex items-center gap-1.5">
+                                    <div className="inline-flex items-center gap-1.5 flex-wrap">
                                       <span>{inv.symbol}</span>
+                                      {holdingCurr !== clientCurrency && (
+                                        <span className="text-[10px] font-mono font-medium text-slate-500 dark:text-muted-foreground">
+                                          {holdingCurr}
+                                        </span>
+                                      )}
                                       {valuation.isLive && (
                                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                                           Live
@@ -535,7 +562,7 @@ export default function InvestmentsPage() {
                                     </div>
                                   </TableCell>
                                   <TableCell className="text-right font-sans text-xs tabular-nums">{features.forceHideBalances ? "••••" : Number(inv.shares).toFixed(4)}</TableCell>
-                                  <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice, clientCurrency)}</TableCell>
+                                  <TableCell className="text-right text-xs tabular-nums">{formatBalance(inv.purchasePrice, holdingCurr)}</TableCell>
                                   <TableCell className="text-right font-mono text-xs tabular-nums">
                                     {liveQuote ? (
                                       <div className="inline-flex flex-col items-end">
@@ -549,14 +576,14 @@ export default function InvestmentsPage() {
                                     ) : "—"}
                                   </TableCell>
                                   <TableCell className="text-right text-xs tabular-nums">
-                                    {formatBalance(valuation.unitPrice, clientCurrency)}
+                                    {formatBalance(valuation.unitPrice, holdingCurr)}
                                   </TableCell>
                                   <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
                                     <div className="inline-flex flex-col items-end">
-                                      <span>{formatVal(valuation.marketValue)}</span>
+                                      <span>{formatVal(valuation.marketValue, holdingCurr)}</span>
                                       {!features.forceHideBalances && valuation.isLive && valuation.gainLoss !== null && valuation.gainLossPercent !== null && (
                                         <span className={cn("text-[11px] font-mono", pnlUp ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
-                                          {pnlUp ? "+" : ""}{formatBalance(valuation.gainLoss, clientCurrency)} ({pnlUp ? "+" : ""}{valuation.gainLossPercent.toFixed(2)}%)
+                                          {pnlUp ? "+" : ""}{formatBalance(valuation.gainLoss, holdingCurr)} ({pnlUp ? "+" : ""}{valuation.gainLossPercent.toFixed(2)}%)
                                         </span>
                                       )}
                                     </div>
@@ -650,11 +677,14 @@ export default function InvestmentsPage() {
                             <SelectValue placeholder="Select Account" />
                           </SelectTrigger>
                           <SelectContent>
-                            {investmentAccounts.map(a => (
-                              <SelectItem key={a.id} value={a.id.toString()}>
-                                {accountLabel(a)} ({formatVal(a.balance)})
-                              </SelectItem>
-                            ))}
+                            {investmentAccounts.map(a => {
+                              const acctCurr = accountCurrency(a, user);
+                              return (
+                                <SelectItem key={a.id} value={a.id.toString()}>
+                                  {accountLabel(a)} ({formatVal(a.balance, acctCurr)})
+                                </SelectItem>
+                              );
+                            })}
                           </SelectContent>
                         </Select>
                       </div>
@@ -666,7 +696,7 @@ export default function InvestmentsPage() {
                       )}
 
                       <div>
-                        <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5 block">Invest Amount</Label>
+                        <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5 block">Invest Amount ({etfAccCurrency})</Label>
                         <Input
                           type="number"
                           placeholder="0.00"
@@ -676,7 +706,7 @@ export default function InvestmentsPage() {
                         />
                         {features.maxTradeAmount !== null && (
                           <p className="mt-1 text-[11px] text-slate-600 dark:text-muted-foreground">
-                            Max single order: {formatBalance(features.maxTradeAmount, clientCurrency)}
+                            Max single order: {formatBalance(features.maxTradeAmount, etfAccCurrency)}
                           </p>
                         )}
                       </div>
@@ -770,10 +800,16 @@ export default function InvestmentsPage() {
                     <TableBody>
                       {investmentAccounts.map(a => {
                         const balance = Number(a.balance);
+                        const acctCurr = accountCurrency(a, user);
                         return (
                           <TableRow key={a.id} className="border-slate-100 dark:border-border/50">
-                            <TableCell className="text-sm font-medium text-slate-900 dark:text-foreground">{accountLabel(a)}</TableCell>
-                            <TableCell className="text-right font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">{formatVal(balance)}</TableCell>
+                            <TableCell className="text-sm font-medium text-slate-900 dark:text-foreground">
+                              {accountLabel(a)}
+                              {acctCurr !== clientCurrency && (
+                                <span className="ml-2 text-xs font-mono text-slate-500 dark:text-muted-foreground">{acctCurr}</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">{formatVal(balance, acctCurr)}</TableCell>
                           </TableRow>
                         );
                       })}

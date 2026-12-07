@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Search, ArrowLeftRight, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { clientBalanceCurrency, formatBalance, transactionDescription } from "@shared/balance-currency";
+import { accountCurrency, clientBalanceCurrency, formatBalance, transactionDescription } from "@shared/balance-currency";
 import { accountLabel, transactionDate, type CashPosting } from "@shared/account-display";
 import { TransactionAmountBalance } from "@/components/transaction-amount-balance";
 
@@ -203,7 +203,11 @@ export default function TransactionsPage() {
                     : fromAccount || toAccount
                       ? accountLabel((fromAccount || toAccount)!)
                       : "Account details unavailable";
-                  const description = transactionDescription(transaction.description, currency, transaction.transactionType);
+                  const relevantAccount = accountFilter !== "all"
+                    ? (fromAccount?.id === Number(accountFilter) ? fromAccount : toAccount)
+                    : (fromAccount ?? toAccount);
+                  const rowCurrency = accountCurrency(relevantAccount, user);
+                  const description = transactionDescription(transaction.description, rowCurrency, transaction.transactionType);
                   const formattedDate = transaction.createdAt ? transactionDate(transaction.createdAt) : "Date unavailable";
                   const isPending = transaction.status === "pending";
                   return (
@@ -258,8 +262,8 @@ export default function TransactionsPage() {
 
                       <div className="flex min-w-0 shrink-0 flex-col items-end text-right">
                         <TransactionAmountBalance
-                          amount={features.forceHideBalances ? "••••••" : `${amountPrefix}${formatBalance(transaction.amount, currency)}`}
-                          currency={currency}
+                          amount={features.forceHideBalances ? "••••••" : `${amountPrefix}${formatBalance(transaction.amount, rowCurrency)}`}
+                          currency={rowCurrency}
                           postings={features.forceHideBalances ? [] : (transaction.cashPostings || []).filter(posting =>
                             accountFilter === "all" || posting.accountId === Number(accountFilter)
                           )}

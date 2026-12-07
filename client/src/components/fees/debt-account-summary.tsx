@@ -1,5 +1,5 @@
 import type { ClientFeeSummary } from "@shared/fees";
-import { formatBalance, type BalanceCurrency } from "@shared/balance-currency";
+import { accountCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { accountLabel, maskAccountNumber } from "@shared/account-display";
 
 type DebtAccount = {
@@ -8,6 +8,7 @@ type DebtAccount = {
   displayName?: string | null;
   accountNumber?: string | null;
   balance?: string | number | null;
+  currency?: string | null;
 };
 
 type DebtAccountSummaryProps = {
@@ -149,9 +150,10 @@ export function DebtAccountSummary({
       </div>
       <div className="divide-y divide-slate-100 dark:divide-border/50">
         {owingAccounts.map(({ account, amount, known }) => {
-          const displayedAmount = amount === null ? null : variant === "accounts" ? amount : amount === 0 ? 0 : -amount;
-          const amountLabel = hidden ? MASKED_AMOUNT : known && displayedAmount !== null ? formatBalance(displayedAmount, currency) : "Unavailable";
           const record = accounts?.find(item => item.id === account.accountId);
+          const rowCurrency = accountCurrency(record, { displayCurrency: currency });
+          const displayedAmount = amount === null ? null : variant === "accounts" ? amount : amount === 0 ? 0 : -amount;
+          const amountLabel = hidden ? MASKED_AMOUNT : known && displayedAmount !== null ? formatBalance(displayedAmount, rowCurrency) : "Unavailable";
           const maskedNumber = record?.accountNumber ? maskAccountNumber(record.accountNumber) : "Account number unavailable";
           return (
             <article

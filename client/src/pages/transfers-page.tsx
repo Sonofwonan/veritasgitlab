@@ -48,6 +48,7 @@ import { accountLabel, maskAccountNumber, transactionDate } from "@shared/accoun
 import {
   BALANCE_CURRENCIES,
   BALANCE_CURRENCY_INFO,
+  accountCurrency,
   clientBalanceCurrency,
   formatBalance,
   isBalanceCurrency,
@@ -219,7 +220,14 @@ export default function TransfersPage() {
     () => visibleAccounts.find((a: any) => String(a.id) === wireSourceId) || null,
     [visibleAccounts, wireSourceId],
   );
+  const wireSourceCurrency = selectedWireSource ? accountCurrency(selectedWireSource, user) : displayCurrency;
   const wireSourceBlocked = Boolean((selectedWireSource as any)?.isFrozen || (selectedWireSource as any)?.blockOutgoingTransfers);
+
+  const selectedDepositAccount = useMemo(
+    () => visibleAccounts.find((a: any) => String(a.id) === depositAccountId) || visibleAccounts[0] || null,
+    [visibleAccounts, depositAccountId],
+  );
+  const depositCurrency = selectedDepositAccount ? accountCurrency(selectedDepositAccount, user) : displayCurrency;
 
   const selectedInternalFrom = useMemo(
     () => visibleAccounts.find((a: any) => String(a.id) === internalFromId) || null,
@@ -229,6 +237,8 @@ export default function TransfersPage() {
     () => visibleAccounts.find((a: any) => String(a.id) === internalToId) || null,
     [visibleAccounts, internalToId],
   );
+  const internalFromCurrency = selectedInternalFrom ? accountCurrency(selectedInternalFrom, user) : displayCurrency;
+  const internalToCurrency = selectedInternalTo ? accountCurrency(selectedInternalTo, user) : displayCurrency;
   const internalFromBlocked = Boolean((selectedInternalFrom as any)?.isFrozen || (selectedInternalFrom as any)?.blockOutgoingTransfers);
   const internalToFrozen = Boolean((selectedInternalTo as any)?.isFrozen);
 
@@ -240,11 +250,11 @@ export default function TransfersPage() {
   // Sync wire settlement currency only for international wires
   useEffect(() => {
     if (wireType === "domestic") {
-      setWireTargetCurrency(displayCurrency);
+      setWireTargetCurrency(wireSourceCurrency);
     } else if (selectedPayee && isBalanceCurrency(selectedPayee.currency)) {
       setWireTargetCurrency(selectedPayee.currency);
     }
-  }, [wireType, selectedPayee, displayCurrency]);
+  }, [wireType, selectedPayee, wireSourceCurrency]);
 
   const wireHistory = useMemo(
     () =>
@@ -276,8 +286,8 @@ export default function TransfersPage() {
     return map;
   }, [accounts]);
 
-  const displayAmount = (val: unknown) =>
-    features.forceHideBalances ? "••••••" : formatBalance(val as any, displayCurrency);
+  const displayAmount = (val: unknown, curr: BalanceCurrency = displayCurrency) =>
+    features.forceHideBalances ? "••••••" : formatBalance(val as any, curr);
 
   const selectTab = (tab: TransferTab) => {
     if (needsInitialDeposit && tab !== "deposit") {
@@ -436,7 +446,7 @@ export default function TransfersPage() {
         payeeId: Number(wirePayeeId),
         amount: wireAmount.trim(),
         wireType,
-        targetCurrency: wireType === "domestic" ? displayCurrency : wireTargetCurrency,
+        targetCurrency: wireType === "domestic" ? wireSourceCurrency : wireTargetCurrency,
         reference: wireReference.trim() || undefined,
         description: wireDescription.trim() || undefined,
       });
@@ -678,7 +688,7 @@ export default function TransfersPage() {
                           <option value="">Select account</option>
                           {visibleAccounts.map(acc => (
                             <option key={acc.id} value={acc.id}>
-                              {accountLabel(acc)} ({displayAmount(acc.balance)})
+                              {accountLabel(acc)} ({displayAmount(acc.balance, accountCurrency(acc, user))})
                             </option>
                           ))}
                         </select>
@@ -786,7 +796,7 @@ export default function TransfersPage() {
 
                       <div className="space-y-1.5">
                         <label htmlFor="wire-amount" className={labelClass}>
-                          Amount ({displayCurrency})
+                          Amount ({wireSourceCurrency})
                         </label>
                         <Input
                           id="wire-amount"
@@ -801,7 +811,7 @@ export default function TransfersPage() {
                         />
                         {features.dailyWireLimit !== null && (
                           <p className="text-xs text-slate-600 dark:text-muted-foreground">
-                            Per-wire limit: {formatBalance(features.dailyWireLimit, displayCurrency)}
+                            Per-wire limit: {formatBalance(features.dailyWireLimit, wireSourceCurrency)}
                           </p>
                         )}
                       </div>
@@ -945,7 +955,10 @@ export default function TransfersPage() {
                   <p className="text-xs text-slate-500 dark:text-muted-foreground py-8 text-center">No wire transfers yet.</p>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-border/60">
-                    {wireHistory.map((t: any) => (
+                    {wireHistory.map((t: any) => {
+                      const srcAcc = accountById.get(t.fromAccountId);
+                      const rowCurr = accountCurrency(srcAcc, user);
+                      return (
                       <div key={t.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2" data-testid={`wire-history-row-${t.id}`}>
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
@@ -959,10 +972,11 @@ export default function TransfersPage() {
                           </p>
                         </div>
                         <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
-                          {displayAmount(t.amount)}
+                          {displayAmount(t.amount, rowCurr)}
                         </p>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>
@@ -1110,7 +1124,7 @@ export default function TransfersPage() {
                           >
                             {visibleAccounts.map(acc => (
                               <option key={acc.id} value={acc.id}>
-                                {accountLabel(acc)} ({displayAmount(acc.balance)})
+                                {accountLabel(acc)} ({displayAmount(acc.balance, accountCurrency(acc, user))})
                               </option>
                             ))}
                           </select>
@@ -1152,7 +1166,7 @@ export default function TransfersPage() {
 
                       <div className="space-y-1.5">
                         <label htmlFor="deposit-amount" className={labelClass}>
-                          Amount ({displayCurrency})
+                          Amount ({depositCurrency})
                         </label>
                         <Input
                           id="deposit-amount"
@@ -1208,6 +1222,7 @@ export default function TransfersPage() {
                   <div className="divide-y divide-slate-100 dark:divide-border/60">
                     {depositHistory.map((t: any) => {
                       const dest = accountById.get(t.toAccountId);
+                      const destCurr = accountCurrency(dest, user);
                       return (
                         <div key={t.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2" data-testid={`deposit-history-row-${t.id}`}>
                           <div className="min-w-0 space-y-0.5">
@@ -1222,7 +1237,7 @@ export default function TransfersPage() {
                             </p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
-                            {features.forceHideBalances ? "••••••" : `+${formatBalance(t.amount, displayCurrency)}`}
+                            {features.forceHideBalances ? "••••••" : `+${formatBalance(t.amount, destCurr)}`}
                           </p>
                         </div>
                       );
@@ -1270,7 +1285,7 @@ export default function TransfersPage() {
                         >
                           {visibleAccounts.map(acc => (
                             <option key={acc.id} value={acc.id}>
-                              {accountLabel(acc)} ({displayAmount(acc.balance)})
+                              {accountLabel(acc)} ({displayAmount(acc.balance, accountCurrency(acc, user))})
                             </option>
                           ))}
                         </select>
@@ -1290,7 +1305,7 @@ export default function TransfersPage() {
                         >
                           {visibleAccounts.map(acc => (
                             <option key={acc.id} value={acc.id}>
-                              {accountLabel(acc)} ({displayAmount(acc.balance)})
+                              {accountLabel(acc)} ({displayAmount(acc.balance, accountCurrency(acc, user))})
                             </option>
                           ))}
                         </select>
@@ -1298,7 +1313,7 @@ export default function TransfersPage() {
 
                       <div className="space-y-1.5">
                         <label htmlFor="internal-amount" className={labelClass}>
-                          Amount ({displayCurrency})
+                          Amount ({internalFromCurrency})
                         </label>
                         <Input
                           id="internal-amount"
@@ -1313,6 +1328,12 @@ export default function TransfersPage() {
                         />
                       </div>
                     </div>
+
+                    {internalFromId && internalToId && internalFromId !== internalToId && internalFromCurrency !== internalToCurrency && (
+                      <div className="rounded-md border border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-900 dark:text-sky-200">
+                        Cross-currency transfer: funds will be debited in <span className="font-mono font-semibold">{internalFromCurrency}</span> and credited in <span className="font-mono font-semibold">{internalToCurrency}</span> using the live FX rate.
+                      </div>
+                    )}
 
                     {(internalFromBlocked || internalToFrozen) && (
                       <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -1355,6 +1376,7 @@ export default function TransfersPage() {
                     {internalHistory.map((t: any) => {
                       const fromAcc = accountById.get(t.fromAccountId);
                       const toAcc = accountById.get(t.toAccountId);
+                      const rowCurr = accountCurrency(fromAcc ?? toAcc, user);
                       return (
                         <div key={t.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                           <div className="min-w-0 space-y-0.5">
@@ -1368,7 +1390,7 @@ export default function TransfersPage() {
                             <p className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">{transactionDate(t.createdAt, true)}</p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
-                            {displayAmount(t.amount)}
+                            {displayAmount(t.amount, rowCurr)}
                           </p>
                         </div>
                       );

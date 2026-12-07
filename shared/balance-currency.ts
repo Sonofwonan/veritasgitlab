@@ -68,6 +68,20 @@ export function clientBalanceCurrency(user?: { displayCurrency?: string | null }
   throw new Error("Unsupported balance display currency");
 }
 
+export function accountHasCurrencyOverride(account?: { currency?: string | null } | null): boolean {
+  return Boolean(account?.currency && isBalanceCurrency(account.currency));
+}
+
+export function accountCurrency(
+  account?: { currency?: string | null } | null,
+  user?: { displayCurrency?: string | null } | null,
+): BalanceCurrency {
+  if (account?.currency && isBalanceCurrency(account.currency)) {
+    return account.currency;
+  }
+  return clientBalanceCurrency(user);
+}
+
 export function balanceCurrencyLabel(currency: BalanceCurrency): string {
   if (currency === "GBP") return "£";
   if (currency === "CAD") return "CAD";

@@ -22,7 +22,8 @@ import {
   platformSettingsSchema,
   resolveEffectiveFeatures,
 } from "@shared/client-controls";
-import { BALANCE_CURRENCIES } from "@shared/balance-currency";
+import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency } from "@shared/balance-currency";
+import { fetchLiveFxRate } from "./market/live-market";
 import { enrollAccountMaintenanceIfConfigured } from "./fees/routes";
 import {
   addressSchema,
@@ -138,6 +139,7 @@ export async function ensureAdminControlTables(pool: Pool): Promise<void> {
   if (!hasDatabaseConfig) return;
   await pool.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS advisor_notes TEXT;
+    ALTER TABLE accounts ADD COLUMN IF NOT EXISTS currency TEXT;
 
     CREATE TABLE IF NOT EXISTS platform_settings (
       id INTEGER PRIMARY KEY DEFAULT 1,
@@ -1419,7 +1421,28 @@ export function registerAdminControlRoutes(
     }
   });
 
-  // ─── Admin Direct Account Create & Edit ─────────────────────────────────────
+  // ─── Admin Direct Account Create, Edit & Currency Switch ──────────────────
+  app.get("/api/admin/fx-rate", requireAdmin, async (req, res) => {
+    try {
+      const fromSchema = z.enum(BALANCE_CURRENCIES);
+      const toSchema = z.enum(BALANCE_CURRENCIES);
+      const from = fromSchema.parse(String(req.query.from ?? "").trim().toUpperCase());
+      const to = toSchema.parse(String(req.query.to ?? "").trim().toUpperCase());
+      const rate = await fetchLiveFxRate(from, to);
+      return res.json({
+        from,
+        to,
+        rate,
+        available: rate !== null && Number.isFinite(rate) && rate > 0,
+      });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: "Select valid source and target currencies" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to fetch live FX rate" });
+    }
+  });
+
   app.post("/api/admin/users/:id/accounts", requireAdmin, async (req, res) => {
     const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
     if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
@@ -1429,6 +1452,7 @@ export function registerAdminControlRoutes(
         .object({
           accountType: z.enum(ACCOUNT_TYPES),
           displayName: z.string().trim().max(100).optional().nullable(),
+          currency: z.enum(BALANCE_CURRENCIES).nullable().optional(),
           isDemo: z.boolean().default(false),
         })
         .strict()
@@ -1442,6 +1466,7 @@ export function registerAdminControlRoutes(
           accountType: input.accountType,
           displayName: input.displayName || null,
           balance: "0.00",
+          currency: input.currency ?? null,
           isDemo: input.isDemo,
           createdAt: new Date().toISOString(),
         };
@@ -1459,18 +1484,18 @@ export function registerAdminControlRoutes(
         acctNum = generateNumericAccountNumber();
       }
       const { rows: [account] } = await pool.query(
-        `INSERT INTO accounts (user_id, account_number, account_type, display_name, balance, is_demo)
-         VALUES ($1, $2, $3, $4, '0', $5)
+        `INSERT INTO accounts (user_id, account_number, account_type, display_name, balance, currency, is_demo)
+         VALUES ($1, $2, $3, $4, '0', $5, $6)
          RETURNING id, account_number AS "accountNumber", user_id AS "userId",
                    account_type AS "accountType", display_name AS "displayName",
-                   balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
-        [userId, acctNum, input.accountType, input.displayName || null, input.isDemo],
+                   balance::text AS balance, currency, is_demo AS "isDemo", created_at AS "createdAt"`,
+        [userId, acctNum, input.accountType, input.displayName || null, input.currency ?? null, input.isDemo],
       );
       await enrollAccountMaintenanceIfConfigured(account.id);
       const { rows: [refreshedAccount] } = await pool.query(
         `SELECT id, account_number AS "accountNumber", user_id AS "userId",
                 account_type AS "accountType", display_name AS "displayName",
-                balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"
+                balance::text AS balance, currency, is_demo AS "isDemo", created_at AS "createdAt"
          FROM accounts WHERE id = $1`,
         [account.id],
       );
@@ -1492,6 +1517,7 @@ export function registerAdminControlRoutes(
         .object({
           accountType: z.enum(ACCOUNT_TYPES).optional(),
           displayName: z.string().trim().max(100).nullable().optional(),
+          currency: z.enum(BALANCE_CURRENCIES).nullable().optional(),
           isDemo: z.boolean().optional(),
         })
         .strict()
@@ -1508,6 +1534,7 @@ export function registerAdminControlRoutes(
       const updates: Record<string, any> = {};
       if (input.accountType !== undefined) updates.accountType = input.accountType;
       if (input.displayName !== undefined) updates.displayName = input.displayName || null;
+      if (input.currency !== undefined) updates.currency = input.currency ?? null;
       if (input.isDemo !== undefined) updates.isDemo = input.isDemo;
 
       const [updated] = await db.update(accounts).set(updates).where(eq(accounts.id, accountId)).returning();
@@ -1518,6 +1545,235 @@ export function registerAdminControlRoutes(
         return res.status(400).json({ message: err.errors[0]?.message || "Invalid account updates" });
       }
       return res.status(500).json({ message: err?.message || "Failed to update account" });
+    }
+  });
+
+  app.patch("/api/admin/accounts/:id/currency", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().max(2147483647).safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid account ID" });
+    const accountId = parsedId.data;
+    try {
+      const input = z
+        .object({
+          currency: z.enum(BALANCE_CURRENCIES).nullable(),
+          mode: z.enum(["relabel", "convert"]).default("relabel"),
+          customRate: z.union([z.number(), z.string()]).optional().nullable(),
+          convertHoldings: z.boolean().optional().default(true),
+          reason: z.string().trim().max(300).optional(),
+        })
+        .strict()
+        .parse(req.body);
+
+      const parsePositiveRate = (raw: number | string | null | undefined): number | null => {
+        if (raw === null || raw === undefined || String(raw).trim() === "") return null;
+        const n = typeof raw === "number" ? raw : Number(String(raw).trim());
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error("FX conversion rate must be a positive number");
+        }
+        return n;
+      };
+
+      const manualRate = parsePositiveRate(input.customRate);
+      const actor = staffActorLabel(req);
+      const reasonText = input.reason?.trim() || "Admin switched account currency";
+
+      if (!hasDatabaseConfig) {
+        const existing = memoryAccountsFallback.get(accountId);
+        if (!existing) return res.status(404).json({ message: "Account not found" });
+        const ownerUser = memoryUsersFallback.get(Number(existing.userId));
+        const previousCurrency = accountCurrency(existing, ownerUser);
+        const targetCurrency = input.currency ?? clientBalanceCurrency(ownerUser);
+        const previousBalance = Number(existing.balance || 0).toFixed(2);
+
+        let fxRate: number | null = 1;
+        let newBalance = previousBalance;
+        if (input.mode === "convert" && previousCurrency !== targetCurrency) {
+          fxRate = manualRate ?? (await fetchLiveFxRate(previousCurrency, targetCurrency));
+          if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
+            return res.status(422).json({
+              message: `Live FX rate for ${previousCurrency}/${targetCurrency} is unavailable. Enter a custom FX rate or switch currency label only.`,
+            });
+          }
+          newBalance = (Number(existing.balance || 0) * fxRate).toFixed(2);
+          if (input.convertHoldings) {
+            for (const [invId, inv] of memoryInvestmentsFallback.entries()) {
+              if (Number(inv.accountId) === accountId) {
+                const nextPurchase = Math.max(0.0001, Number((Number(inv.purchasePrice || 0) * fxRate).toFixed(4)));
+                const nextCurrent = Math.max(0.0001, Number((Number(inv.currentPrice || inv.purchasePrice || 0) * fxRate).toFixed(4)));
+                memoryInvestmentsFallback.set(invId, {
+                  ...inv,
+                  purchasePrice: String(nextPurchase),
+                  currentPrice: String(nextCurrent),
+                });
+              }
+            }
+          }
+        }
+
+        const updated = {
+          ...existing,
+          currency: input.currency,
+          balance: newBalance,
+        };
+        memoryAccountsFallback.set(accountId, updated);
+        return res.json({
+          ok: true,
+          account: updated,
+          previousCurrency,
+          newCurrency: targetCurrency,
+          mode: input.mode,
+          fxRate,
+          previousBalance,
+          newBalance,
+        });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: [acc] } = await client.query(
+          `SELECT a.id, a.user_id AS "userId", a.account_number AS "accountNumber",
+                  a.account_type AS "accountType", a.display_name AS "displayName",
+                  a.balance::text AS balance, a.currency, a.is_demo AS "isDemo",
+                  u.display_currency AS "ownerDisplayCurrency", u.client_ref AS "clientRef"
+           FROM accounts a
+           LEFT JOIN users u ON u.id = a.user_id
+           WHERE a.id = $1
+           FOR UPDATE OF a`,
+          [accountId],
+        );
+        if (!acc) {
+          await client.query("ROLLBACK");
+          return res.status(404).json({ message: "Account not found" });
+        }
+
+        const ownerStub = { displayCurrency: acc.ownerDisplayCurrency };
+        const previousCurrency = accountCurrency(acc, ownerStub);
+        const targetCurrency = input.currency ?? clientBalanceCurrency(ownerStub);
+        const previousBalanceNum = Number(acc.balance || 0);
+        const previousBalance = previousBalanceNum.toFixed(2);
+
+        let fxRate: number | null = 1;
+        let newBalance = previousBalance;
+        let scaledHoldingsCount = 0;
+
+        if (input.mode === "convert" && previousCurrency !== targetCurrency) {
+          fxRate = manualRate ?? (await fetchLiveFxRate(previousCurrency, targetCurrency));
+          if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
+            await client.query("ROLLBACK");
+            return res.status(422).json({
+              message: `Live FX rate for ${previousCurrency}/${targetCurrency} is unavailable. Enter a custom FX rate or switch currency label only.`,
+            });
+          }
+          const convertedNum = previousBalanceNum * fxRate;
+          if (!Number.isFinite(convertedNum) || Math.abs(convertedNum) > 999_999_999_999) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ message: "Converted balance exceeds supported numeric bounds" });
+          }
+          newBalance = convertedNum.toFixed(2);
+
+          if (input.convertHoldings) {
+            const { rowCount } = await client.query(
+              `UPDATE investments
+               SET purchase_price = ROUND((purchase_price::numeric * $2::numeric), 4),
+                   current_price = CASE
+                     WHEN current_price IS NOT NULL THEN ROUND((current_price::numeric * $2::numeric), 4)
+                     ELSE NULL
+                   END
+               WHERE account_id = $1`,
+              [accountId, fxRate],
+            );
+            scaledHoldingsCount = rowCount ?? 0;
+          }
+        }
+
+        const { rows: [updated] } = await client.query(
+          `UPDATE accounts
+           SET currency = $2,
+               balance = $3::numeric
+           WHERE id = $1
+           RETURNING id, account_number AS "accountNumber", user_id AS "userId",
+                     account_type AS "accountType", display_name AS "displayName",
+                     balance::text AS balance, currency, is_demo AS "isDemo",
+                     is_hidden_from_client AS "isHiddenFromClient",
+                     is_frozen AS "isFrozen",
+                     block_outgoing_transfers AS "blockOutgoingTransfers",
+                     block_trading AS "blockTrading",
+                     status_note AS "statusNote",
+                     created_at AS "createdAt"`,
+          [accountId, input.currency, newBalance],
+        );
+
+        await audit(client, Number(acc.userId), "admin_account_currency_switched", {
+          req,
+          category: "admin_action",
+          severity: "warning",
+          actorType: "admin",
+          actorLabel: actor,
+          targetClientRef: acc.clientRef ?? null,
+          metadata: {
+            accountId,
+            accountNumber: acc.accountNumber,
+            previousCurrency,
+            newCurrency: targetCurrency,
+            explicitOverride: input.currency,
+            mode: input.mode,
+            fxRate,
+            previousBalance,
+            newBalance,
+            scaledHoldingsCount,
+            reason: reasonText,
+          },
+        });
+
+        await client.query("COMMIT");
+
+        await recordComplianceAudit({
+          req,
+          category: "admin_action",
+          action: "admin_account_currency_switched",
+          severity: "warning",
+          actorType: "admin",
+          actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+          actorLabel: actor,
+          targetUserId: Number(acc.userId),
+          targetClientRef: acc.clientRef || null,
+          metadata: {
+            accountId,
+            accountNumber: acc.accountNumber,
+            previousCurrency,
+            newCurrency: targetCurrency,
+            mode: input.mode,
+            fxRate,
+            previousBalance,
+            newBalance,
+            scaledHoldingsCount,
+            reason: reasonText,
+          },
+        });
+
+        return res.json({
+          ok: true,
+          account: updated,
+          previousCurrency,
+          newCurrency: targetCurrency,
+          mode: input.mode,
+          fxRate,
+          previousBalance,
+          newBalance,
+          scaledHoldingsCount,
+        });
+      } catch (txErr) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid currency switch request" });
+      }
+      return res.status(400).json({ message: err?.message || "Failed to switch account currency" });
     }
   });
 
@@ -1712,7 +1968,7 @@ export function registerAdminControlRoutes(
            WHERE id = $1
            RETURNING id, account_number AS "accountNumber", user_id AS "userId",
                      account_type AS "accountType", display_name AS "displayName",
-                     balance::text AS balance, is_demo AS "isDemo", created_at AS "createdAt"`,
+                     balance::text AS balance, currency, is_demo AS "isDemo", created_at AS "createdAt"`,
           [accountId, nextBalance],
         );
 

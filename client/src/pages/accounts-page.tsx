@@ -28,13 +28,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
-import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountCurrency, accountHasCurrencyOverride, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { InfoTip } from "@/components/ui/info-tip";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { validateEntityName } from "@shared/banking-validation";
 import { useLiveMarketQuotes } from "@/hooks/use-market";
-import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
+import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
 
 type AccountType = 'Brokerage Account' | 'Traditional IRA' | 'Roth IRA' |
   '401(k) / 403(b)' | '529 Savings Plan' | 'Trust Account';
@@ -133,19 +133,29 @@ export default function AccountsPage() {
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
   const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
   const liveValuationEnabled = resolveEffectiveLiveValuation(platform, features);
+  const visibleAccounts = (accounts || []).filter((a: any) => !a.isHiddenFromClient);
+  const accountById = new Map((accounts ?? []).map((a) => [a.id, a]));
+  const accountCurrencies = Array.from(new Set((accounts ?? []).map((a) => accountCurrency(a, user))));
+  const hasMixedCurrencies = accountCurrencies.some((c) => c !== currency);
+  const needsFx = hasMixedCurrencies || (liveValuationEnabled && (investments?.length ?? 0) > 0);
   const holdingSymbols = Array.from(
     new Set([
       ...(investments ?? []).map((h) => String(h.symbol || "").trim().toUpperCase()),
-      ...(liveValuationEnabled && (investments?.length ?? 0) > 0 ? fxSymbolsNeededForCurrency(currency) : []),
+      ...(needsFx ? fxSymbolsNeededForCurrency(currency, accountCurrencies) : []),
     ].filter(Boolean)),
   );
   const liveQuotesQuery = useLiveMarketQuotes(
     holdingSymbols,
-    Boolean(user && features.canViewInvestments && liveValuationEnabled && (investments?.length ?? 0) > 0),
+    Boolean(user && (hasMixedCurrencies || (features.canViewInvestments && liveValuationEnabled && (investments?.length ?? 0) > 0))),
   );
   const liveQuoteMap = new Map(
     (liveQuotesQuery.data?.quotes ?? []).map((q) => [q.symbol.toUpperCase(), q]),
   );
+  const toPortfolioCurrency = (value: number, fromCurr: BalanceCurrency) => {
+    if (fromCurr === currency) return value;
+    const factor = resolveClientFxFactor(fromCurr, currency, liveQuoteMap);
+    return factor !== null && Number.isFinite(factor) && factor > 0 ? value * factor : value;
+  };
 
   useEffect(() => {
     if (!features.canViewAccounts) {
@@ -180,12 +190,19 @@ export default function AccountsPage() {
       return t.toAccountId === primaryAccount?.id ? sum + amt : sum - amt;
     }, 0) || 0;
 
-  const cashTotal = accounts?.reduce((sum, account) => sum + Math.max(0, Number(account.balance)), 0) ?? 0;
-  const investTotal = investments?.reduce((sum, holding) =>
-    sum + evaluateHoldingValuation(holding, liveQuoteMap, currency, liveValuationEnabled).marketValue, 0) ?? 0;
+  const cashTotal = accounts?.reduce((sum, account) => {
+    const acctCurr = accountCurrency(account, user);
+    return sum + toPortfolioCurrency(Math.max(0, Number(account.balance)), acctCurr);
+  }, 0) ?? 0;
+  const investTotal = investments?.reduce((sum, holding) => {
+    const hCurr = accountCurrency(accountById.get(holding.accountId), user);
+    const val = evaluateHoldingValuation(holding, liveQuoteMap, hCurr, liveValuationEnabled).marketValue;
+    return sum + toPortfolioCurrency(val, hCurr);
+  }, 0) ?? 0;
   const cashUnavailable = accountsError || !accounts || accounts.some(account => !Number.isFinite(Number(account.balance)));
   const investmentsUnavailable = investmentsError || !investments || investments.some(holding =>
     !Number.isFinite(Number(holding.shares)) || Number(holding.shares) < 0 ||
+    !Number(holding.currentPrice ?? holding.purchasePrice) && Number(holding.currentPrice ?? holding.purchasePrice) !== 0 ? true :
     !Number.isFinite(Number(holding.currentPrice ?? holding.purchasePrice)) ||
     Number(holding.currentPrice ?? holding.purchasePrice) < 0) || !Number.isFinite(investTotal);
   const totalBalance = cashTotal + investTotal;
@@ -253,7 +270,6 @@ export default function AccountsPage() {
     );
   };
 
-  const visibleAccounts = (accounts || []).filter((a: any) => !a.isHiddenFromClient);
   const grouped = (Object.keys(CATEGORY_META) as (keyof typeof CATEGORY_META)[]).map(cat => ({
     cat,
     items: visibleAccounts.filter(a => categoryOf(a.accountType) === cat),
@@ -736,6 +752,8 @@ export default function AccountsPage() {
 
                 <div className="divide-y divide-slate-100 dark:divide-border/50">
                   {items.map((account) => {
+                    const acctCurr = accountCurrency(account, user);
+                    const acctFmt = (n: number) => balancesHidden ? '••••••' : formatBalance(n, acctCurr);
                     const isPending = account.id === primaryAccount?.id && pendingBalance !== 0;
                     const unpaidFees = Number(feeSummary.data?.accounts.find(item => item.accountId === account.id)?.unpaidTotal || 0);
                     return (
@@ -757,11 +775,17 @@ export default function AccountsPage() {
                           <p className="text-sm font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{accountLabel(account)}</p>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
                             <span className="font-mono">{maskAccountNumber(account.accountNumber)}</span>
+                            {(accountHasCurrencyOverride(account) || acctCurr !== currency) && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono font-medium text-slate-700 dark:text-foreground" data-testid={`account-currency-${account.id}`}>{acctCurr}</span>
+                              </>
+                            )}
                             {isPending && (
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span className="text-amber-800 dark:text-amber-300 font-medium">
-                                  Pending: {fmt(Math.abs(pendingBalance))}
+                                  Pending: {acctFmt(Math.abs(pendingBalance))}
                                 </span>
                               </>
                             )}
@@ -821,11 +845,11 @@ export default function AccountsPage() {
                               )}
                               data-testid={`balance-${account.id}`}
                             >
-                              {fmt(Number(account.balance))}
+                              {acctFmt(Number(account.balance))}
                             </p>
                             {unpaidFees > 0 && (
                               <p className="mt-0.5 text-xs text-rose-700 dark:text-rose-300 whitespace-nowrap">
-                                Unpaid fees <span className="font-sans font-medium tabular-nums" data-testid={`account-unpaid-fees-${account.id}`}>{fmt(unpaidFees)}</span>
+                                Unpaid fees <span className="font-sans font-medium tabular-nums" data-testid={`account-unpaid-fees-${account.id}`}>{acctFmt(unpaidFees)}</span>
                               </p>
                             )}
                           </div>

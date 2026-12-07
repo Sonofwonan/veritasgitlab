@@ -15,7 +15,7 @@ import { moneyToCents } from "@shared/fees";
 import { approvePayment, FundsAccessError, fundsAccess, fundsAccessGuard, registerDebtRestrictionNoticeRoutes } from "./funds-access";
 import { accountLabel } from "@shared/account-display";
 import { registerDisplayCurrencyRoutes } from "./display-currency";
-import { BALANCE_CURRENCIES, clientBalanceCurrency, isBalanceCurrency } from "@shared/balance-currency";
+import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency, isBalanceCurrency } from "@shared/balance-currency";
 import { MARKET_UNAVAILABLE } from "@shared/market";
 import {
   fetchLiveChart,
@@ -159,6 +159,7 @@ export async function registerRoutes(
         ADD COLUMN IF NOT EXISTS business_registration_id TEXT,
         ADD COLUMN IF NOT EXISTS contact_person TEXT;
       ALTER TABLE accounts
+        ADD COLUMN IF NOT EXISTS currency TEXT,
         ADD COLUMN IF NOT EXISTS is_hidden_from_client BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS block_outgoing_transfers BOOLEAN NOT NULL DEFAULT FALSE,
@@ -846,11 +847,31 @@ export async function registerRoutes(
         return res.status(403).json({ message: "Account transfers are currently disabled for your profile." });
       }
       
-      const transaction = await storage.transferFunds(fromAccountId, toAccountId, amount);
+      const isInternalTransfer = Boolean(destAccount && destAccount.userId === (req.user as User).id);
+      let fxConversion: { rate: number; creditedAmount: string; fromCurrency: string; toCurrency: string } | undefined;
+      if (isInternalTransfer) {
+        const fromCurr = accountCurrency(fromAccount, req.user as User);
+        const toCurr = accountCurrency(destAccount, req.user as User);
+        if (fromCurr !== toCurr) {
+          const fxRate = await fetchLiveFxRate(fromCurr, toCurr);
+          if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
+            return res.status(503).json({
+              message: `Live FX conversion rate for ${fromCurr}/${toCurr} is temporarily unavailable.`,
+            });
+          }
+          fxConversion = {
+            rate: fxRate,
+            creditedAmount: (Number(amount) * fxRate).toFixed(2),
+            fromCurrency: fromCurr,
+            toCurrency: toCurr,
+          };
+        }
+      }
+
+      const transaction = await storage.transferFunds(fromAccountId, toAccountId, amount, fxConversion);
       
       // Get destination account info and check if it's an external transfer
       const toAccount = destAccount;
-      const isInternalTransfer = toAccount && toAccount.userId === (req.user as User).id;
       
       // Only send notifications for external transfers, and set status to pending
       if (!isInternalTransfer && toAccount) {
@@ -911,13 +932,28 @@ export async function registerRoutes(
     }
 
     const controls = await getEffectiveClientControls(pool, user.id);
-    const targetCurrency = clientBalanceCurrency(user);
-    const synced = await syncHoldingsWithLiveMarket({
-      holdings: allInvestments,
-      targetCurrency,
-      enabled: resolveEffectiveLiveValuation(controls.platform, controls.features),
-      persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
-    });
+    const liveValuationEnabled = resolveEffectiveLiveValuation(controls.platform, controls.features);
+    const accountById = new Map(userAccounts.map((acc) => [acc.id, acc]));
+    const holdingsByCurrency = new Map<string, typeof allInvestments>();
+    for (const inv of allInvestments) {
+      const curr = accountCurrency(accountById.get(inv.accountId), user);
+      const list = holdingsByCurrency.get(curr) ?? [];
+      list.push(inv);
+      holdingsByCurrency.set(curr, list);
+    }
+    const syncedById = new Map<number, (typeof allInvestments)[number]>();
+    for (const [curr, group] of holdingsByCurrency.entries()) {
+      const syncedGroup = await syncHoldingsWithLiveMarket({
+        holdings: group,
+        targetCurrency: curr,
+        enabled: liveValuationEnabled,
+        persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
+      });
+      for (const item of syncedGroup) {
+        syncedById.set(item.id, item);
+      }
+    }
+    const synced = allInvestments.map((inv) => syncedById.get(inv.id) ?? inv);
 
     res.json(synced);
   });
@@ -949,7 +985,7 @@ export async function registerRoutes(
         });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
-      const targetCurrency = clientBalanceCurrency(user);
+      const targetCurrency = accountCurrency(account, user);
       const liveQuote = await fetchLiveQuote(normalizedSymbol);
       let liveConvertedPrice: number | null = null;
       if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
@@ -1009,7 +1045,7 @@ export async function registerRoutes(
         return res.status(403).json({ message: "Investment sales are disabled for your profile." });
       }
       const normalizedSymbol = symbol.trim().toUpperCase();
-      const targetCurrency = clientBalanceCurrency(user);
+      const targetCurrency = accountCurrency(account, user);
       const liveQuote = await fetchLiveQuote(normalizedSymbol);
       let liveConvertedPrice: number | null = null;
       if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
@@ -1126,11 +1162,13 @@ export async function registerRoutes(
               clientRef: users.clientRef,
               displayCurrency: users.displayCurrency,
             }).from(users).where(eq(users.id, acc.userId));
-            if (u) {
+              if (u) {
               userName = u.name;
               userEmail = u.email;
               userClientRef = u.clientRef ?? null;
-              displayCurrency = u.displayCurrency || "CAD";
+              displayCurrency = accountCurrency(acc, u);
+            } else {
+              displayCurrency = accountCurrency(acc, null);
             }
           }
         }
@@ -1399,12 +1437,10 @@ export async function registerRoutes(
           throw new Error("This beneficiary was declined and cannot receive wire transfers");
         }
 
-        const userDisplayCurrency = isBalanceCurrency((req.user as any)?.displayCurrency)
-          ? (req.user as any).displayCurrency
-          : "";
+        const accountWireCurrency = accountCurrency(acc, req.user as any);
         const scopeLabel = wireType === "international" ? "International SWIFT Wire" : "Domestic Wire";
         const currLabel = wireType === "domestic"
-          ? (targetCurrency || userDisplayCurrency)
+          ? (targetCurrency || accountWireCurrency)
           : (targetCurrency || payee.currency || "");
         const countryLabel = wireType === "international" && payee.country && payee.country !== "Domestic"
           ? ` · ${payee.country}`
@@ -2190,12 +2226,28 @@ export async function registerRoutes(
         getPlatformSettings(pool),
         getClientControlRecord(pool, userId),
       ]);
-      const userInvestments = await syncHoldingsWithLiveMarket({
-        holdings: rawUserInvestments,
-        targetCurrency: clientBalanceCurrency(userRow as any),
-        enabled: resolveEffectiveLiveValuation(platformCfg, clientCtrlRec.features),
-        persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
-      });
+      const liveAdminValuation = resolveEffectiveLiveValuation(platformCfg, clientCtrlRec.features);
+      const adminAccById = new Map(userAccounts.map((acc) => [acc.id, acc]));
+      const adminHoldingsByCurrency = new Map<string, typeof rawUserInvestments>();
+      for (const inv of rawUserInvestments) {
+        const curr = accountCurrency(adminAccById.get(inv.accountId), userRow as any);
+        const list = adminHoldingsByCurrency.get(curr) ?? [];
+        list.push(inv);
+        adminHoldingsByCurrency.set(curr, list);
+      }
+      const adminSyncedById = new Map<number, (typeof rawUserInvestments)[number]>();
+      for (const [curr, group] of adminHoldingsByCurrency.entries()) {
+        const syncedGroup = await syncHoldingsWithLiveMarket({
+          holdings: group,
+          targetCurrency: curr,
+          enabled: liveAdminValuation,
+          persistPrice: (id, price) => storage.updateInvestmentPrice(id, price),
+        });
+        for (const item of syncedGroup) {
+          adminSyncedById.set(item.id, item);
+        }
+      }
+      const userInvestments = rawUserInvestments.map((inv) => adminSyncedById.get(inv.id) ?? inv);
 
       const safeQuery = async <T = any>(sqlText: string, params: unknown[]): Promise<T[]> => {
         try {
@@ -2294,8 +2346,10 @@ export async function registerRoutes(
                       t.created_at AS "createdAt",
                       COALESCE(NULLIF(fa.display_name, ''), fa.account_type) AS "fromAccountLabel",
                       fa.account_number AS "fromAccountNumber",
+                      fa.currency AS "fromAccountCurrency",
                       COALESCE(NULLIF(ta.display_name, ''), ta.account_type) AS "toAccountLabel",
                       ta.account_number AS "toAccountNumber",
+                      ta.currency AS "toAccountCurrency",
                       p.name AS "payeeName",
                       (SELECT apr.id FROM admin_posting_requests apr
                          WHERE apr.posted_transaction_id = t.id

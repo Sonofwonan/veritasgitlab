@@ -12,6 +12,7 @@ export type CashPosting = {
   accountName: string;
   accountNumber: string;
   balanceAfter: string;
+  currency?: string | null;
 };
 
 export type TransactionWithCashPostings<T extends object = Record<string, unknown>> = T & {

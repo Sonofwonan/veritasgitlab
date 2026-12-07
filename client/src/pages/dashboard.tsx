@@ -12,7 +12,7 @@ import {
   TrendingUp, ArrowLeftRight, Clock, Info, ChevronRight, Landmark,
   BarChart3, Building2, Lock, Bell
 } from "lucide-react";
-import { transactionDescription, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountCurrency, accountHasCurrencyOverride, transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientAccountSnapshot } from "@/hooks/use-fees";
 import { DebtAccountSummary } from "@/components/fees/debt-account-summary";
@@ -23,7 +23,7 @@ import { InitialDepositBanner } from "@/components/initial-deposit-banner";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
-import { evaluateHoldingValuation, fxSymbolsNeededForCurrency } from "@/lib/live-valuation";
+import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
 import { useClientUnreadCounts } from "@/hooks/use-chat";
 
 const QUICK_ACTIONS = [
@@ -78,10 +78,13 @@ export default function DashboardPage() {
   );
   const isTransmitting = activeTransfer?.status === "transfer_out";
 
+  const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const accountCurrencies = Array.from(new Set(accounts.map((a) => accountCurrency(a, user))));
+  const hasMixedCurrencies = accountCurrencies.some((c) => c !== currency);
   const primaryAccount = accounts?.find(a => a.accountType === 'Brokerage Account') || accounts?.[0];
   const { data: primaryTransactions } = useAccountTransactions(primaryAccount?.id || 0);
   const { data: transactions, isLoading: txnLoading, isError: txnError } = usePortfolioTransactions();
-  const liveMarketSymbols = Array.from(
+  const baseMarketSymbols = Array.from(
     new Set([
       "^GSPC",
       "^IXIC",
@@ -90,21 +93,32 @@ export default function DashboardPage() {
       "AAPL",
       "SPY",
       ...(investments ?? []).map((inv: any) => String(inv.symbol || "").toUpperCase()),
-      ...(liveValuationEnabled ? fxSymbolsNeededForCurrency(currency) : []),
     ].filter(Boolean)),
   ).slice(0, 12);
+  const fxMarketSymbols = (liveValuationEnabled || hasMixedCurrencies)
+    ? fxSymbolsNeededForCurrency(currency, accountCurrencies)
+    : [];
+  const liveMarketSymbols = Array.from(new Set([...baseMarketSymbols, ...fxMarketSymbols]));
   const liveMarketQuery = useLiveMarketQuotes(
     liveMarketSymbols,
-    Boolean(user && features.canViewInvestments && (features.canViewMarketWatch || liveValuationEnabled)),
+    Boolean(user && (hasMixedCurrencies || (features.canViewInvestments && (features.canViewMarketWatch || liveValuationEnabled)))),
   );
   const liveQuoteMap = new Map(
     (liveMarketQuery.data?.quotes ?? []).map((q) => [q.symbol.toUpperCase(), q]),
   );
 
-  const fmt = (n: number | string) => features.forceHideBalances ? "••••••" : formatBalance(n, currency);
-  const investValue    = investments?.reduce((s, i) => s + evaluateHoldingValuation(i, liveQuoteMap, currency, liveValuationEnabled).marketValue, 0) ?? 0;
-  const cashTotal      = accounts?.reduce((s, a) => s + Math.max(0, Number(a.balance)), 0) ?? 0;
-  const overdraftTotal = accounts?.reduce((s, a) => s + Math.max(0, -Number(a.balance)), 0) ?? 0;
+  const fmt = (n: number | string, curr: BalanceCurrency = currency) => features.forceHideBalances ? "••••••" : formatBalance(n, curr);
+  const toPortfolioCurrency = (value: number, fromCurr: BalanceCurrency) => {
+    if (fromCurr === currency) return value;
+    const factor = resolveClientFxFactor(fromCurr, currency, liveQuoteMap);
+    return factor !== null && Number.isFinite(factor) && factor > 0 ? value * factor : value;
+  };
+  const investValue    = investments?.reduce((s, i) => {
+    const hCurr = accountCurrency(accountById.get(i.accountId), user);
+    return s + toPortfolioCurrency(evaluateHoldingValuation(i, liveQuoteMap, hCurr, liveValuationEnabled).marketValue, hCurr);
+  }, 0) ?? 0;
+  const cashTotal      = accounts?.reduce((s, a) => s + toPortfolioCurrency(Math.max(0, Number(a.balance)), accountCurrency(a, user)), 0) ?? 0;
+  const overdraftTotal = accounts?.reduce((s, a) => s + toPortfolioCurrency(Math.max(0, -Number(a.balance)), accountCurrency(a, user)), 0) ?? 0;
   const verifiedDebtAmount = (value: unknown): number | null => {
     if ((typeof value !== "string" && typeof value !== "number") || (typeof value === "string" && !value.trim())) return null;
     const parsed = Number(value);
@@ -115,7 +129,7 @@ export default function DashboardPage() {
     ? accounts && accounts.every(account =>
       (typeof account.balance === "string" ? account.balance.trim() !== "" : typeof account.balance === "number") &&
       Number.isFinite(Number(account.balance)))
-      ? accounts.reduce((sum, account) => sum + Math.max(0, -Number(account.balance)), 0)
+      ? accounts.reduce((sum, account) => sum + toPortfolioCurrency(Math.max(0, -Number(account.balance)), accountCurrency(account, user)), 0)
       : null
     : verifiedDebtAmount(feeSummary.data.totalOverdraft);
   const proposedTotalOwed = feeSummary.data?.totalOwed === undefined
@@ -138,6 +152,7 @@ export default function DashboardPage() {
   const cashLocked = access.blocked || Boolean(activeTransfer && ["approved", "liquidating", "transfer_out"].includes(activeTransfer.status));
   const investTotal    = investValue;
 
+  const primaryAccountCurrency = accountCurrency(primaryAccount, user);
   const pendingBalance = primaryTransactions?.filter(t => t.status === 'pending')
     .reduce((s, t) => t.toAccountId === primaryAccount?.id ? s + Number(t.amount) : s - Number(t.amount), 0) || 0;
 
@@ -185,10 +200,15 @@ export default function DashboardPage() {
                 REF: TXN-{selectedTxn?.id?.toString().padStart(6, '0')}
               </DialogDescription>
             </DialogHeader>
+            {(() => {
+              const txnOut = selectedTxn?.fromAccountId == null ? undefined : accountById.get(selectedTxn.fromAccountId);
+              const txnIn = selectedTxn?.toAccountId == null ? undefined : accountById.get(selectedTxn.toAccountId);
+              const selectedTxnCurr = accountCurrency(txnOut && txnIn ? txnOut : (txnIn || txnOut), user);
+              return (
             <div className="space-y-0 divide-y divide-slate-100 dark:divide-border py-2">
               {[
-                { label: 'Description', val: transactionDescription(selectedTxn?.description, currency, selectedTxn?.transactionType) },
-                { label: 'Amount', val: fmt(Number(selectedTxn?.amount)), accent: true },
+                { label: 'Description', val: transactionDescription(selectedTxn?.description, selectedTxnCurr, selectedTxn?.transactionType) },
+                { label: 'Amount', val: fmt(Number(selectedTxn?.amount), selectedTxnCurr), accent: true },
                 { label: 'Status', val: selectedTxn?.status, statusText: true },
                 { label: 'Type', val: selectedTxn?.transactionType ? transactionTypeLabel(selectedTxn.transactionType) : undefined },
                 { label: 'Date', val: selectedTxn?.createdAt && transactionDate(selectedTxn.createdAt, true) },
@@ -213,17 +233,22 @@ export default function DashboardPage() {
                   )}
                 </div>
               ))}
-              {(selectedTxn?.cashPostings as CashPosting[] | undefined)?.map(posting => (
+              {(selectedTxn?.cashPostings as CashPosting[] | undefined)?.map(posting => {
+                const postingCurr = accountCurrency({ currency: posting.currency }, { displayCurrency: selectedTxnCurr });
+                return (
                 <div key={posting.accountId} className="flex items-start justify-between gap-3 py-3 text-sm">
                   <span className="min-w-0 text-xs font-medium text-slate-500 dark:text-muted-foreground [overflow-wrap:anywhere]">
                     Balance after transaction · {posting.accountName}
                   </span>
                   <span className="shrink-0 font-sans font-semibold tabular-nums text-slate-900 dark:text-foreground">
-                    {fmt(posting.balanceAfter)}
+                    {fmt(posting.balanceAfter, postingCurr)}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
+              );
+            })()}
             {selectedTxn?.status === 'pending' && (
               <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md mb-2">
                 <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mb-0.5">Compliance Review</p>
@@ -414,7 +439,7 @@ export default function DashboardPage() {
                   : access.blocked
                     ? 'Contact your advisor'
                     : pendingBalance !== 0
-                      ? `${fmt(Math.abs(pendingBalance))} pending${cashLocked ? " · Transfer on hold" : ""}`
+                      ? `${fmt(Math.abs(pendingBalance), primaryAccountCurrency)} pending${cashLocked ? " · Transfer on hold" : ""}`
                       : cashLocked
                         ? 'Transfer on hold'
                         : 'Available now',
@@ -636,6 +661,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="divide-y divide-slate-100 dark:divide-border/50">
                         {group.items.map(acc => {
+                          const acctCurr = accountCurrency(acc, user);
                           const overdrawn = Number(acc.balance) < 0;
                           return (
                             <button
@@ -654,6 +680,9 @@ export default function DashboardPage() {
                                 </p>
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
                                   <span className="font-mono">{maskAccountNumber(acc.accountNumber)}</span>
+                                  {(accountHasCurrencyOverride(acc) || acctCurr !== currency) && (
+                                    <span className="font-mono font-medium text-slate-700 dark:text-foreground" data-testid={`dash-account-currency-${acc.id}`}>· {acctCurr}</span>
+                                  )}
                                   {(acc as any).isFrozen && (
                                     <span className="text-rose-700 dark:text-rose-300 font-medium">· Frozen</span>
                                   )}
@@ -676,7 +705,7 @@ export default function DashboardPage() {
                                   )}
                                   data-testid={`dash-account-balance-${acc.id}`}
                                 >
-                                  {fmt(acc.balance)}
+                                  {fmt(acc.balance, acctCurr)}
                                 </span>
                                 <ChevronRight className="w-4 h-4 shrink-0 text-slate-400 dark:text-muted-foreground/60 group-hover:text-[var(--site-brand)] dark:group-hover:text-foreground group-hover:translate-x-0.5 transition-all" />
                               </div>
@@ -732,6 +761,7 @@ export default function DashboardPage() {
                 const internal = Boolean(incomingAccount && outgoingAccount);
                 const isIn = Boolean(incomingAccount && !outgoingAccount);
                 const isPending = txn.status === 'pending';
+                const txnCurr = accountCurrency(internal ? outgoingAccount : (incomingAccount || outgoingAccount), user);
                 const accountText = !internal
                   ? (incomingAccount || outgoingAccount ? accountLabel((incomingAccount || outgoingAccount)!) : "Account details unavailable")
                   : null;
@@ -744,7 +774,7 @@ export default function DashboardPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-slate-900 dark:text-foreground whitespace-normal [overflow-wrap:anywhere]">
-                        {transactionDescription(txn.description, currency, txn.transactionType)}
+                        {transactionDescription(txn.description, txnCurr, txn.transactionType)}
                       </p>
                       <p className="text-xs text-slate-500 dark:text-muted-foreground whitespace-normal [overflow-wrap:anywhere] mt-1">
                         <span className="font-sans tabular-nums">{transactionDate(txn.createdAt)}</span>
@@ -770,8 +800,8 @@ export default function DashboardPage() {
                     </div>
                     <div className="flex min-w-0 max-w-[46%] shrink-0 flex-col items-end gap-0.5">
                       <TransactionAmountBalance
-                        amount={features.forceHideBalances ? "••••••" : `${internal ? "↔ " : isIn ? "+" : "−"}${fmt(Number(txn.amount))}`}
-                        currency={currency}
+                        amount={features.forceHideBalances ? "••••••" : `${internal ? "↔ " : isIn ? "+" : "−"}${fmt(Number(txn.amount), txnCurr)}`}
+                        currency={txnCurr}
                         postings={features.forceHideBalances ? [] : ((txn.cashPostings as CashPosting[] | undefined) || [])}
                         amountClassName={cn(
                           'font-semibold text-sm',
@@ -846,7 +876,8 @@ export default function DashboardPage() {
               <div className="divide-y divide-slate-100 dark:divide-border/40 flex-1 flex flex-col">
                 <div className="divide-y divide-slate-100 dark:divide-border/40">
                   {investments.map((inv: any) => {
-                    const valuation = evaluateHoldingValuation(inv, liveQuoteMap, currency, liveValuationEnabled);
+                    const holdingCurr = accountCurrency(accountById.get(inv.accountId), user);
+                    const valuation = evaluateHoldingValuation(inv, liveQuoteMap, holdingCurr, liveValuationEnabled);
                     const mktVal = valuation.marketValue;
                     return (
                       <div
@@ -855,8 +886,11 @@ export default function DashboardPage() {
                         data-testid={`holding-row-${inv.id}`}
                       >
                         <div className="col-span-2 sm:col-span-1 min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <p className="font-semibold text-sm text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{inv.symbol}</p>
+                            {holdingCurr !== currency && (
+                              <span className="text-[10px] font-mono font-medium text-slate-500 dark:text-muted-foreground">{holdingCurr}</span>
+                            )}
                             {valuation.isLive && (
                               <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                                 Live
@@ -870,11 +904,11 @@ export default function DashboardPage() {
                         </div>
                         <div className="min-w-0 sm:text-right">
                           <p className="text-xs text-slate-600 sm:hidden mb-0.5">Avg Cost</p>
-                          <p className="font-sans text-xs tabular-nums font-medium text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(Number(inv.purchasePrice))}</p>
+                          <p className="font-sans text-xs tabular-nums font-medium text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(Number(inv.purchasePrice), holdingCurr)}</p>
                         </div>
                         <div className="min-w-0 sm:text-right">
                           <p className="text-xs text-slate-600 sm:hidden mb-0.5">Market Value</p>
-                          <p className="font-sans text-xs tabular-nums font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(mktVal)}</p>
+                          <p className="font-sans text-xs tabular-nums font-semibold text-slate-900 dark:text-foreground [overflow-wrap:anywhere]">{fmt(mktVal, holdingCurr)}</p>
                         </div>
                       </div>
                     );

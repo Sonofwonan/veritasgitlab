@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountCurrency, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { useAuth } from "@/hooks/use-auth";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { accountLabel } from "@shared/account-display";
@@ -188,14 +188,20 @@ function TransferForm({
           </span>
         </div>
         <div className="divide-y divide-border/60">
-          {visibleAccounts.map(a => (
-            <div key={a.id} className="px-4 py-2.5 flex items-center justify-between" data-testid={`portfolio-account-row-${a.id}`}>
-              <span className="text-sm text-foreground">{accountLabel(a)}</span>
-              <span className="text-sm font-medium tabular-nums">
-                {features.forceHideBalances ? "••••••" : formatBalance(a.balance,currency)}
-              </span>
-            </div>
-          ))}
+          {visibleAccounts.map(a => {
+            const acctCurr = accountCurrency(a, user);
+            return (
+              <div key={a.id} className="px-4 py-2.5 flex items-center justify-between" data-testid={`portfolio-account-row-${a.id}`}>
+                <span className="text-sm text-foreground">
+                  {accountLabel(a)}
+                  {acctCurr !== currency && <span className="ml-1.5 text-xs font-mono text-muted-foreground">({acctCurr})</span>}
+                </span>
+                <span className="text-sm font-medium tabular-nums">
+                  {features.forceHideBalances ? "••••••" : formatBalance(a.balance, acctCurr)}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </div>
 

@@ -117,6 +117,7 @@ export async function ownedCashHistory(pool: Pool, userId: number, ledger: Trans
   const { rows } = await pool.query(`
     SELECT p.transaction_id AS "transactionId",a.id AS "accountId",
       COALESCE(a.display_name,a.account_type) AS "accountName", a.account_number AS "accountNumber",
+      a.currency AS "currency",
       p.balance_after::text AS "balanceAfter", d.effective_at AS "effectiveAt"
     FROM (
       SELECT transaction_id,account_id,balance_after,id,0 AS source_order FROM account_cash_changes WHERE transaction_id IS NOT NULL

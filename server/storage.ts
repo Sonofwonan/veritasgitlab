@@ -29,7 +29,12 @@ export interface IStorage {
   updateInvestmentPrice(id: number, currentPrice: string): Promise<void>;
   
   // Transactions (Atomic Operations)
-  transferFunds(fromAccountId: number, toAccountId: number, amount: string): Promise<Transaction>;
+  transferFunds(
+    fromAccountId: number,
+    toAccountId: number,
+    amount: string,
+    fxConversion?: { rate: number; creditedAmount: string; fromCurrency: string; toCurrency: string },
+  ): Promise<Transaction>;
   buyAsset(accountId: number, symbol: string, amount: string, price: number): Promise<Investment>;
   sellAsset(accountId: number, symbol: string, shares: string, price: number): Promise<Investment>;
   // Payees
@@ -112,6 +117,7 @@ export class DatabaseStorage implements IStorage {
       accountType: insertAccount.accountType,
       displayName: insertAccount.displayName ?? null,
       balance: String(insertAccount.balance || "0"),
+      currency: insertAccount.currency ?? null,
       isDemo: insertAccount.isDemo ?? true,
     }).returning();
     await enrollAccountMaintenanceIfConfigured(account.id);
@@ -131,7 +137,12 @@ export class DatabaseStorage implements IStorage {
     await db.update(investments).set({ currentPrice }).where(eq(investments.id, id));
   }
 
-  async transferFunds(fromAccountId: number, toAccountId: number, amount: string): Promise<Transaction> {
+  async transferFunds(
+    fromAccountId: number,
+    toAccountId: number,
+    amount: string,
+    fxConversion?: { rate: number; creditedAmount: string; fromCurrency: string; toCurrency: string },
+  ): Promise<Transaction> {
     if (moneyToCents(amount) <= 0n) throw new Error("Amount must be positive");
     if (fromAccountId === toAccountId) throw new Error("Choose two different accounts");
     return await db.transaction(async (tx) => {
@@ -147,17 +158,49 @@ export class DatabaseStorage implements IStorage {
       // 2. Add to receiver if it's an internal transfer (same user)
       const toAccount = lockedAccounts.find(a => a.id === toAccountId);
       const status = (toAccount && toAccount.userId === fromAccount.userId) ? 'completed' : 'pending';
+      const creditAmount = fxConversion && status === 'completed' ? fxConversion.creditedAmount : amount;
 
       if (status === 'completed' && toAccount) {
+        if (fxConversion && moneyToCents(creditAmount) <= 0n) {
+          throw new Error("Converted transfer amount must be positive");
+        }
         await tx.update(accounts)
           .set({ balance: sql`${accounts.balance} - ${amount}` })
           .where(eq(accounts.id, fromAccountId));
         await tx.update(accounts)
-          .set({ balance: sql`${accounts.balance} + ${amount}` })
+          .set({ balance: sql`${accounts.balance} + ${creditAmount}` })
           .where(eq(accounts.id, toAccountId));
+
+        if (fxConversion && fxConversion.fromCurrency !== fxConversion.toCurrency) {
+          const rateLabel = fxConversion.rate.toFixed(4);
+          const desc = `FX internal transfer: ${fxConversion.fromCurrency} ${amount} → ${fxConversion.toCurrency} ${creditAmount} @ ${rateLabel}`;
+          const [debitTxn] = await tx.insert(transactions).values({
+            fromAccountId,
+            toAccountId: null,
+            amount,
+            description: `${desc} (Debit)`,
+            transactionType: 'transfer',
+            status: 'completed',
+            cashDebitDeferred: false,
+            isDemo: false,
+          }).returning();
+          const [creditTxn] = await tx.insert(transactions).values({
+            fromAccountId: null,
+            toAccountId,
+            amount: creditAmount,
+            description: `${desc} (Credit)`,
+            transactionType: 'transfer',
+            status: 'completed',
+            cashDebitDeferred: false,
+            isDemo: false,
+          }).returning();
+          await tx.execute(sql`SELECT record_cash_posting(${debitTxn.id}::integer,${fromAccountId}::integer)`);
+          await tx.execute(sql`SELECT record_cash_posting(${creditTxn.id}::integer,${toAccountId}::integer)`);
+          return debitTxn;
+        }
       }
 
-      // 3. Record transaction
+      // 3. Record transaction (same currency or external pending)
       const [transaction] = await tx.insert(transactions).values({
         fromAccountId,
         toAccountId,

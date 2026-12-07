@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ClientFees } from "@/components/fees/client-fees";
-import { transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
+import { accountCurrency, transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { useAuth } from "@/hooks/use-auth";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { useClientFeeSummary } from "@/hooks/use-fees";
@@ -33,9 +33,6 @@ function exportStatement(account: { id: number; accountType: string; accountNumb
 export default function AccountDetailPage() {
   const { user } = useAuth();
   const { features } = useClientControls();
-  const currency = clientBalanceCurrency(user);
-  const money = (value: string | number) =>
-    features.forceHideBalances ? "••••••" : formatBalance(value, currency);
   const params = useParams();
   const [, setLocation] = useLocation();
   const { data: accounts, isLoading: accountsLoading, isError: accountsError, refetch: refetchAccounts } = useAccounts();
@@ -48,6 +45,9 @@ export default function AccountDetailPage() {
   const accountId = parseInt(params.id as string);
   const foundAccount = accounts?.find(a => a.id === accountId);
   const account = foundAccount && !(foundAccount as any).isHiddenFromClient ? foundAccount : undefined;
+  const currency = account ? accountCurrency(account, user) : clientBalanceCurrency(user);
+  const money = (value: string | number) =>
+    features.forceHideBalances ? "••••••" : formatBalance(value, currency);
   const { data: transactions, isLoading: transactionsLoading, isError: transactionsError, refetch: refetchTransactions } = useAccountTransactions(accountId);
 
   useEffect(() => {
@@ -195,6 +195,7 @@ export default function AccountDetailPage() {
                 ["Application account number", account.accountNumber || "Account number unavailable"],
                 ["Account name", accountLabel(account)],
                 ["Account type", account.accountType],
+                ["Account currency", currency],
                 ["Account holder", user?.name || "—"],
               ].map(([label, value]) => (
                 <div key={label} className="flex flex-col gap-1 py-3 first:pt-0 sm:flex-row sm:justify-between sm:gap-4">

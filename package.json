@@ -12,7 +12,8 @@
     "test:security": "tsx script/test-security.ts",
     "test:fees": "tsx --test server/fees/fees.test.ts && tsx script/test-fee-ui.ts",
     "test:balances:browser": "tsx script/test-balances-browser.ts",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "push": "bash script/push.sh"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

@@ -5,6 +5,8 @@ import { accountLabel } from "@shared/account-display";
 import {
   BALANCE_CURRENCIES,
   BALANCE_CURRENCY_INFO,
+  accountCurrency,
+  accountHasCurrencyOverride,
   balanceCurrencyLabel,
   clientBalanceCurrency,
   formatBalance,
@@ -30,6 +32,7 @@ type ClientAccount = {
   id: number;
   accountType: string;
   displayName?: string | null;
+  currency?: string | null;
   balance?: string | number;
   unpaidFees?: string;
   unpaidTotal?: string;
@@ -305,15 +308,30 @@ export function ClientCurrencyPanel({
               <div className="space-y-2">
                 {(accountsQuery.data || []).map(account => {
                   const fee = feeSummary?.accounts.find(item => item.accountId === account.id);
+                  const accCurr = accountCurrency(account, { displayCurrency });
+                  const hasOverride = accountHasCurrencyOverride(account);
                   return (
                     <div key={account.id} className="border border-slate-700 bg-slate-800/30 p-3">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <p className="font-medium text-slate-100">{accountLabel(account)}</p>
-                          <p className="text-xs text-slate-500">{account.accountType} · #{account.id}</p>
+                          <p className="text-xs text-slate-400">
+                            {account.accountType} · #{account.id}
+                            {hasOverride && (
+                              <span className="ml-1.5 text-amber-300">
+                                · Account currency: {accCurr} (independent of display currency)
+                              </span>
+                            )}
+                          </p>
                         </div>
                         <div className="flex items-center gap-2">
-                          <p className="font-mono text-sm font-semibold tabular-nums">{money(account.balance)}</p>
+                          <p className="font-mono text-sm font-semibold tabular-nums">
+                            {account.balance === undefined || account.balance === null
+                              ? "Unavailable"
+                              : hidden
+                                ? "••••••"
+                                : formatBalance(account.balance, accCurr)}
+                          </p>
                           <Button
                             type="button"
                             size="sm"
@@ -337,7 +355,7 @@ export function ClientCurrencyPanel({
                           overdraft={fee.overdraft}
                           hidden={hidden}
                           dark
-                          currency={displayCurrency}
+                          currency={accCurr}
                         />
                       )}
                     </div>

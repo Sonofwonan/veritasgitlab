@@ -36,6 +36,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { formatCAD } from "@shared/fees";
+import { accountCurrency, formatBalance } from "@shared/balance-currency";
 import { accountLabel, ADMIN_TRANSACTION_TYPES, transactionTypeLabel, type AdminTransactionType } from "@shared/account-display";
 import { validatePositiveAmount } from "@shared/banking-validation";
 
@@ -745,7 +746,15 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                         </div>
                       </div>
                       <div className="flex items-center gap-4 shrink-0">
-                        <span className="text-white font-bold text-lg whitespace-nowrap">{formatCAD(txn.amount)}</span>
+                        <span className="text-white font-bold text-lg whitespace-nowrap">
+                          {formatBalance(
+                            txn.amount,
+                            accountCurrency(
+                              { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+                              { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                            ),
+                          )}
+                        </span>
                         <div className="flex gap-2">
                           <Button
                             size="sm"
@@ -1145,7 +1154,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       <option value="">Select source account…</option>
                       {clientAccounts.map((a: any) => (
                         <option key={a.id} value={a.id}>
-                          {accountLabel(a)} ({a.accountNumber}) — {formatCAD(a.balance)}
+                          {accountLabel(a)} ({a.accountNumber}) — {formatBalance(a.balance, accountCurrency(a, { displayCurrency: a.displayCurrency }))}
                         </option>
                       ))}
                     </select>
@@ -1171,7 +1180,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       .map((a: any) => (
                         <option key={a.id} value={a.id}>
                           {a.userName ? `${a.userName} — ` : ""}
-                          {accountLabel(a)} ({a.accountNumber}) — {formatCAD(a.balance)}
+                          {accountLabel(a)} ({a.accountNumber}) — {formatBalance(a.balance, accountCurrency(a, { displayCurrency: a.displayCurrency }))}
                         </option>
                       ))}
                   </select>
@@ -1541,7 +1550,15 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                               <div className="text-slate-400 text-xs mt-0.5 max-w-[220px] truncate">{txn.description || "—"}</div>
                             </td>
                             <td className="py-3 pr-3 whitespace-nowrap">{directionBadge(txn.direction || txn.transactionType)}</td>
-                            <td className="py-3 pr-3 text-right font-semibold text-white whitespace-nowrap">{formatCAD(txn.amount)}</td>
+                            <td className="py-3 pr-3 text-right font-semibold text-white whitespace-nowrap">
+                              {formatBalance(
+                                txn.amount,
+                                accountCurrency(
+                                  { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+                                  { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                                ),
+                              )}
+                            </td>
                             <td className="py-3 pr-3 whitespace-nowrap">
                               <StatusBadge status={txn.status} />
                               {txn.postingRequestId && txn.postingRequestStatus === "pending_second_admin" && (
@@ -2167,7 +2184,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
               : []
         }
         currency={
-          allUsers.find((u: any) => u.id === editDialogTxn?.clientUserId)?.displayCurrency || "CAD"
+          accountCurrency(
+            { currency: editDialogTxn?.fromAccountCurrency ?? editDialogTxn?.toAccountCurrency },
+            allUsers.find((u: any) => u.id === editDialogTxn?.clientUserId),
+          )
         }
         onSaved={invalidateAll}
       />
