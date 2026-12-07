@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, EyeOff, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Globe, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { accountLabel } from "@shared/account-display";
 import {
   BALANCE_CURRENCIES,
@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { SwitchAccountCurrencyDialog } from "./switch-account-currency-dialog";
 
 type ClientUser = {
   id: number;
@@ -76,6 +77,7 @@ export function ClientCurrencyPanel({
   >(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [currencySwitchAccount, setCurrencySwitchAccount] = useState<ClientAccount | null>(null);
   const authHeaders = {
     "Authorization": `Bearer ${adminKey}`,
     "x-admin-key": adminKey,
@@ -103,6 +105,7 @@ export function ClientCurrencyPanel({
       setRefreshedDisplayCurrency(null);
       setDeleteTarget(null);
       setDeleteError("");
+      setCurrencySwitchAccount(null);
     }
   }, [open, user?.id]);
 
@@ -324,7 +327,7 @@ export function ClientCurrencyPanel({
                             )}
                           </p>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <p className="font-mono text-sm font-semibold tabular-nums">
                             {account.balance === undefined || account.balance === null
                               ? "Unavailable"
@@ -332,6 +335,18 @@ export function ClientCurrencyPanel({
                                 ? "••••••"
                                 : formatBalance(account.balance, accCurr)}
                           </p>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={saving || deleting}
+                            className="h-7 border-amber-500/40 px-2.5 text-xs text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0 gap-1"
+                            data-testid={`button-panel-switch-currency-${account.id}`}
+                            onClick={() => setCurrencySwitchAccount(account)}
+                          >
+                            <Globe className="h-3.5 w-3.5" />
+                            Switch Currency
+                          </Button>
                           <Button
                             type="button"
                             size="sm"
@@ -461,6 +476,17 @@ export function ClientCurrencyPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SwitchAccountCurrencyDialog
+        account={currencySwitchAccount}
+        user={user}
+        adminKey={adminKey}
+        onClose={() => setCurrencySwitchAccount(null)}
+        onSuccess={() => {
+          void accountsQuery.refetch();
+          void feesQuery.refetch();
+        }}
+      />
     </Dialog>
   );
 }

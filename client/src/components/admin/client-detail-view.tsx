@@ -1700,10 +1700,10 @@ export function ClientDetailView({
       {activeTab === "overview" && (
         <div className="grid gap-5 lg:grid-cols-2">
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-white">Identity, Contact &amp; Currency</h3>
-              <Button size="sm" variant="outline" onClick={() => onOpenCurrency(user)} className="h-7 text-xs border-slate-700 text-slate-200">
-                Change Currency ({currency})
+              <Button size="sm" variant="outline" onClick={() => onOpenCurrency(user)} className="h-7 text-xs border-slate-700 text-slate-200 whitespace-nowrap shrink-0">
+                Display Currency ({currency})
               </Button>
             </div>
             <dl className="divide-y divide-slate-800/80 text-xs">
@@ -1711,6 +1711,40 @@ export function ClientDetailView({
                 <dt className="text-slate-400">Display Currency</dt>
                 <dd className="text-white font-medium">{currency} — {BALANCE_CURRENCY_INFO[currency]?.name || currency}</dd>
               </div>
+              {accounts.length > 0 && (
+                <div className="py-2.5 space-y-2">
+                  <dt className="text-slate-400">Account Currencies ({accounts.length})</dt>
+                  <dd className="space-y-1.5">
+                    {accounts.map((acc) => {
+                      const accCurr = accountCurrency(acc, user);
+                      return (
+                        <div
+                          key={acc.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-950/50 px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-slate-200">{accountLabel(acc)}</span>{" "}
+                            <span className="font-mono text-[11px] text-slate-400">
+                              ({accCurr} · {formatBalance(acc.balance, accCurr)})
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openSwitchCurrencyModal(acc)}
+                            data-testid={`button-overview-switch-currency-${acc.id}`}
+                            className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0 gap-1"
+                          >
+                            <Globe className="w-3 h-3" />
+                            Switch Currency
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </dd>
+                </div>
+              )}
               <div className="py-2.5 flex justify-between gap-4">
                 <dt className="text-slate-400">Activation Status</dt>
                 <dd className="text-white capitalize font-mono">{user.initialDepositStatus}</dd>
