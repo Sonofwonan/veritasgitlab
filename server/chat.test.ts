@@ -12,6 +12,7 @@ import {
   registerNotificationRoutes,
   sanitizeClientStaffName,
 } from "./notifications";
+import { registerAdminControlRoutes } from "./admin-controls";
 import { upsertClientActiveSession, markSessionRevoked } from "./security/store";
 import { cleanupIfUserSessionExpired, clearUserSessionArtifacts } from "./session-cleanup";
 
@@ -241,6 +242,127 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
       const cleared202 = await clearUserSessionArtifacts(fakePool, 202);
       assert.equal(cleared202.deletedChat, 1);
       assert.equal(cleared202.deletedNotifications, 1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("exposes transfer alert templates and lets admins manually send transfer alerts to client inbox", async () => {
+    if (hasDatabaseConfig) {
+      return;
+    }
+
+    const app = express();
+    app.use(express.json());
+
+    let currentUserId = 9001;
+    const noop: express.RequestHandler = (_req, _res, next) => next();
+    const requireAuth: express.RequestHandler = (req, _res, next) => {
+      (req as any).user = {
+        id: currentUserId,
+        username: `client_${currentUserId}`,
+        name: "Clara Sterling",
+        email: "clara.sterling@example.com",
+        clientRef: "VW-9001",
+      };
+      next();
+    };
+    const fakePool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as Pool;
+
+    registerAdminControlRoutes(app, fakePool, noop, requireAuth, {
+      requireActivatedClient: noop,
+      requireFundsAccess: noop,
+      requireNoLiquidation: noop,
+    });
+    registerNotificationRoutes(app, fakePool, noop, requireAuth);
+
+    const server = app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const tplRes = await fetch(`${baseUrl}/api/admin/notifications/templates`);
+      assert.equal(tplRes.status, 200);
+      const templates = (await tplRes.json()) as Array<{ key: string; category: string }>;
+      for (const expectedKey of [
+        "transfer_incoming_pending",
+        "transfer_pending_review",
+        "transfer_posted_available",
+      ]) {
+        const found = templates.find((t) => t.key === expectedKey);
+        assert.ok(found, `Missing template ${expectedKey}`);
+        assert.equal(found.category, "transfer");
+      }
+
+      const createUserRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Clara Sterling",
+          email: "clara.sterling@example.com",
+          displayCurrency: "CAD",
+          accountType: "Brokerage Account",
+        }),
+      });
+      assert.equal(createUserRes.status, 201);
+      const createdUser = (await createUserRes.json()) as { user: { id: number } };
+      currentUserId = createdUser.user.id;
+
+      const sends = [
+        {
+          templateKey: "transfer_incoming_pending",
+          priority: "high",
+          subject: "Incoming Transfer — {{amount}}",
+          body: "An incoming transfer of {{amount}} to your {{accountName}} has been initiated (Ref: {{reference}}).",
+        },
+        {
+          templateKey: "transfer_pending_review",
+          priority: "normal",
+          subject: "Transfer Pending Review — {{amount}}",
+          body: "Your incoming transfer of {{amount}} for {{accountName}} ({{reference}}) is currently pending review.",
+        },
+        {
+          templateKey: "transfer_posted_available",
+          priority: "high",
+          subject: "Transfer Posted & Available — {{amount}}",
+          body: "Your transfer of {{amount}} ({{reference}}) has been reviewed and posted. The funds are now available in your {{accountName}}.",
+        },
+      ];
+
+      for (const s of sends) {
+        const res = await fetch(`${baseUrl}/api/admin/notifications/send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userIds: [currentUserId],
+            channels: ["in_app"],
+            category: "transfer",
+            priority: s.priority,
+            templateKey: s.templateKey,
+            subject: s.subject,
+            body: s.body,
+            amount: "CAD $8,250.00",
+            accountName: "Brokerage Account",
+            reference: "TXN-4091",
+          }),
+        });
+        assert.equal(res.status, 201);
+      }
+
+      const inbox = (await (await fetch(`${baseUrl}/api/notifications`)).json()) as {
+        items: Array<{ templateKey: string; category: string; subject: string; body: string; sentByStaffName: string }>;
+        unreadCount: number;
+      };
+      assert.equal(inbox.unreadCount, 3);
+      assert.equal(inbox.items.length, 3);
+      for (const item of inbox.items) {
+        assert.equal(item.category, "transfer");
+        assert.equal(item.sentByStaffName, "Veritas Support");
+        assert.ok(item.subject.includes("CAD $8,250.00"));
+        assert.ok(!item.subject.includes("{{") && !item.body.includes("{{"));
+        assert.ok(item.body.includes("Brokerage Account"));
+        assert.ok(item.body.includes("TXN-4091"));
+      }
     } finally {
       server.close();
     }

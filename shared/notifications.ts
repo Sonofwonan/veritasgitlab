@@ -30,6 +30,10 @@ export const sendNotificationSchema = z
     templateKey: z.string().trim().max(80).nullable().optional(),
     subject: z.string().trim().min(2, "Subject is required.").max(180),
     body: z.string().trim().min(2, "Message body is required.").max(4000),
+    details: z.string().trim().max(500).optional(),
+    amount: z.string().trim().max(80).optional(),
+    accountName: z.string().trim().max(120).optional(),
+    reference: z.string().trim().max(120).optional(),
   })
   .strict()
   .refine((val) => val.targetAllActive === true || (Array.isArray(val.userIds) && val.userIds.length > 0), {

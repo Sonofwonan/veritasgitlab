@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeftRight,
   Bell,
   Check,
   CheckCheck,
@@ -41,6 +42,45 @@ import { validatePhoneForCountry, validateStrictEmail } from "@shared/banking-va
 
 export type NotificationSubTab = "compose" | "chat" | "logs" | "templates" | "transport";
 
+const TRANSFER_ALERT_PRESETS = [
+  {
+    key: "transfer_incoming_pending",
+    label: "Incoming Transfer",
+    priority: "high" as NotificationPriority,
+    subject: "Incoming Transfer — {{amount}}",
+    body: "An incoming transfer of {{amount}} to your {{accountName}} has been initiated (Ref: {{reference}}).",
+  },
+  {
+    key: "transfer_pending_review",
+    label: "Transfer Pending Review",
+    priority: "normal" as NotificationPriority,
+    subject: "Transfer Pending Review — {{amount}}",
+    body: "Your incoming transfer of {{amount}} for {{accountName}} ({{reference}}) is currently pending review. You will be notified once it is posted and available in your account.",
+  },
+  {
+    key: "transfer_posted_available",
+    label: "Transfer Posted & Available",
+    priority: "high" as NotificationPriority,
+    subject: "Transfer Posted & Available — {{amount}}",
+    body: "Your transfer of {{amount}} ({{reference}}) has been reviewed and posted. The funds are now available in your {{accountName}}.",
+  },
+] as const;
+
+const TRANSFER_ALERT_PRESET_KEYS = new Set<string>(TRANSFER_ALERT_PRESETS.map((p) => p.key));
+
+function fillTransferPlaceholders(
+  text: string,
+  details: { amount: string; accountName: string; reference: string },
+): string {
+  const amt = details.amount.trim() || "CAD $5,000.00";
+  const acct = details.accountName.trim() || "Brokerage Account";
+  const ref = details.reference.trim() || "TXN-1001";
+  return text
+    .replace(/\{\{\s*amount\s*\}\}/g, amt)
+    .replace(/\{\{\s*accountName\s*\}\}/g, acct)
+    .replace(/\{\{\s*reference\s*\}\}/g, ref);
+}
+
 export function NotificationCenterPanel({
   adminKey,
   users,
@@ -79,6 +119,9 @@ export function NotificationCenterPanel({
   const [category, setCategory] = useState<NotificationCategory>("advisory");
   const [priority, setPriority] = useState<NotificationPriority>("normal");
   const [templateKey, setTemplateKey] = useState<string>("");
+  const [transferAmount, setTransferAmount] = useState<string>("CAD $5,000.00");
+  const [transferAccountName, setTransferAccountName] = useState<string>("Brokerage Account");
+  const [transferReference, setTransferReference] = useState<string>("TXN-1001");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [lastDispatchReport, setLastDispatchReport] = useState<ClientNotificationRecord[] | null>(null);
@@ -228,15 +271,75 @@ export function NotificationCenterPanel({
     setChannels((prev) => (prev.includes(ch) ? prev.filter((x) => x !== ch) : [...prev, ch]));
   };
 
+  const buildTransferAlertDraft = (
+    key: string,
+    details: { amount: string; accountName: string; reference: string },
+  ) => {
+    const preset = TRANSFER_ALERT_PRESETS.find((p) => p.key === key);
+    const tpl = (templatesQuery.data ?? []).find((t) => t.key === key);
+    if (!preset && !tpl) return null;
+    return {
+      category: (tpl?.category ?? "transfer") as NotificationCategory,
+      priority: preset?.priority ?? ("normal" as NotificationPriority),
+      channels: tpl?.defaultChannels?.length ? tpl.defaultChannels : (["in_app"] as NotificationChannel[]),
+      subject: fillTransferPlaceholders(tpl?.subject ?? preset?.subject ?? "", details),
+      body: fillTransferPlaceholders(tpl?.body ?? preset?.body ?? "", details),
+    };
+  };
+
+  const applyTransferPreset = (
+    key: string,
+    overrideDetails?: { amount: string; accountName: string; reference: string },
+  ) => {
+    const details = overrideDetails ?? {
+      amount: transferAmount,
+      accountName: transferAccountName,
+      reference: transferReference,
+    };
+    const draft = buildTransferAlertDraft(key, details);
+    if (!draft) return;
+    setTemplateKey(key);
+    setCategory(draft.category);
+    setPriority(draft.priority);
+    setChannels(draft.channels);
+    setSubject(draft.subject);
+    setBody(draft.body);
+  };
+
+  const updateTransferDetail = (field: "amount" | "accountName" | "reference", value: string) => {
+    const nextDetails = {
+      amount: field === "amount" ? value : transferAmount,
+      accountName: field === "accountName" ? value : transferAccountName,
+      reference: field === "reference" ? value : transferReference,
+    };
+    if (field === "amount") setTransferAmount(value);
+    if (field === "accountName") setTransferAccountName(value);
+    if (field === "reference") setTransferReference(value);
+    if (TRANSFER_ALERT_PRESET_KEYS.has(templateKey)) {
+      const draft = buildTransferAlertDraft(templateKey, nextDetails);
+      if (draft) {
+        setSubject(draft.subject);
+        setBody(draft.body);
+      }
+    }
+  };
+
   const applyTemplate = (key: string) => {
+    if (TRANSFER_ALERT_PRESET_KEYS.has(key)) {
+      applyTransferPreset(key);
+      return;
+    }
     setTemplateKey(key);
     const tpl = (templatesQuery.data ?? []).find((t) => t.key === key);
     if (!tpl) return;
     setCategory(tpl.category);
+    setPriority(tpl.category === "security" ? "high" : "normal");
     setChannels(tpl.defaultChannels);
     setSubject(tpl.subject);
     setBody(tpl.body);
   };
+
+  const isTransferPresetSelected = TRANSFER_ALERT_PRESET_KEYS.has(templateKey);
 
   const sendMutation = useMutation({
     mutationFn: async () => {
@@ -249,6 +352,13 @@ export function NotificationCenterPanel({
         templateKey: templateKey || null,
         subject: subject.trim(),
         body: body.trim(),
+        ...(isTransferPresetSelected
+          ? {
+              amount: transferAmount.trim() || undefined,
+              accountName: transferAccountName.trim() || undefined,
+              reference: transferReference.trim() || undefined,
+            }
+          : {}),
       };
       const res = await adminFetch("/api/admin/notifications/send", adminKey, {
         method: "POST",
@@ -264,6 +374,71 @@ export function NotificationCenterPanel({
       toast({
         title: "Notification Dispatched",
         description: `Processed for ${data.recipientCount || 1} client(s). Check channel delivery summary below.`,
+      });
+    },
+    onError: (err: any) => toast({ title: "Dispatch failed", description: err.message, variant: "destructive" }),
+  });
+
+  const sendTransferPairMutation = useMutation({
+    mutationFn: async () => {
+      const details = {
+        amount: transferAmount,
+        accountName: transferAccountName,
+        reference: transferReference,
+      };
+      const incomingDraft = buildTransferAlertDraft("transfer_incoming_pending", details)!;
+      const pendingDraft = buildTransferAlertDraft("transfer_pending_review", details)!;
+      const selectedChannels = channels.length > 0 ? channels : (["in_app"] as NotificationChannel[]);
+      const baseTarget = {
+        userIds: targetMode === "single" && selectedUserId ? [Number(selectedUserId)] : undefined,
+        targetAllActive: targetMode === "all",
+        channels: selectedChannels,
+        category: "transfer" as NotificationCategory,
+        amount: transferAmount.trim() || undefined,
+        accountName: transferAccountName.trim() || undefined,
+        reference: transferReference.trim() || undefined,
+      };
+
+      const res1 = await adminFetch("/api/admin/notifications/send", adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          ...baseTarget,
+          priority: incomingDraft.priority,
+          templateKey: "transfer_incoming_pending",
+          subject: incomingDraft.subject,
+          body: incomingDraft.body,
+        }),
+      });
+      const data1 = await res1.json().catch(() => ({}));
+      if (!res1.ok) throw new Error(data1?.message || "Failed to send Incoming Transfer alert");
+
+      const res2 = await adminFetch("/api/admin/notifications/send", adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          ...baseTarget,
+          priority: pendingDraft.priority,
+          templateKey: "transfer_pending_review",
+          subject: pendingDraft.subject,
+          body: pendingDraft.body,
+        }),
+      });
+      const data2 = await res2.json().catch(() => ({}));
+      if (!res2.ok) throw new Error(data2?.message || "Failed to send Pending Review alert");
+
+      return {
+        recipientCount: data2.recipientCount || data1.recipientCount || 1,
+        records: [
+          ...(Array.isArray(data1.records) ? data1.records : []),
+          ...(Array.isArray(data2.records) ? data2.records : []),
+        ],
+      };
+    },
+    onSuccess: (data) => {
+      setLastDispatchReport(data.records);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
+      toast({
+        title: "Transfer Alerts Dispatched",
+        description: `Sent both Incoming Transfer & Pending Review alerts to ${data.recipientCount} client(s).`,
       });
     },
     onError: (err: any) => toast({ title: "Dispatch failed", description: err.message, variant: "destructive" }),
@@ -825,6 +1000,74 @@ export function NotificationCenterPanel({
           <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4 text-xs">
             <h3 className="text-sm font-semibold text-white">Send Client Phone / Email / Portal Notification</h3>
 
+            {/* Quick Transfer Alert Presets */}
+            <div className="rounded-md border border-[#1E293B] bg-[#080D15] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-sky-300">
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  Quick Transfer Alerts
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  One-click client alerts matching automatic transfer notices
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {TRANSFER_ALERT_PRESETS.map((preset) => {
+                  const active = templateKey === preset.key;
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      data-testid={`button-preset-${preset.key}`}
+                      onClick={() => applyTransferPreset(preset.key)}
+                      className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                          : "border-[#1E293B] bg-[#0E1623] text-slate-300 hover:text-white hover:border-slate-600"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isTransferPresetSelected && (
+                <div className="grid gap-2 pt-1 sm:grid-cols-3" data-testid="transfer-alert-quick-fields">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-slate-400 block">Amount</label>
+                    <Input
+                      value={transferAmount}
+                      onChange={(e) => updateTransferDetail("amount", e.target.value)}
+                      data-testid="input-transfer-alert-amount"
+                      placeholder="CAD $5,000.00"
+                      className="h-8 bg-[#0E1623] border-[#1E293B] text-white text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-slate-400 block">Destination Account</label>
+                    <Input
+                      value={transferAccountName}
+                      onChange={(e) => updateTransferDetail("accountName", e.target.value)}
+                      data-testid="input-transfer-alert-account"
+                      placeholder="Brokerage Account"
+                      className="h-8 bg-[#0E1623] border-[#1E293B] text-white text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-slate-400 block">Reference</label>
+                    <Input
+                      value={transferReference}
+                      onChange={(e) => updateTransferDetail("reference", e.target.value)}
+                      data-testid="input-transfer-alert-reference"
+                      placeholder="TXN-1001"
+                      className="h-8 bg-[#0E1623] border-[#1E293B] text-white text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-slate-300 block">Audience</label>
@@ -975,16 +1218,39 @@ export function NotificationCenterPanel({
               />
             </div>
 
-            <Button
-              size="sm"
-              disabled={sendMutation.isPending || channels.length === 0 || !subject.trim() || !body.trim()}
-              onClick={() => sendMutation.mutate()}
-              data-testid="button-dispatch-notification"
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
-            >
-              <Send className="w-3.5 h-3.5 mr-1.5" />
-              {sendMutation.isPending ? "Dispatching…" : "Dispatch Notification"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                disabled={
+                  sendMutation.isPending ||
+                  sendTransferPairMutation.isPending ||
+                  channels.length === 0 ||
+                  !subject.trim() ||
+                  !body.trim()
+                }
+                onClick={() => sendMutation.mutate()}
+                data-testid="button-dispatch-notification"
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+              >
+                <Send className="w-3.5 h-3.5 mr-1.5" />
+                {sendMutation.isPending ? "Dispatching…" : "Dispatch Notification"}
+              </Button>
+
+              {(templateKey === "transfer_incoming_pending" || templateKey === "transfer_pending_review") && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={sendMutation.isPending || sendTransferPairMutation.isPending || channels.length === 0}
+                  onClick={() => sendTransferPairMutation.mutate()}
+                  data-testid="button-dispatch-transfer-pair"
+                  className="border-sky-600/60 bg-sky-950/30 hover:bg-sky-900/40 text-sky-200 text-xs"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 mr-1.5" />
+                  {sendTransferPairMutation.isPending ? "Sending Both…" : "Send Incoming + Pending Pair"}
+                </Button>
+              )}
+            </div>
           </section>
 
           <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-3 text-xs h-fit">

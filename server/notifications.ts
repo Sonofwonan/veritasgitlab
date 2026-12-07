@@ -106,6 +106,33 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     defaultChannels: ["in_app", "email"],
     enabled: true,
   },
+  {
+    key: "transfer_incoming_pending",
+    name: "Incoming Transfer Alert",
+    category: "transfer",
+    subject: "Incoming Transfer — {{amount}}",
+    body: "An incoming transfer of {{amount}} to your {{accountName}} has been initiated (Ref: {{reference}}).",
+    defaultChannels: ["in_app"],
+    enabled: true,
+  },
+  {
+    key: "transfer_pending_review",
+    name: "Transfer Pending Review Alert",
+    category: "transfer",
+    subject: "Transfer Pending Review — {{amount}}",
+    body: "Your incoming transfer of {{amount}} for {{accountName}} ({{reference}}) is currently pending review. You will be notified once it is posted and available in your account.",
+    defaultChannels: ["in_app"],
+    enabled: true,
+  },
+  {
+    key: "transfer_posted_available",
+    name: "Transfer Posted & Available Alert",
+    category: "transfer",
+    subject: "Transfer Posted & Available — {{amount}}",
+    body: "Your transfer of {{amount}} ({{reference}}) has been reviewed and posted. The funds are now available in your {{accountName}}.",
+    defaultChannels: ["in_app"],
+    enabled: true,
+  },
 ];
 
 export const ADMIN_UPDATE_TEMPLATE_KEYS = new Set<string>([
@@ -177,7 +204,13 @@ function renderTemplateText(text: string, vars: Record<string, string>): string 
   return text
     .replace(/\{\{\s*clientName\s*\}\}/g, vars.clientName || "Valued Client")
     .replace(/\{\{\s*clientRef\s*\}\}/g, vars.clientRef || "Private Client")
-    .replace(/\{\{\s*details\s*\}\}/g, vars.details || "");
+    .replace(/\{\{\s*amount\s*\}\}/g, vars.amount || "scheduled funds")
+    .replace(/\{\{\s*accountName\s*\}\}/g, vars.accountName || "designated account")
+    .replace(/\{\{\s*reference\s*\}\}/g, vars.reference || "Pending")
+    .replace(/\{\{\s*details\s*\}\}/g, vars.details || "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/:\s*\./g, ".")
+    .trim();
 }
 
 function buildEmailHtml(subject: string, body: string, fromName: string): string {
@@ -474,6 +507,9 @@ export async function dispatchNotificationToClient(
     subject: string;
     body: string;
     details?: string;
+    amount?: string;
+    accountName?: string;
+    reference?: string;
     sentByStaffName?: string | null;
     suppressInApp?: boolean;
   },
@@ -483,6 +519,9 @@ export async function dispatchNotificationToClient(
     clientName: targetUser.name || "Valued Client",
     clientRef: targetUser.clientRef || `Client #${targetUser.id}`,
     details: input.details || "",
+    amount: input.amount || "",
+    accountName: input.accountName || "",
+    reference: input.reference || "",
   };
   const renderedSubject = renderTemplateText(input.subject, vars);
   const renderedBody = renderTemplateText(input.body, vars);
@@ -652,12 +691,17 @@ export async function sendTemplatedNotification(
     return await dispatchNotificationToClient(pool, target, {
       channels: tpl.defaultChannels,
       category: tpl.category,
-      priority: tpl.category === "security" ? "high" : "normal",
+      priority:
+        tpl.category === "security" ||
+        tpl.key === "transfer_incoming_pending" ||
+        tpl.key === "transfer_posted_available"
+          ? "high"
+          : "normal",
       templateKey: tpl.key,
       subject: tpl.subject,
       body: tpl.body,
       details,
-      sentByStaffName: sentByStaffName ?? "Veritas Compliance Desk",
+      sentByStaffName: sentByStaffName ?? "Veritas Support",
     });
   } catch {
     return null;
@@ -1053,6 +1097,10 @@ export function registerNotificationRoutes(
           templateKey: input.templateKey ?? null,
           subject: input.subject,
           body: input.body,
+          details: input.details,
+          amount: input.amount,
+          accountName: input.accountName,
+          reference: input.reference,
           sentByStaffName: staff,
         });
         sentRecords.push(rec);

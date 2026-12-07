@@ -1329,6 +1329,21 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     const chatTabHtml = render(SettingsPage, { defaultTab: "chat" }, settingsBaseData);
     assert(chatTabHtml.includes('data-testid="settings-panel-chat"'));
     assert(chatTabHtml.includes('data-testid="client-advisor-chat"'));
+
+    const adminComposeHtml = render(
+      NotificationCenterPanel,
+      {
+        adminKey: "test-key",
+        users: [{ id: 1, name: "Alex Client", email: "alex@example.com", clientRef: "VW-001" }],
+        defaultUserId: 1,
+        defaultSubTab: "compose",
+      },
+      [],
+    );
+    assert(adminComposeHtml.includes("Quick Transfer Alerts"));
+    assert(adminComposeHtml.includes('data-testid="button-preset-transfer_incoming_pending"'));
+    assert(adminComposeHtml.includes('data-testid="button-preset-transfer_pending_review"'));
+    assert(adminComposeHtml.includes('data-testid="button-preset-transfer_posted_available"'));
   });
 });
 
