@@ -70,6 +70,7 @@ export function useCreateAccountRequest() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/account-requests"] });
+      queryClient.invalidateQueries({ queryKey: [api.accounts.list.path] });
     },
   });
 }

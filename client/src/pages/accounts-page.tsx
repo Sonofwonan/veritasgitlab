@@ -253,11 +253,21 @@ export default function AccountsPage() {
         onSuccess: (created: any) => {
           setIsOpen(false);
           setRequestForm(INITIAL_FORM_STATE);
-          setFeedback({
-            title: 'Application Submitted',
-            message: `Reference #AR-${created.id} (${created.accountType}) is pending review.`,
-            type: 'success',
-          });
+          if (created?.status === "approved") {
+            setFeedback({
+              title: 'Account Opened',
+              message: created.createdAccountNumber
+                ? `Your new ${created.accountType} (${maskAccountNumber(created.createdAccountNumber)}) is now active.`
+                : `Your new ${created.accountType} is now active.`,
+              type: 'success',
+            });
+          } else {
+            setFeedback({
+              title: 'Application Submitted',
+              message: `Reference #AR-${created.id} (${created.accountType}) is pending review.`,
+              type: 'success',
+            });
+          }
         },
         onError: (err: any) => {
           toast({

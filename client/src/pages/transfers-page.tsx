@@ -388,8 +388,11 @@ export default function TransfersPage() {
       setPayeeContactPerson("");
       setPayeeFormError("");
       toast({
-        title: "Beneficiary Saved",
-        description: `${created.name} added and queued for review.`,
+        title: created?.status === "approved" ? "Beneficiary Approved" : "Beneficiary Saved",
+        description:
+          created?.status === "approved"
+            ? `${created.name} has been saved and approved for immediate wire use.`
+            : `${created.name} added and queued for review.`,
       });
     } catch (err: any) {
       const msg = err?.message || "Please verify all bank, routing, and address details.";
@@ -443,7 +446,7 @@ export default function TransfersPage() {
       return;
     }
     try {
-      await paymentMutation.mutateAsync({
+      const created = await paymentMutation.mutateAsync({
         fromAccountId: Number(wireSourceId),
         payeeId: Number(wirePayeeId),
         amount: wireAmount.trim(),
@@ -456,8 +459,11 @@ export default function TransfersPage() {
       setWireReference("");
       setWireDescription("");
       toast({
-        title: "Wire Request Submitted",
-        description: "Pending administrative verification.",
+        title: created?.status === "completed" ? "Wire Transfer Completed" : "Wire Request Submitted",
+        description:
+          created?.status === "completed"
+            ? "Funds have been disbursed to your beneficiary."
+            : "Pending administrative verification.",
       });
     } catch (err: any) {
       toast({
@@ -668,7 +674,11 @@ export default function TransfersPage() {
                     Wire Transfer
                     <InfoTip
                       label="Wire transfer policy"
-                      content="Domestic wires settle in your account currency. International SWIFT wires allow currency selection. Funds are only debited after administrative verification."
+                      content={
+                        features.autoApproveWires
+                          ? "Domestic wires settle in your account currency. International SWIFT wires allow currency selection. Transfers to verified beneficiaries settle immediately within your limits."
+                          : "Domestic wires settle in your account currency. International SWIFT wires allow currency selection. Funds are only debited after administrative verification."
+                      }
                     />
                   </CardTitle>
                 </CardHeader>
@@ -755,8 +765,11 @@ export default function TransfersPage() {
                           <option key={p.id} value={p.id}>
                             {p.name} — {p.bankName || "Bank"}
                             {p.country && p.country !== "Domestic" ? ` (${p.country} · ${p.currency || displayCurrency})` : ""}
-                            {" · "}
-                            {p.status === "approved" ? "Verified" : p.status === "rejected" ? "Declined" : "Pending"}
+                            {p.status === "approved"
+                              ? ""
+                              : p.status === "rejected"
+                                ? " · Declined"
+                                : " · Pending"}
                           </option>
                         ))}
                       </select>
@@ -873,7 +886,11 @@ export default function TransfersPage() {
                     <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Beneficiaries</CardTitle>
                     <InfoTip
                       label="Beneficiary review"
-                      content="Recipients undergo compliance review before outgoing wires can be released."
+                      content={
+                        features.autoApproveBeneficiaries
+                          ? "Validated beneficiaries are approved immediately for wire transfers."
+                          : "Recipients undergo compliance review before outgoing wires can be released."
+                      }
                     />
                   </div>
                   {features.canAddBeneficiaries && (
@@ -907,7 +924,7 @@ export default function TransfersPage() {
                               <span className="text-[11px] font-medium capitalize text-slate-500 dark:text-muted-foreground">
                                 {p.type === "business" ? "Business" : "Individual"}
                               </span>
-                              <StatusLabel status={p.status} />
+                              {p.status !== "approved" && <StatusLabel status={p.status} />}
                             </div>
                             <p className="text-xs text-slate-500 dark:text-muted-foreground">
                               {p.bankName || "—"}

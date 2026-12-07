@@ -5,6 +5,8 @@ import type { Request } from "express";
 export function trustedOrigins(req: Pick<Request, "get">, env: NodeJS.ProcessEnv = process.env) {
   const configured = [
     ...(env.CLIENT_URL || "").split(","),
+    ...(env.APP_URL || "").split(","),
+    ...(env.SITE_URL || "").split(","),
     "https://veritaswealth.vercel.app",
     "https://veritas-wealth.vercel.app",
     ...(env.REPLIT_DOMAINS || "").split(",").filter(d => d.trim()).map(d => `https://${d.trim()}`),

@@ -270,6 +270,15 @@ const FEATURE_GROUPS: Array<{
     ],
   },
   {
+    title: "Auto-Approval Rules",
+    subtitle: "Bypass manual admin review queues for trusted clients. All toggles default to Off and still enforce holds, freezes, and limits.",
+    rows: [
+      { key: "autoApproveBeneficiaries", label: "Auto-Approve Beneficiaries", description: "Automatically approve newly added domestic and SWIFT payees upon submission." },
+      { key: "autoApproveWires", label: "Auto-Approve External Wires", description: "Immediately settle wires to approved beneficiaries while enforcing freezes, holds, and daily limits." },
+      { key: "autoApproveAccountRequests", label: "Auto-Approve Account Opening Requests", description: "Automatically open requested investment or trust accounts without waiting in the review queue." },
+    ],
+  },
+  {
     title: "Cards & Statements",
     subtitle: "Manage card issuance, self-service switches, and CSV exports.",
     rows: [
@@ -1868,6 +1877,9 @@ export function ClientDetailView({
                     canWireInternational: false,
                     canAddBeneficiaries: false,
                     canDeleteBeneficiaries: false,
+                    autoApproveBeneficiaries: false,
+                    autoApproveWires: false,
+                    autoApproveAccountRequests: false,
                     canInstitutionalTransfer: false,
                     canTradeInvestments: false,
                     canBuyInvestments: false,

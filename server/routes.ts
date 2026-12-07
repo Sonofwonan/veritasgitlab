@@ -709,19 +709,108 @@ export async function registerRoutes(
         return res.status(403).json({ message: "New account requests are currently disabled by your advisor." });
       }
       const input = clientAccountOpeningRequestSchema.parse(req.body);
+      const requestedDisplayName = input.requestedDisplayName?.trim() || null;
+      const additionalNotes = input.additionalNotes?.trim() || null;
+
+      if (controls.effective.autoApproveAccountRequests) {
+        if (!hasDatabaseConfig) {
+          return res.status(503).json({ message: "Account provisioning requires an active database connection." });
+        }
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          let newAccountNumber = generateNumericAccountNumber();
+          for (let attempt = 0; attempt < 8; attempt++) {
+            const dupRes = await client.query(`SELECT id FROM accounts WHERE account_number = $1 LIMIT 1`, [newAccountNumber]);
+            if (dupRes.rowCount === 0) break;
+            newAccountNumber = generateNumericAccountNumber();
+          }
+          const { rows: [newAccount] } = await client.query(
+            `INSERT INTO accounts (user_id, account_number, account_type, ownership_structure, display_name, balance, is_demo)
+             VALUES ($1, $2, $3, $4, $5, '0.00', FALSE)
+             RETURNING id, account_number AS "accountNumber", account_type AS "accountType", display_name AS "displayName"`,
+            [userId, newAccountNumber, input.accountType, input.ownershipStructure || null, requestedDisplayName],
+          );
+          const { rows: [createdRequest] } = await client.query(
+            `INSERT INTO account_opening_requests (
+               user_id, account_type, requested_display_name, ownership_structure,
+               investment_objective, risk_tolerance, funding_source, expected_initial_funding,
+               jurisdiction, additional_notes, status, created_account_id,
+               reviewed_by_staff_name, reviewed_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'approved', $11, 'Automated Client Policy', NOW())
+             RETURNING id,
+                       user_id AS "userId",
+                       account_type AS "accountType",
+                       requested_display_name AS "requestedDisplayName",
+                       ownership_structure AS "ownershipStructure",
+                       investment_objective AS "investmentObjective",
+                       risk_tolerance AS "riskTolerance",
+                       funding_source AS "fundingSource",
+                       expected_initial_funding AS "expectedInitialFunding",
+                       jurisdiction,
+                       additional_notes AS "additionalNotes",
+                       status,
+                       admin_notes AS "adminNotes",
+                       created_account_id AS "createdAccountId",
+                       reviewed_at AS "reviewedAt",
+                       created_at AS "createdAt"`,
+            [
+              userId,
+              input.accountType,
+              requestedDisplayName,
+              input.ownershipStructure,
+              input.investmentObjective,
+              input.riskTolerance,
+              input.fundingSource,
+              input.expectedInitialFunding,
+              input.jurisdiction,
+              additionalNotes,
+              newAccount.id,
+            ],
+          );
+          await client.query("COMMIT");
+          await enrollAccountMaintenanceIfConfigured(newAccount.id);
+          await audit(pool, userId, "account_request_auto_approved", {
+            req,
+            category: "account",
+            outcome: "success",
+            actorType: "system",
+            actorLabel: (req.user as User).clientRef || (req.user as User).name,
+            targetClientRef: (req.user as User).clientRef ?? null,
+            metadata: {
+              requestId: createdRequest.id,
+              accountId: newAccount.id,
+              accountType: input.accountType,
+              autoApproved: true,
+            },
+          });
+          return res.status(201).json({
+            ...createdRequest,
+            createdAccountNumber: newAccount.accountNumber,
+            createdAccountLabel: newAccount.displayName || newAccount.accountType,
+          });
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      }
+
       const [created] = await db
         .insert(accountOpeningRequests)
         .values({
           userId,
           accountType: input.accountType,
-          requestedDisplayName: input.requestedDisplayName?.trim() || null,
+          requestedDisplayName,
           ownershipStructure: input.ownershipStructure,
           investmentObjective: input.investmentObjective,
           riskTolerance: input.riskTolerance,
           fundingSource: input.fundingSource,
           expectedInitialFunding: input.expectedInitialFunding,
           jurisdiction: input.jurisdiction,
-          additionalNotes: input.additionalNotes?.trim() || null,
+          additionalNotes,
           status: "pending",
         })
         .returning();
@@ -1297,6 +1386,7 @@ export async function registerRoutes(
       if (!payeeCheck.valid) {
         return res.status(400).json({ message: payeeCheck.message });
       }
+      const autoApproveBeneficiary = Boolean(controls.effective.autoApproveBeneficiaries);
       const payee = await storage.createPayee({
         ...payeeInput,
         accountNumber: payeeCheck.accountNumber,
@@ -1310,12 +1400,13 @@ export async function registerRoutes(
         contactPerson: payeeCheck.address.contactPerson || null,
         currency: payeeCurrency,
         userId: (req.user as User).id,
-        status: "pending_approval",
+        status: autoApproveBeneficiary ? "approved" : "pending_approval",
       } as any);
-      await audit(pool, (req.user as User).id, "beneficiary_added", {
+      await audit(pool, (req.user as User).id, autoApproveBeneficiary ? "beneficiary_auto_approved" : "beneficiary_added", {
         req,
         category: "money_movement",
-        actorType: "client",
+        outcome: autoApproveBeneficiary ? "success" : "pending_review",
+        actorType: autoApproveBeneficiary ? "system" : "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
         metadata: {
@@ -1324,6 +1415,7 @@ export async function registerRoutes(
           country: payeeInput.country,
           currency: payeeInput.currency ?? fallbackCurrency,
           city: payeeCheck.address.city,
+          autoApproved: autoApproveBeneficiary,
         },
       });
       res.status(201).json(payee);
@@ -1422,11 +1514,23 @@ export async function registerRoutes(
         }
       }
 
-      // A request is not a posting. Cash moves only after trusted approval.
+      // A request is not a posting unless per-client wire auto-approval is active and all guards pass.
       if (moneyToCents(amount) <= 0n) throw new Error("Amount must be positive");
-      const transaction = await db.transaction(async (tx) => {
+      const { transaction, autoApproved } = await db.transaction(async (tx) => {
+        if (wireControls.effective.autoApproveWires) {
+          await tx.select({ id: users.id }).from(users).where(eq(users.id, currentUserId)).for("update");
+        }
         const [acc] = await tx.select().from(accounts).where(eq(accounts.id, fromAccountId)).for("update");
-        if (!acc || Number(acc.balance) < Number(amount)) {
+        if (!acc || acc.userId !== currentUserId || (acc as any).isHiddenFromClient) {
+          throw new Error("Unauthorized account");
+        }
+        if ((acc as any).isFrozen) {
+          throw new Error("This account is currently frozen by compliance.");
+        }
+        if ((acc as any).blockOutgoingTransfers) {
+          throw new Error("Outgoing wire transfers are blocked on this account.");
+        }
+        if (Number(acc.balance) < Number(amount)) {
           throw new Error("Insufficient funds in selected account");
         }
 
@@ -1436,6 +1540,39 @@ export async function registerRoutes(
         }
         if (payee.status === "rejected") {
           throw new Error("This beneficiary was declined and cannot receive wire transfers");
+        }
+
+        if (wireControls.effective.dailyWireLimit !== null) {
+          const limitCents = moneyToCents(wireControls.effective.dailyWireLimit.toFixed(2));
+          const dailyRes = await tx.execute(sql`
+            SELECT COALESCE(SUM(t.amount), 0)::text AS total
+            FROM transactions t
+            JOIN accounts a ON a.id = t.from_account_id
+            WHERE a.user_id = ${currentUserId}
+              AND t.transaction_type = 'payment'
+              AND t.status != 'failed'
+              AND t.created_at >= NOW() - INTERVAL '24 hours'
+          `);
+          const totalRaw = (dailyRes as any)?.rows?.[0]?.total || "0";
+          const usedTodayCents = moneyToCents(totalRaw);
+          if (usedTodayCents + moneyToCents(amount) > limitCents) {
+            throw new Error(`This instruction exceeds your 24-hour wire limit of ${wireControls.effective.dailyWireLimit.toLocaleString()}.`);
+          }
+        }
+
+        const shouldAutoApprove =
+          Boolean(wireControls.effective.autoApproveWires) &&
+          payee.status === "approved";
+
+        if (shouldAutoApprove) {
+          const [debited] = await tx
+            .update(accounts)
+            .set({ balance: sql`${accounts.balance} - ${amount}` })
+            .where(and(eq(accounts.id, fromAccountId), sql`${accounts.balance} >= ${amount}::numeric`))
+            .returning({ id: accounts.id });
+          if (!debited) {
+            throw new Error("Insufficient funds in selected account");
+          }
         }
 
         const accountWireCurrency = accountCurrency(acc, req.user as any);
@@ -1456,33 +1593,46 @@ export async function registerRoutes(
           amount,
           description: finalDescription,
           transactionType: 'payment',
-          status: 'pending',
-          cashDebitDeferred: true,
+          status: shouldAutoApprove ? 'completed' : 'pending',
+          cashDebitDeferred: !shouldAutoApprove,
           entryOrigin: 'client',
           evidenceRef: reference || null,
           isDemo: false,
         }).returning();
 
-        return t;
+        if (shouldAutoApprove && t && hasDatabaseConfig) {
+          await tx.execute(sql`SELECT record_cash_posting(${t.id}::integer,${fromAccountId}::integer)`);
+        }
+
+        return { transaction: t, autoApproved: shouldAutoApprove };
       });
 
       await recordTransactionAudit(pool, {
         transactionId: transaction?.id ?? null,
         entryOrigin: "client",
-        action: "client_submitted",
-        actorType: "client",
-        actorName: (req.user as User).name,
+        action: autoApproved ? "auto_approved" : "client_submitted",
+        actorType: autoApproved ? "system" : "client",
+        actorName: autoApproved ? "Automated Client Policy" : (req.user as User).name,
         evidenceRef: reference || null,
-        reason: `Client submitted ${wireType} wire transfer request`,
+        reason: autoApproved
+          ? `Auto-approved ${wireType} wire transfer per client policy`
+          : `Client submitted ${wireType} wire transfer request`,
       });
-      await audit(pool, currentUserId, "wire_transfer_submitted", {
+      await audit(pool, currentUserId, autoApproved ? "wire_transfer_auto_approved" : "wire_transfer_submitted", {
         req,
         category: "money_movement",
-        outcome: "pending_review",
-        actorType: "client",
+        outcome: autoApproved ? "success" : "pending_review",
+        actorType: autoApproved ? "system" : "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { transactionId: transaction?.id, wireType, amount, payeeId, targetCurrency: targetCurrency ?? null },
+        metadata: {
+          transactionId: transaction?.id,
+          wireType,
+          amount,
+          payeeId,
+          targetCurrency: targetCurrency ?? null,
+          autoApproved,
+        },
       });
 
       res.status(201).json(transaction);
