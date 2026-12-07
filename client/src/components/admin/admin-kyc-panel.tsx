@@ -85,7 +85,7 @@ export function ClientKycReviewWorkspace({
   const [expiresAt, setExpiresAt] = useState("");
   const [reviewerNotes, setReviewerNotes] = useState("");
   const [clientMessage, setClientMessage] = useState("");
-  const [notifyClient, setNotifyClient] = useState(true);
+  const [notifyClient, setNotifyClient] = useState(false);
 
   const [previewDoc, setPreviewDoc] = useState<{
     doc: KycDocumentRecord;
@@ -441,7 +441,7 @@ export function ClientKycReviewWorkspace({
           </div>
 
           <div className="space-y-1">
-            <label className="text-slate-300 block">Message to Client (shown on portal &amp; notification)</label>
+            <label className="text-slate-300 block">Message to Client (shown on KYC Verification tab)</label>
             <Textarea
               rows={2}
               value={clientMessage}
@@ -463,7 +463,7 @@ export function ClientKycReviewWorkspace({
           </div>
 
           <div className="flex items-center justify-between pt-1">
-            <span className="text-slate-300">Notify client automatically via Inbox / Email / SMS</span>
+            <span className="text-slate-300">Send Email / SMS notice (portal Alerts &amp; Inbox stay quiet)</span>
             <Switch checked={notifyClient} onCheckedChange={setNotifyClient} />
           </div>
 

@@ -35,7 +35,7 @@ type AdminWsTicket = {
 };
 
 type WsClientMeta =
-  | { role: "client"; userId: number }
+  | { role: "client"; userId: number; clientName: string }
   | { role: "admin"; staffId: number | null; staffName: string };
 
 const wsTickets = new Map<string, AdminWsTicket>();
@@ -59,7 +59,7 @@ function normalizeSenderRole(raw: unknown): ChatSenderRole {
 function normalizeClientFacingStaffName(role: ChatSenderRole, rawName: unknown): string {
   const name = typeof rawName === "string" ? rawName.trim() : "";
   if (role === "client") return name || "Client";
-  if (role === "assistant") return name || "Veritas AI Assistant";
+  if (role === "assistant") return name || "Veritas Bot";
   if (!name || /configured administrator|private client advisory desk|\badmin\b/i.test(name)) {
     return "Veritas Support";
   }
@@ -298,24 +298,79 @@ async function listMessagesForUser(pool: Pool, userId: number, limit = 200): Pro
   return rows.map(mapRow);
 }
 
-async function deleteConversationForUser(pool: Pool, userId: number): Promise<number> {
+export async function clearChatForUser(
+  pool: Pool,
+  userId: number,
+  createdAtOrBefore?: Date | string,
+): Promise<number> {
+  const cutoffDate =
+    createdAtOrBefore === undefined
+      ? null
+      : createdAtOrBefore instanceof Date
+        ? createdAtOrBefore
+        : new Date(createdAtOrBefore);
+  const hasCutoff = Boolean(cutoffDate && !Number.isNaN(cutoffDate.getTime()));
+
+  let deletedCount = 0;
+  let hasRemainingMessages = false;
+
   if (!hasDatabaseConfig) {
-    let removed = 0;
+    const cutoffMs = hasCutoff && cutoffDate ? cutoffDate.getTime() : Infinity;
     for (let i = memoryChatMessages.length - 1; i >= 0; i--) {
-      if (memoryChatMessages[i].userId === userId) {
+      const m = memoryChatMessages[i];
+      if (m.userId !== userId) continue;
+      if (!hasCutoff || new Date(m.createdAt).getTime() <= cutoffMs) {
         memoryChatMessages.splice(i, 1);
-        removed++;
+        deletedCount++;
+      } else {
+        hasRemainingMessages = true;
       }
     }
-    await resetChatSession(pool, userId);
-    return removed;
+    if (!hasCutoff || !hasRemainingMessages) {
+      await resetChatSession(pool, userId);
+    }
+  } else {
+    if (hasCutoff && cutoffDate) {
+      const { rowCount } = await pool.query(
+        `DELETE FROM client_advisor_messages WHERE user_id = $1 AND created_at <= $2`,
+        [userId, cutoffDate],
+      );
+      deletedCount = rowCount ?? 0;
+      const { rows } = await pool.query(
+        `SELECT 1 FROM client_advisor_messages WHERE user_id = $1 LIMIT 1`,
+        [userId],
+      );
+      hasRemainingMessages = rows.length > 0;
+    } else {
+      const { rowCount } = await pool.query(
+        `DELETE FROM client_advisor_messages WHERE user_id = $1`,
+        [userId],
+      );
+      deletedCount = rowCount ?? 0;
+    }
+    if (!hasCutoff || !hasRemainingMessages) {
+      await resetChatSession(pool, userId);
+    }
   }
-  const { rowCount } = await pool.query(
-    `DELETE FROM client_advisor_messages WHERE user_id = $1`,
-    [userId],
-  );
-  await resetChatSession(pool, userId);
-  return rowCount ?? 0;
+
+  if (deletedCount > 0 || !hasCutoff) {
+    const deletedAt = new Date().toISOString();
+    broadcastChatEvent(userId, { type: "chat:deleted", userId, deletedAt });
+    if (!hasCutoff || !hasRemainingMessages) {
+      broadcastChatEvent(userId, {
+        type: "chat:mode",
+        userId,
+        mode: defaultChatMode(),
+        escalatedAt: null,
+      });
+    }
+  }
+
+  return deletedCount;
+}
+
+async function deleteConversationForUser(pool: Pool, userId: number): Promise<number> {
+  return clearChatForUser(pool, userId);
 }
 
 async function insertChatMessage(
@@ -458,11 +513,15 @@ export function registerChatRoutes(
   pool: Pool,
   requireAdmin: RequestHandler,
   requireAuth: RequestHandler,
+  onPurgeExpiredSessions?: () => Promise<void>,
 ) {
   if (!chatRetentionTimer) {
     chatRetentionTimer = setInterval(() => {
       void purgeExpiredChatMessages(pool).catch(() => {});
-    }, 30 * 60 * 1000);
+      if (onPurgeExpiredSessions) {
+        void onPurgeExpiredSessions().catch(() => {});
+      }
+    }, 5 * 60 * 1000);
     chatRetentionTimer.unref?.();
   }
 
@@ -534,6 +593,13 @@ export function registerChatRoutes(
       });
 
       if (effectiveMode === "ai") {
+        broadcastChatEvent(user.id, {
+          type: "chat:typing",
+          userId: user.id,
+          senderRole: "assistant",
+          senderName: "Veritas Bot",
+          isTyping: true,
+        });
         try {
           const aiResult = await generateClientChatAiReply({
             pool,
@@ -546,7 +612,7 @@ export function registerChatRoutes(
             userId: user.id,
             senderRole: "assistant",
             senderStaffId: null,
-            senderName: "Veritas AI Assistant",
+            senderName: "Veritas Bot",
             body: aiResult.reply,
             metadata: {
               suggestedRoutes: aiResult.suggestedRoutes,
@@ -594,6 +660,14 @@ export function registerChatRoutes(
             });
           }
           throw aiErr;
+        } finally {
+          broadcastChatEvent(user.id, {
+            type: "chat:typing",
+            userId: user.id,
+            senderRole: "assistant",
+            senderName: "Veritas Bot",
+            isTyping: false,
+          });
         }
       }
 
@@ -667,7 +741,7 @@ export function registerChatRoutes(
     const userId = (req.user as User).id;
     if (!isChatAiConfigured()) {
       return res.status(503).json({
-        message: "AI Assistant is temporarily unavailable. Continue chatting directly with Veritas Support.",
+        message: "Veritas Bot is temporarily unavailable. Continue chatting directly with Veritas Support.",
       });
     }
     try {
@@ -680,7 +754,7 @@ export function registerChatRoutes(
       });
       return res.json({ ok: true, mode: session.mode, escalatedAt: null });
     } catch (err: any) {
-      return res.status(500).json({ message: err?.message || "Failed to switch to AI Assistant" });
+      return res.status(500).json({ message: err?.message || "Failed to switch to Veritas Bot" });
     }
   });
 
@@ -715,6 +789,9 @@ export function registerChatRoutes(
   app.get("/api/admin/chat/threads", requireAdmin, async (_req, res) => {
     res.set("Cache-Control", "no-store");
     try {
+      if (onPurgeExpiredSessions) {
+        await onPurgeExpiredSessions().catch(() => {});
+      }
       await purgeExpiredChatMessages(pool);
       let threads: AdminChatThreadSummary[] = [];
 
@@ -814,6 +891,9 @@ export function registerChatRoutes(
     if (!parsedId.success) return res.status(400).json({ message: "Invalid client user ID" });
 
     try {
+      if (onPurgeExpiredSessions) {
+        await onPurgeExpiredSessions().catch(() => {});
+      }
       const client = await findClientById(pool, parsedId.data);
       if (!client) return res.status(404).json({ message: "Client not found" });
       const [messages, session] = await Promise.all([
@@ -983,7 +1063,11 @@ export function setupChatWebSocket(
     } else {
       const clientUser = await authenticateWsClient(req as unknown as Request);
       if (clientUser) {
-        meta = { role: "client", userId: clientUser.id };
+        meta = {
+          role: "client",
+          userId: clientUser.id,
+          clientName: clientUser.name || clientUser.clientRef || "Client",
+        };
       }
     }
 
@@ -1024,10 +1108,57 @@ export function setupChatWebSocket(
       sendWsPayload(ws, { type: "chat:connected", role: "client", userId: meta.userId });
     }
 
+    ws.on("message", (rawData) => {
+      try {
+        const text = typeof rawData === "string" ? rawData : rawData.toString("utf8");
+        if (text.length > 1024) return;
+        const parsed = JSON.parse(text);
+        if (!parsed || parsed.type !== "chat:typing") return;
+        const isTyping = Boolean(parsed.isTyping);
+        if (meta.role === "client") {
+          for (const adminWs of adminSockets) {
+            sendWsPayload(adminWs, {
+              type: "chat:typing",
+              userId: meta.userId,
+              senderRole: "client",
+              senderName: meta.clientName,
+              isTyping,
+            });
+          }
+        } else {
+          const targetUserId = Number(parsed.userId);
+          if (!Number.isInteger(targetUserId) || targetUserId <= 0) return;
+          const userConns = clientSockets.get(targetUserId);
+          if (userConns) {
+            for (const clientWs of userConns) {
+              sendWsPayload(clientWs, {
+                type: "chat:typing",
+                userId: targetUserId,
+                senderRole: "admin",
+                senderName: normalizeClientFacingStaffName("admin", meta.staffName),
+                isTyping,
+              });
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed client/admin WebSocket frames
+      }
+    });
+
     ws.on("close", () => {
       if (meta.role === "admin") {
         adminSockets.delete(ws);
       } else {
+        for (const adminWs of adminSockets) {
+          sendWsPayload(adminWs, {
+            type: "chat:typing",
+            userId: meta.userId,
+            senderRole: "client",
+            senderName: meta.clientName,
+            isTyping: false,
+          });
+        }
         const set = clientSockets.get(meta.userId);
         if (set) {
           set.delete(ws);

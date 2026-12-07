@@ -12,7 +12,6 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { CHAT_RETENTION_DAYS } from "@shared/chat";
 import { useClientAdvisorChat } from "@/hooks/use-chat";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { cn } from "@/lib/utils";
@@ -59,6 +58,9 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
     isError,
     refetch,
     wsConnected,
+    remoteTyping,
+    isAiResponding,
+    sendTyping,
     sendMessage,
     sending,
     sendError,
@@ -71,6 +73,25 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
 
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const typingTimerRef = useRef<number | null>(null);
+  const typingSentRef = useRef(false);
+
+  const stopTypingSignal = () => {
+    if (typeof window !== "undefined" && typingTimerRef.current !== null) {
+      window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (typingSentRef.current) {
+      typingSentRef.current = false;
+      sendTyping(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopTypingSignal();
+    };
+  }, []);
 
   useEffect(() => {
     if (unreadCount > 0) {
@@ -78,21 +99,48 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
     }
   }, [unreadCount, markRead]);
 
+  const showTypingIndicator = Boolean(isAiResponding || remoteTyping);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages.length, mode]);
+  }, [messages.length, mode, showTypingIndicator]);
+
+  const handleDraftChange = (nextValue: string) => {
+    setDraft(nextValue);
+    if (typeof window === "undefined") return;
+    if (nextValue.trim().length > 0) {
+      if (!typingSentRef.current) {
+        typingSentRef.current = true;
+        sendTyping(true);
+      }
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current);
+      }
+      typingTimerRef.current = window.setTimeout(() => {
+        typingTimerRef.current = null;
+        typingSentRef.current = false;
+        sendTyping(false);
+      }, 2_500);
+    } else {
+      stopTypingSignal();
+    }
+  };
 
   const handleSendText = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || sending) return;
+    stopTypingSignal();
+    const clearedDraft = text === draft;
+    if (clearedDraft) setDraft("");
     try {
       await sendMessage({ message: trimmed, mode });
-      setDraft("");
-    } catch {
-      // sendError rendered inline
+    } catch (err: any) {
+      if (clearedDraft && err?.code !== "AI_UNAVAILABLE") {
+        setDraft(trimmed);
+      }
     }
   };
 
@@ -108,6 +156,10 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
   };
 
   const isAiMode = mode === "ai";
+  const typingIsAssistant = isAiResponding || remoteTyping?.senderRole === "assistant";
+  const typingLabel = typingIsAssistant
+    ? "Veritas Bot is typing…"
+    : `${remoteTyping?.senderName || supportName} is typing…`;
 
   return (
     <section
@@ -144,19 +196,19 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white">
-                {isAiMode ? "AI Assistant" : "Live Support"}
+                {isAiMode ? "Concierge Bot" : "Live Support"}
               </span>
               <h2 className="text-sm font-semibold text-white truncate">
-                {isAiMode ? "Veritas AI Assistant" : supportName}
+                {isAiMode ? "Veritas Bot" : supportName}
               </h2>
             </div>
             <p className="mt-1 text-[11px] text-white/80 leading-relaxed">
               {isAiMode
-                ? "Platform & settings guide · Connect to Support anytime"
+                ? "Quick help for portal & settings · Switch to Support anytime"
                 : wsConnected
                   ? "Connected directly to Veritas Support"
                   : "Encrypted live support channel"}{" "}
-              · Messages auto-delete after {CHAT_RETENTION_DAYS} days.
+              · Conversation auto-deletes when your session expires.
             </p>
           </div>
         </div>
@@ -197,7 +249,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
             <>
               <Sparkles className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />
               <span className="truncate font-medium text-slate-700 dark:text-foreground">
-                AI Guide active for UI, settings &amp; status help
+                Veritas Bot active — quick help with portal &amp; settings
               </span>
             </>
           ) : (
@@ -236,7 +288,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
                 className="h-7 px-2.5 text-[11px] font-medium border-slate-200 dark:border-border bg-white dark:bg-card gap-1"
               >
                 <Sparkles className="h-3 w-3" />
-                {switchingToAi ? "Switching…" : "Ask AI Assistant"}
+                {switchingToAi ? "Switching…" : "Ask Veritas Bot"}
               </Button>
             )
           )}
@@ -261,18 +313,18 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
               Retry
             </Button>
           </div>
-        ) : messages.length === 0 ? (
+        ) : messages.length === 0 && !showTypingIndicator ? (
           <div className="py-6 text-center space-y-3">
             <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-md bg-[var(--site-soft-tint)] dark:bg-primary/15 text-[var(--site-brand)] dark:text-primary">
               {isAiMode ? <Sparkles className="h-4 w-4" /> : <MessageSquare className="h-4 w-4" />}
             </div>
             <div className="space-y-1">
               <p className="text-xs font-semibold text-slate-800 dark:text-foreground">
-                {isAiMode ? "How can Veritas AI Assistant help?" : "Direct message with Veritas Support"}
+                {isAiMode ? "How can Veritas Bot help today?" : "Direct message with Veritas Support"}
               </p>
               <p className="text-xs text-slate-500 dark:text-muted-foreground max-w-md mx-auto">
                 {isAiMode
-                  ? "Ask how to update settings, configure security or alerts, check pending transactions, or click Connect to Support anytime."
+                  ? "Ask anything about settings, security, alerts, or pending transfers — or tap Connect to Support anytime."
                   : "Send a message below to chat directly with Veritas Support. Replies appear here live."}
               </p>
             </div>
@@ -293,102 +345,137 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
             )}
           </div>
         ) : (
-          messages.map((msg) => {
-            const isClient = msg.senderRole === "client";
-            const isAssistant = msg.senderRole === "assistant";
-            const suggestedRoutes = Array.isArray(msg.metadata?.suggestedRoutes)
-              ? msg.metadata.suggestedRoutes.filter((r) => r && isSafeInternalRoute(r.route))
-              : [];
+          <>
+            {messages.map((msg) => {
+              const isClient = msg.senderRole === "client";
+              const isAssistant = msg.senderRole === "assistant";
+              const isPendingOptimistic = msg.id < 0;
+              const suggestedRoutes = Array.isArray(msg.metadata?.suggestedRoutes)
+                ? msg.metadata.suggestedRoutes.filter((r) => r && isSafeInternalRoute(r.route))
+                : [];
 
-            return (
-              <div
-                key={msg.id}
-                data-testid={`client-chat-msg-${msg.id}`}
-                className={cn("flex flex-col", isClient ? "items-end" : "items-start")}
-              >
+              return (
                 <div
-                  className={cn(
-                    "max-w-[88%] rounded-lg px-3.5 py-2.5 text-xs leading-relaxed border",
-                    isClient
-                      ? "bg-[var(--site-brand)] text-white border-[var(--site-brand)] dark:bg-primary dark:text-primary-foreground dark:border-primary"
-                      : isAssistant
-                        ? "bg-white dark:bg-card text-slate-800 dark:text-foreground border-slate-200 dark:border-border shadow-2xs"
-                        : "bg-emerald-50/70 dark:bg-emerald-950/30 text-slate-900 dark:text-foreground border-emerald-200 dark:border-emerald-800/60 shadow-2xs",
-                  )}
+                  key={msg.id}
+                  data-testid={`client-chat-msg-${msg.id}`}
+                  className={cn("flex flex-col", isClient ? "items-end" : "items-start")}
                 >
                   <div
                     className={cn(
-                      "flex items-center justify-between gap-3 text-[10px] mb-1",
+                      "max-w-[88%] rounded-lg px-3.5 py-2.5 text-xs leading-relaxed border",
                       isClient
-                        ? "text-white/75 dark:text-primary-foreground/75"
+                        ? "bg-[var(--site-brand)] text-white border-[var(--site-brand)] dark:bg-primary dark:text-primary-foreground dark:border-primary"
                         : isAssistant
-                          ? "text-[var(--site-brand)] dark:text-primary"
-                          : "text-emerald-700 dark:text-emerald-300",
+                          ? "bg-white dark:bg-card text-slate-800 dark:text-foreground border-slate-200 dark:border-border shadow-2xs"
+                          : "bg-emerald-50/70 dark:bg-emerald-950/30 text-slate-900 dark:text-foreground border-emerald-200 dark:border-emerald-800/60 shadow-2xs",
                     )}
                   >
-                    <span className="inline-flex items-center gap-1 font-semibold">
-                      {isAssistant && <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                      {isClient ? "You" : msg.senderName}
-                    </span>
-                    <span className="tabular-nums opacity-80">
-                      {new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                    </span>
-                  </div>
-                  <p className="whitespace-pre-wrap break-words">{msg.body}</p>
-
-                  {suggestedRoutes.length > 0 && (
-                    <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-border flex flex-wrap gap-1.5">
-                      {suggestedRoutes.map((action) => (
-                        <button
-                          key={`${action.route}-${action.label}`}
-                          type="button"
-                          onClick={() => handleNavigate(action.route)}
-                          data-testid="chat-suggested-route"
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-[var(--site-brand)] dark:text-primary hover:bg-slate-100 dark:hover:bg-muted transition-colors"
-                        >
-                          <span>{action.label}</span>
-                          <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {isAssistant && msg.metadata?.offerSupport && isAiMode && (
-                    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-border flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-500 dark:text-muted-foreground">
-                        Need human review?
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={escalating}
-                        onClick={() => void escalateToSupport(undefined)}
-                        className="h-6 px-2 text-[11px] border-slate-200 dark:border-border gap-1"
-                      >
-                        <Headphones className="h-3 w-3" />
-                        Connect to Support
-                      </Button>
-                    </div>
-                  )}
-
-                  {isClient && (
-                    <div className="mt-1 flex justify-end text-[10px] text-white/70 dark:text-primary-foreground/70">
-                      {msg.readByAdminAt ? (
-                        <span className="inline-flex items-center gap-0.5">
-                          <CheckCheck className="h-3 w-3" /> Read
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-0.5">
-                          <Check className="h-3 w-3" /> Sent
-                        </span>
+                    <div
+                      className={cn(
+                        "flex items-center justify-between gap-3 text-[10px] mb-1",
+                        isClient
+                          ? "text-white/75 dark:text-primary-foreground/75"
+                          : isAssistant
+                            ? "text-[var(--site-brand)] dark:text-primary"
+                            : "text-emerald-700 dark:text-emerald-300",
                       )}
+                    >
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        {isAssistant && <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                        {isClient ? "You" : msg.senderName}
+                      </span>
+                      <span className="tabular-nums opacity-80">
+                        {new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </span>
                     </div>
+                    <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+
+                    {suggestedRoutes.length > 0 && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-border flex flex-wrap gap-1.5">
+                        {suggestedRoutes.map((action) => (
+                          <button
+                            key={`${action.route}-${action.label}`}
+                            type="button"
+                            onClick={() => handleNavigate(action.route)}
+                            data-testid="chat-suggested-route"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-[var(--site-brand)] dark:text-primary hover:bg-slate-100 dark:hover:bg-muted transition-colors"
+                          >
+                            <span>{action.label}</span>
+                            <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {isAssistant && msg.metadata?.offerSupport && isAiMode && (
+                      <div className="mt-2 pt-2 border-t border-slate-100 dark:border-border flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500 dark:text-muted-foreground">
+                          Need human review?
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={escalating}
+                          onClick={() => void escalateToSupport(undefined)}
+                          className="h-6 px-2 text-[11px] border-slate-200 dark:border-border gap-1"
+                        >
+                          <Headphones className="h-3 w-3" />
+                          Connect to Support
+                        </Button>
+                      </div>
+                    )}
+
+                    {isClient && (
+                      <div className="mt-1 flex justify-end text-[10px] text-white/70 dark:text-primary-foreground/70">
+                        {isPendingOptimistic ? (
+                          <span className="opacity-85">Sending…</span>
+                        ) : msg.readByAdminAt ? (
+                          <span className="inline-flex items-center gap-0.5">
+                            <CheckCheck className="h-3 w-3" /> Read
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5">
+                            <Check className="h-3 w-3" /> Sent
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {showTypingIndicator && (
+              <div
+                data-testid="chat-typing-indicator"
+                role="status"
+                aria-live="polite"
+                className="flex flex-col items-start"
+              >
+                <div
+                  className={cn(
+                    "inline-flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-2xs",
+                    typingIsAssistant
+                      ? "bg-white dark:bg-card text-slate-700 dark:text-foreground border-slate-200 dark:border-border"
+                      : "bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/60",
                   )}
+                >
+                  {typingIsAssistant ? (
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary shrink-0 animate-pulse" aria-hidden="true" />
+                  ) : (
+                    <Headphones className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 animate-pulse" aria-hidden="true" />
+                  )}
+                  <span className="font-medium">{typingLabel}</span>
+                  <span className="inline-flex items-center gap-1" aria-hidden="true">
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-bounce [animation-delay:-0.3s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-bounce [animation-delay:-0.15s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-bounce" />
+                  </span>
                 </div>
               </div>
-            );
-          })
+            )}
+          </>
         )}
       </div>
 
@@ -406,7 +493,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
           >
             <span className="flex items-center gap-1.5">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              {sendError || "AI Assistant is temporarily unavailable."}
+              {sendError || "Veritas Bot is temporarily unavailable."}
             </span>
             {isAiMode && (
               <Button
@@ -425,7 +512,8 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
         <div className={cn("flex gap-2", compact ? "items-end" : "flex-col sm:flex-row sm:items-end")}>
           <Textarea
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => handleDraftChange(e.target.value)}
+            onBlur={stopTypingSignal}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -435,8 +523,8 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
             placeholder={
               isAiMode
                 ? compact
-                  ? "Ask AI about settings or type support…"
-                  : "Ask AI Assistant about settings, security, or transfers — or click Connect to Support…"
+                  ? "Chat with Veritas Bot…"
+                  : "Ask Veritas Bot about settings, security, or transfers — or click Connect to Support…"
                 : compact
                   ? "Message Veritas Support…"
                   : "Write a message to Veritas Support…"

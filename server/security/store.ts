@@ -919,6 +919,113 @@ export async function revokeSessions(db: PoolClient, userId: number, keepSid?: s
   }
 }
 
+const SESSION_INACTIVITY_LIMIT_MS = 25 * 60 * 1000;
+
+export async function getExpiredSessionCutoffForUser(userId: number, nowMs: number = Date.now()): Promise<Date | null> {
+  if (!hasDatabaseConfig) {
+    let hasActive = false;
+    let latestExpiredMs: number | null = null;
+    for (const sess of memoryActiveSessions.values()) {
+      if (sess.userId !== userId) continue;
+      const lastSeenMs = new Date(sess.lastSeenAt).getTime();
+      const expiresMs = new Date(sess.expiresAt).getTime();
+      const revokedMs = typeof sess.revokedAt === "number" ? sess.revokedAt : Infinity;
+      const effectiveExpiryMs = Math.min(expiresMs, lastSeenMs + SESSION_INACTIVITY_LIMIT_MS, revokedMs);
+      if (Number.isFinite(effectiveExpiryMs) && effectiveExpiryMs > nowMs && !sess.revokedAt) {
+        hasActive = true;
+        break;
+      }
+      if (Number.isFinite(effectiveExpiryMs) && effectiveExpiryMs <= nowMs) {
+        if (latestExpiredMs === null || effectiveExpiryMs > latestExpiredMs) {
+          latestExpiredMs = effectiveExpiryMs;
+        }
+      }
+    }
+    if (hasActive || latestExpiredMs === null) return null;
+    return new Date(latestExpiredMs);
+  }
+
+  const { rows } = await pool.query(
+    `SELECT
+       BOOL_OR(revoked_at IS NULL AND expires_at > NOW() AND last_seen_at > NOW() - INTERVAL '25 minutes') AS "hasActive",
+       MAX(
+         LEAST(
+           expires_at,
+           last_seen_at + INTERVAL '25 minutes',
+           COALESCE(revoked_at, expires_at)
+         )
+       ) FILTER (
+         WHERE revoked_at IS NOT NULL
+            OR expires_at <= NOW()
+            OR last_seen_at <= NOW() - INTERVAL '25 minutes'
+       ) AS "latestExpiredAt"
+     FROM client_active_sessions
+     WHERE user_id = $1`,
+    [userId],
+  ).catch(() => ({ rows: [] as any[] }));
+
+  const row = rows[0];
+  if (!row || row.hasActive || !row.latestExpiredAt) return null;
+  const dt = new Date(row.latestExpiredAt);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+export async function getExpiredSessionCutoffsForAllUsers(nowMs: number = Date.now()): Promise<Map<number, Date>> {
+  const out = new Map<number, Date>();
+  if (!hasDatabaseConfig) {
+    const activeUsers = new Set<number>();
+    const latestExpiredByUser = new Map<number, number>();
+    for (const sess of memoryActiveSessions.values()) {
+      const lastSeenMs = new Date(sess.lastSeenAt).getTime();
+      const expiresMs = new Date(sess.expiresAt).getTime();
+      const revokedMs = typeof sess.revokedAt === "number" ? sess.revokedAt : Infinity;
+      const effectiveExpiryMs = Math.min(expiresMs, lastSeenMs + SESSION_INACTIVITY_LIMIT_MS, revokedMs);
+      if (Number.isFinite(effectiveExpiryMs) && effectiveExpiryMs > nowMs && !sess.revokedAt) {
+        activeUsers.add(sess.userId);
+      } else if (Number.isFinite(effectiveExpiryMs) && effectiveExpiryMs <= nowMs) {
+        const prev = latestExpiredByUser.get(sess.userId);
+        if (prev === undefined || effectiveExpiryMs > prev) {
+          latestExpiredByUser.set(sess.userId, effectiveExpiryMs);
+        }
+      }
+    }
+    for (const [uid, ms] of latestExpiredByUser.entries()) {
+      if (!activeUsers.has(uid)) {
+        out.set(uid, new Date(ms));
+      }
+    }
+    return out;
+  }
+
+  const { rows } = await pool.query(
+    `SELECT
+       user_id AS "userId",
+       BOOL_OR(revoked_at IS NULL AND expires_at > NOW() AND last_seen_at > NOW() - INTERVAL '25 minutes') AS "hasActive",
+       MAX(
+         LEAST(
+           expires_at,
+           last_seen_at + INTERVAL '25 minutes',
+           COALESCE(revoked_at, expires_at)
+         )
+       ) FILTER (
+         WHERE revoked_at IS NOT NULL
+            OR expires_at <= NOW()
+            OR last_seen_at <= NOW() - INTERVAL '25 minutes'
+       ) AS "latestExpiredAt"
+     FROM client_active_sessions
+     GROUP BY user_id`,
+  ).catch(() => ({ rows: [] as any[] }));
+
+  for (const row of rows) {
+    if (row.hasActive || !row.latestExpiredAt) continue;
+    const dt = new Date(row.latestExpiredAt);
+    if (!Number.isNaN(dt.getTime())) {
+      out.set(Number(row.userId), dt);
+    }
+  }
+  return out;
+}
+
 export async function recordComplianceAudit(input: ComplianceAuditInput) {
   const ctx = extractRequestAuditContext(input.req);
   const outcome: SecurityOutcome = input.outcome || "success";

@@ -108,12 +108,61 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
   },
 ];
 
+export const ADMIN_UPDATE_TEMPLATE_KEYS = new Set<string>([
+  "2fa_expiration_extended",
+  "kyc_verified",
+  "kyc_action_required",
+  "kyc_rejected",
+  "kyc_expiring_soon",
+]);
+
 let memoryChannelConfig: NotificationChannelConfig = { ...DEFAULT_NOTIFICATION_CHANNEL_CONFIG };
 const memoryTemplates = new Map<string, NotificationTemplateRecord>(
   DEFAULT_TEMPLATES.map((t) => [t.key, { ...t, updatedAt: new Date().toISOString() }]),
 );
 const memoryNotifications: ClientNotificationRecord[] = [];
 let memoryNotificationNextId = 1;
+
+export async function clearNotificationsForUser(
+  pool: Pool,
+  userId: number,
+  createdAtOrBefore?: Date | string,
+): Promise<number> {
+  const cutoffDate =
+    createdAtOrBefore === undefined
+      ? null
+      : createdAtOrBefore instanceof Date
+        ? createdAtOrBefore
+        : new Date(createdAtOrBefore);
+  const hasCutoff = Boolean(cutoffDate && !Number.isNaN(cutoffDate.getTime()));
+
+  if (!hasDatabaseConfig) {
+    const cutoffMs = hasCutoff && cutoffDate ? cutoffDate.getTime() : Infinity;
+    let removed = 0;
+    for (let i = memoryNotifications.length - 1; i >= 0; i--) {
+      const n = memoryNotifications[i];
+      if (n.userId !== userId) continue;
+      if (!hasCutoff || new Date(n.createdAt).getTime() <= cutoffMs) {
+        memoryNotifications.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  if (hasCutoff && cutoffDate) {
+    const { rowCount } = await pool.query(
+      `DELETE FROM client_notifications WHERE user_id = $1 AND created_at <= $2`,
+      [userId, cutoffDate],
+    );
+    return rowCount ?? 0;
+  }
+  const { rowCount } = await pool.query(
+    `DELETE FROM client_notifications WHERE user_id = $1`,
+    [userId],
+  );
+  return rowCount ?? 0;
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -426,6 +475,7 @@ export async function dispatchNotificationToClient(
     body: string;
     details?: string;
     sentByStaffName?: string | null;
+    suppressInApp?: boolean;
   },
 ): Promise<ClientNotificationRecord> {
   const config = await getChannelConfig(pool);
@@ -438,8 +488,12 @@ export async function dispatchNotificationToClient(
   const renderedBody = renderTemplateText(input.body, vars);
   const now = new Date().toISOString();
 
+  const isAdminUpdateTemplate = Boolean(
+    input.suppressInApp || (input.templateKey && ADMIN_UPDATE_TEMPLATE_KEYS.has(input.templateKey)),
+  );
+
   const deliveryResults: Partial<Record<NotificationChannel, ChannelDeliveryResult>> = {};
-  const uniqueChannels = Array.from(new Set(input.channels));
+  const uniqueChannels = Array.from(new Set(input.channels)).filter((ch) => !(isAdminUpdateTemplate && ch === "in_app"));
 
   if (uniqueChannels.includes("in_app")) {
     deliveryResults.in_app = config.inAppEnabled
@@ -454,6 +508,27 @@ export async function dispatchNotificationToClient(
   }
   if (uniqueChannels.includes("whatsapp")) {
     deliveryResults.whatsapp = await deliverSmsOrWhatsappChannel("whatsapp", config, targetUser.phoneNumber, renderedSubject, renderedBody);
+  }
+
+  if (isAdminUpdateTemplate && uniqueChannels.length === 0) {
+    return {
+      id: 0,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      userEmail: targetUser.email,
+      userPhone: targetUser.phoneNumber ?? null,
+      userClientRef: targetUser.clientRef ?? null,
+      category: input.category,
+      priority: input.priority || "normal",
+      templateKey: input.templateKey ?? null,
+      subject: renderedSubject,
+      body: renderedBody,
+      channelsRequested: [],
+      deliveryResults,
+      sentByStaffName: sanitizeClientStaffName(input.sentByStaffName),
+      readAt: null,
+      createdAt: now,
+    };
   }
 
   if (!hasDatabaseConfig) {
@@ -631,10 +706,17 @@ export function registerNotificationRoutes(
   app.get("/api/notifications", requireAuth, async (req, res) => {
     res.set("Cache-Control", "no-store");
     const userId = (req.user as User).id;
+    const blockedTemplates = Array.from(ADMIN_UPDATE_TEMPLATE_KEYS);
     try {
       if (!hasDatabaseConfig) {
         const items = memoryNotifications
-          .filter((n) => n.userId === userId && n.channelsRequested.includes("in_app") && !n.readAt)
+          .filter(
+            (n) =>
+              n.userId === userId &&
+              n.channelsRequested.includes("in_app") &&
+              !n.readAt &&
+              (!n.templateKey || !ADMIN_UPDATE_TEMPLATE_KEYS.has(n.templateKey)),
+          )
           .slice(0, 60)
           .map((n) => ({
             ...n,
@@ -648,10 +730,13 @@ export function registerNotificationRoutes(
                 delivery_results AS "deliveryResults", sent_by_staff_name AS "sentByStaffName",
                 read_at AS "readAt", created_at AS "createdAt"
          FROM client_notifications
-         WHERE user_id = $1 AND 'in_app' = ANY(channels_requested) AND read_at IS NULL
+         WHERE user_id = $1
+           AND 'in_app' = ANY(channels_requested)
+           AND read_at IS NULL
+           AND (template_key IS NULL OR template_key <> ALL($2::text[]))
          ORDER BY created_at DESC, id DESC
          LIMIT 60`,
-        [userId],
+        [userId, blockedTemplates],
       );
       const items = rows.map((r: any) => ({
         ...r,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import express from "express";
 import type { Pool } from "pg";
 import {
   AdminLedgerError,
@@ -9,6 +10,7 @@ import {
   rejectStaffPostingRequest,
 } from "./admin-ledger";
 import { approvePayment, FundsAccessError } from "./funds-access";
+import { clearNotificationsForUser, registerNotificationRoutes } from "./notifications";
 
 type MockDbState = {
   users: Array<{ id: number; name: string; email: string; initial_deposit_status: string }>;
@@ -478,5 +480,109 @@ describe("Dual-control staff posting lifecycle", () => {
     assert.equal(state.transactions[0].transaction_type, "withdrawal");
     assert.equal(state.accounts[0].balance, "3800.00");
     assert.equal(state.accounts[1].balance, "2200.00");
+  });
+
+  it("notifies client on incoming & pending transfer when first admin creates it, and on posted availability after second-admin approval", async () => {
+    const state: MockDbState = {
+      users: [{ id: 77, name: "Nora Client", email: "nora@example.com", initial_deposit_status: "completed" }],
+      accounts: [
+        {
+          id: 701,
+          user_id: 77,
+          account_number: "401800007001",
+          account_type: "Brokerage Account",
+          display_name: "Private Brokerage",
+          balance: "2000.00",
+        },
+      ],
+      postingRequests: [],
+      transactions: [],
+      cashPostings: [],
+    };
+    const pool = createMockPool(state);
+    await clearNotificationsForUser(pool, 77);
+
+    const app = express();
+    app.use(express.json());
+    const requireAuth: express.RequestHandler = (req, _res, next) => {
+      (req as any).user = { id: 77, name: "Nora Client", email: "nora@example.com" };
+      next();
+    };
+    const requireAdmin: express.RequestHandler = (_req, _res, next) => next();
+    registerNotificationRoutes(app, pool, requireAdmin, requireAuth);
+
+    const server = app.listen(0);
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const created = await createStaffPostingRequest(
+        pool,
+        ADMIN_ONE,
+        createPostingSchema.parse({
+          postingType: "deposit",
+          transactionType: "transfer",
+          clientUserId: 77,
+          toAccountId: 701,
+          amount: "4500.00",
+          effectiveDate: new Date(Date.now() - 60_000).toISOString(),
+          reason: "Inbound wire settlement",
+          evidenceRef: "WIRE-7701",
+        }),
+      );
+
+      const pendingInbox = await (await fetch(`${baseUrl}/api/notifications`)).json();
+      assert.equal(pendingInbox.items.length, 2, "Client must receive incoming transfer and pending review notifications");
+      assert.equal(pendingInbox.unreadCount, 2);
+
+      const keysPending = new Set(pendingInbox.items.map((n: any) => n.templateKey));
+      assert.ok(keysPending.has("transfer_incoming_pending"));
+      assert.ok(keysPending.has("transfer_pending_review"));
+      for (const item of pendingInbox.items) {
+        assert.equal(item.category, "transfer");
+        assert.ok(!/admin/i.test(item.subject) && !/admin/i.test(item.body), "Notifications must not leak internal admin terms");
+        assert.ok(item.body.includes(`TXN-${created.postedTransactionId}`));
+      }
+
+      // Second admin approves and posts the transfer
+      await approveStaffPostingRequest(pool, ADMIN_TWO, created.id, {
+        confirmSummary: true,
+        reviewNote: "Verified settlement",
+      });
+
+      const postedInbox = await (await fetch(`${baseUrl}/api/notifications`)).json();
+      assert.equal(postedInbox.items.length, 3, "Posted notification must be added after second-admin approval");
+      const postedNotice = postedInbox.items.find((n: any) => n.templateKey === "transfer_posted_available");
+      assert.ok(postedNotice, "Posted transfer notification must exist");
+      assert.equal(postedNotice.category, "transfer");
+      assert.match(postedNotice.subject, /Posted & Available/i);
+      assert.match(postedNotice.body, /now available in your Private Brokerage/i);
+
+      // Rejection should not send a posted/available notification
+      await clearNotificationsForUser(pool, 77);
+      const rejectedReq = await createStaffPostingRequest(
+        pool,
+        ADMIN_ONE,
+        createPostingSchema.parse({
+          postingType: "deposit",
+          transactionType: "transfer",
+          clientUserId: 77,
+          toAccountId: 701,
+          amount: "500.00",
+          effectiveDate: new Date(Date.now() - 60_000).toISOString(),
+          reason: "Inbound check verification",
+          evidenceRef: "CHK-7702",
+        }),
+      );
+      await rejectStaffPostingRequest(pool, ADMIN_TWO, rejectedReq.id, "Document mismatch");
+      const afterRejectInbox = await (await fetch(`${baseUrl}/api/notifications`)).json();
+      assert.equal(
+        afterRejectInbox.items.some((n: any) => n.templateKey === "transfer_posted_available"),
+        false,
+      );
+    } finally {
+      await clearNotificationsForUser(pool, 77);
+      server.close();
+    }
   });
 });

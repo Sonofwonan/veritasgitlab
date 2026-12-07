@@ -11,6 +11,7 @@ import { User } from "@shared/schema";
 import { comparePasswords, hashPassword } from "./security/crypto";
 import { audit, getSecurity, isClientSessionRevoked, touchClientActiveSession } from "./security/store";
 import { destroySession } from "./security/session";
+import { cleanupIfUserSessionExpired, clearUserSessionArtifacts } from "./session-cleanup";
 
 const PgSession = connectPg(session);
 const MemoryStore = createMemoryStore(session);
@@ -92,6 +93,11 @@ export function setupAuth(app: Express) {
           });
         }
         await destroySession(req);
+        if (expired) {
+          await clearUserSessionArtifacts(pool, user.id).catch(() => {});
+        } else {
+          await cleanupIfUserSessionExpired(pool, user.id).catch(() => {});
+        }
         return void res.status(401).json({ message: "Please sign in again." });
       }
       // Existing route-specific freeze/funds guards retain their semantics.
@@ -183,6 +189,11 @@ export function setupAuth(app: Express) {
         (security.mfa_enabled && req.session?.mfaVerified !== true) ||
         expired
       ) {
+        if (expired) {
+          void clearUserSessionArtifacts(pool, user.id).catch(() => {});
+        } else {
+          void cleanupIfUserSessionExpired(pool, user.id).catch(() => {});
+        }
         return null;
       }
       return user;

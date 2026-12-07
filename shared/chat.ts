@@ -116,6 +116,13 @@ export type ChatWebSocketEvent =
   | { type: "chat:deleted"; userId: number; deletedAt: string }
   | { type: "chat:mode"; userId: number; mode: ChatSessionMode; escalatedAt: string | null }
   | {
+      type: "chat:typing";
+      userId: number;
+      senderRole: ChatSenderRole;
+      senderName: string;
+      isTyping: boolean;
+    }
+  | {
       type: "notification:new";
       notification: {
         id: number;

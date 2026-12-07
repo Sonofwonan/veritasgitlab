@@ -84,6 +84,7 @@ import {
 import { ensureNotificationTables, getTransportStatus, registerNotificationRoutes } from "./notifications";
 import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
 import { ensureChatTables, registerChatRoutes, setupChatWebSocket } from "./chat";
+import { clearUserSessionArtifacts, purgeAllExpiredSessionArtifacts } from "./session-cleanup";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -322,7 +323,9 @@ export async function registerRoutes(
   await ensureNotificationTables(pool);
   registerNotificationRoutes(app, pool, requireAdmin, requireAuth);
   await ensureChatTables(pool);
-  registerChatRoutes(app, pool, requireAdmin, requireAuth);
+  registerChatRoutes(app, pool, requireAdmin, requireAuth, async () => {
+    await purgeAllExpiredSessionArtifacts(pool);
+  });
   setupChatWebSocket(httpServer, authenticateWsClient);
   await ensureKycTables(pool);
   registerKycRoutes(app, pool, requireAdmin, requireAuth);
@@ -468,6 +471,9 @@ export async function registerRoutes(
       });
     }
     await destroySession(req);
+    if (user) {
+      await clearUserSessionArtifacts(pool, user.id).catch(() => {});
+    }
     res.clearCookie("connect.sid", { path: "/" });
     res.status(200).send();
   }));

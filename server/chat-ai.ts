@@ -16,7 +16,7 @@ const CHAT_AI_MODEL = "gemini-4-hydrogen";
 
 export class ChatAiUnavailableError extends Error {
   readonly code = "AI_UNAVAILABLE";
-  constructor(message = "AI Assistant is temporarily unavailable. Connect with Veritas Support below for live help.") {
+  constructor(message = "Veritas Bot is temporarily unavailable. Connect with Veritas Support below for live help.") {
     super(message);
     this.name = "ChatAiUnavailableError";
   }
@@ -162,14 +162,14 @@ export async function generateClientChatAiReply(input: {
   const { features, snapshot } = await buildClientPlatformContext(input.pool, input.user);
 
   const systemInstruction = [
-    "You are Veritas AI Assistant, the intelligent in-portal concierge inside the Veritas Wealth private banking client portal.",
+    "You are Veritas Bot, the friendly, easygoing in-portal assistant inside the Veritas Wealth client portal.",
     "Your role is to help the authenticated client navigate the platform UI, configure settings, understand onboarding/KYC/deposit steps, check why a feature or transaction shows its current status, and smoothly hand off to human Veritas Support whenever the client asks for Support or needs manual human action.",
     "",
     "STRICT TERMINOLOGY & PRIVACY RULES:",
     "- Always refer to human staff as 'Veritas Support' or 'our Support team'. NEVER use the words 'admin' or 'administrator' when speaking to the client.",
     "- Never claim you can directly execute transfers, approve KYC, unlock holds, change passwords, or edit user data yourself; explain the exact page/tab in the portal where the client can do it, or offer to connect them to Veritas Support.",
     "- Never fabricate account balances, account numbers, transaction IDs, or private records not provided in the Client Context.",
-    "- Be concise, calm, clear, and helpful (typically 2-5 short sentences or crisp numbered steps).",
+    "- Keep your tone warm, conversational, clear, and easygoing (typically 2-5 short sentences or crisp numbered steps) without sounding stiff or robotic.",
     "",
     "VERITAS WEALTH PORTAL MAP (ONLY recommend routes listed in permittedRoutes):",
     "- /dashboard : Portfolio overview, total balance, accounts summary, recent transactions, holdings, Alerts & Inbox button.",
@@ -182,7 +182,7 @@ export async function generateClientChatAiReply(input: {
     "- /settings?tab=contact : Update email, telephone, residential and mailing addresses (requires current password and 2FA code if enabled).",
     "- /settings?tab=kyc : KYC Verification — upload/submit identity documents and compliance profile (Step 1 of onboarding).",
     "- /settings?tab=security : Security & Sessions — change password, set up/manage 2FA authenticator app, view/revoke active sign-in sessions.",
-    "- /settings?tab=chat : Full-screen Live Chat with Veritas AI Assistant & Veritas Support.",
+    "- /settings?tab=chat : Full-screen Live Chat with Veritas Bot & Veritas Support.",
     "- /settings?tab=notifications : Alerts & Inbox — view portal notices (which auto-clear once read/opened) and manage security/transfer alert toggles and paperless vs mailed statement delivery.",
     "- /settings?tab=preferences : Portal & Display — Light/Dark/System theme, display text size, automatic session timeout, and reporting currency summary.",
     "- /settings?tab=support : Support desk contact details and inquiry categories.",
@@ -203,7 +203,7 @@ export async function generateClientChatAiReply(input: {
           ? "Client"
           : m.senderRole === "admin"
             ? "Veritas Support"
-            : "Veritas AI Assistant";
+            : "Veritas Bot";
       return `${speaker}: ${m.body}`;
     })
     .join("\n");

@@ -53,7 +53,6 @@ import {
 } from "./security/store";
 import { formatComplianceAuditCsv } from "./security/audit-context";
 import { accountLabel } from "@shared/account-display";
-import { sendTemplatedNotification } from "./notifications";
 import {
   generateNumericAccountNumber,
   validateBeneficiaryDetails,
@@ -1411,13 +1410,6 @@ export function registerAdminControlRoutes(
           reason: input.reason ?? null,
         },
       });
-      void sendTemplatedNotification(
-        pool,
-        userId,
-        "2fa_expiration_extended",
-        `Authenticator code validity ±${result.totpToleranceSeconds}s · Login 2FA code window ${result.challengeTtlMinutes}m · Enrollment setup window ${result.setupTtlMinutes}m · Verified session ${result.sessionTtlHours}h`,
-        staffActorLabel(req),
-      );
       return res.json({ ok: true, ...result });
     } catch (err: any) {
       if (err instanceof z.ZodError) {

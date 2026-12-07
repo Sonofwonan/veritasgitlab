@@ -1212,7 +1212,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     ]);
     assert(clientChatHtml.includes('data-testid="client-advisor-chat"'));
     assert(clientChatHtml.includes("Your custody review is ready."));
-    assert(clientChatHtml.includes("Messages auto-delete after 3 days."));
+    assert(clientChatHtml.includes("Conversation auto-deletes when your session expires."));
     assert(clientChatHtml.includes('data-testid="client-chat-input"'));
     assert(clientChatHtml.includes('data-testid="client-chat-send"'));
     assert(clientChatHtml.includes('data-testid="button-connect-support"'));
@@ -1273,7 +1273,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(adminChatHtml.includes("Self-Hosted Ready (No Twilio)"));
     assert(adminChatHtml.includes('data-testid="admin-live-chat-panel"'));
     assert(adminChatHtml.includes('data-testid="button-delete-chat-conversation"'));
-    assert(adminChatHtml.includes("Auto-deletes after 3 days"));
+    assert(adminChatHtml.includes("Auto-deletes on session expiry"));
     assert(adminChatHtml.includes("Hello advisor"));
     assert(adminChatHtml.includes('data-testid="admin-chat-input"'));
   });

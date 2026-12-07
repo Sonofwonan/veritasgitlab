@@ -1,15 +1,21 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AdminChatThreadDetailResponse,
   AdminChatThreadsResponse,
   ChatMessageRecord,
+  ChatSenderRole,
   ChatWebSocketEvent,
   ClientChatInboxResponse,
 } from "@shared/chat";
 import type { ClientNotificationRecord } from "@shared/notifications";
 import { apiRequest } from "@/lib/queryClient";
 import { adminFetch } from "@/components/admin/admin-status";
+
+export type ChatTypingIndicator = {
+  senderRole: ChatSenderRole;
+  senderName: string;
+};
 
 type NotificationsApiShape =
   | { items?: ClientNotificationRecord[]; unreadCount?: number }
@@ -60,14 +66,42 @@ function mergeChatMessage(list: ChatMessageRecord[], nextMsg: ChatMessageRecord)
 type WsListener = (event: ChatWebSocketEvent) => void;
 const clientListeners = new Set<WsListener>();
 const statusListeners = new Set<(connected: boolean) => void>();
+const typingListeners = new Set<(typing: ChatTypingIndicator | null) => void>();
 let sharedClientWs: WebSocket | null = null;
 let sharedClientConnected = false;
+let sharedClientRemoteTyping: ChatTypingIndicator | null = null;
+let sharedClientTypingTimer: number | null = null;
 let clientReconnectTimer: number | null = null;
 let clientReconnectAttempt = 0;
 
 function setClientWsStatus(connected: boolean) {
   sharedClientConnected = connected;
   for (const fn of statusListeners) fn(connected);
+}
+
+function setClientRemoteTyping(next: ChatTypingIndicator | null) {
+  if (typeof window !== "undefined" && sharedClientTypingTimer !== null) {
+    window.clearTimeout(sharedClientTypingTimer);
+    sharedClientTypingTimer = null;
+  }
+  sharedClientRemoteTyping = next;
+  for (const fn of typingListeners) fn(next);
+  if (next && typeof window !== "undefined") {
+    sharedClientTypingTimer = window.setTimeout(() => {
+      sharedClientTypingTimer = null;
+      sharedClientRemoteTyping = null;
+      for (const fn of typingListeners) fn(null);
+    }, 6_000);
+  }
+}
+
+export function sendClientChatTyping(isTyping: boolean) {
+  if (!sharedClientWs || sharedClientWs.readyState !== WebSocket.OPEN) return;
+  try {
+    sharedClientWs.send(JSON.stringify({ type: "chat:typing", isTyping }));
+  } catch {
+    // Ignore transient socket write failures
+  }
 }
 
 function ensureClientWsConnected() {
@@ -100,6 +134,7 @@ function ensureClientWsConnected() {
     ws.onclose = () => {
       if (sharedClientWs === ws) sharedClientWs = null;
       setClientWsStatus(false);
+      setClientRemoteTyping(null);
       if (clientListeners.size === 0) return;
       const delay = Math.min(15_000, 1000 * Math.pow(2, clientReconnectAttempt));
       clientReconnectAttempt++;
@@ -132,6 +167,7 @@ function teardownClientWsIfIdle() {
     }
     sharedClientWs = null;
   }
+  setClientRemoteTyping(null);
   setClientWsStatus(false);
 }
 
@@ -150,7 +186,20 @@ export function useClientLiveEvents(enabled: boolean): boolean {
         void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
         return;
       }
+      if (event.type === "chat:typing") {
+        if (event.senderRole === "assistant" || event.senderRole === "admin") {
+          setClientRemoteTyping(
+            event.isTyping
+              ? { senderRole: event.senderRole, senderName: event.senderName }
+              : null,
+          );
+        }
+        return;
+      }
       if (event.type === "chat:message") {
+        if (event.message.senderRole === "assistant" || event.message.senderRole === "admin") {
+          setClientRemoteTyping(null);
+        }
         queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
           const prevList = prev?.messages ?? [];
           const messages = mergeChatMessage(prevList, event.message);
@@ -166,6 +215,7 @@ export function useClientLiveEvents(enabled: boolean): boolean {
         return;
       }
       if (event.type === "chat:mode") {
+        setClientRemoteTyping(null);
         queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => ({
           messages: prev?.messages ?? [],
           unreadCount: prev?.unreadCount ?? 0,
@@ -193,6 +243,7 @@ export function useClientLiveEvents(enabled: boolean): boolean {
         return;
       }
       if (event.type === "chat:deleted") {
+        setClientRemoteTyping(null);
         queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => ({
           messages: [],
           unreadCount: 0,
@@ -221,6 +272,25 @@ export function useClientLiveEvents(enabled: boolean): boolean {
   }, [enabled, queryClient]);
 
   return connected;
+}
+
+export function useClientChatTyping(enabled: boolean): ChatTypingIndicator | null {
+  const [typing, setTyping] = useState<ChatTypingIndicator | null>(sharedClientRemoteTyping);
+
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") {
+      setTyping(null);
+      return;
+    }
+    const listener = (next: ChatTypingIndicator | null) => setTyping(next);
+    typingListeners.add(listener);
+    setTyping(sharedClientRemoteTyping);
+    return () => {
+      typingListeners.delete(listener);
+    };
+  }, [enabled]);
+
+  return typing;
 }
 
 export function useClientUnreadCounts(enabled: boolean) {
@@ -256,7 +326,9 @@ export function useClientUnreadCounts(enabled: boolean) {
 export function useClientAdvisorChat(enabled: boolean) {
   const queryClient = useQueryClient();
   const wsConnected = useClientLiveEvents(enabled);
+  const remoteTyping = useClientChatTyping(enabled);
   const [aiUnavailableError, setAiUnavailableError] = useState(false);
+  const [pendingClientMessage, setPendingClientMessage] = useState<ChatMessageRecord | null>(null);
 
   const chatQuery = useQuery<ClientChatInboxResponse>({
     queryKey: ["/api/chat/messages"],
@@ -266,6 +338,25 @@ export function useClientAdvisorChat(enabled: boolean) {
   });
 
   const sendMutation = useMutation({
+    onMutate: (input) => {
+      setAiUnavailableError(false);
+      const body = (typeof input === "string" ? input : input.message).trim();
+      if (body) {
+        const now = new Date().toISOString();
+        setPendingClientMessage({
+          id: -Date.now(),
+          userId: 0,
+          senderRole: "client",
+          senderStaffId: null,
+          senderName: "You",
+          body,
+          readByClientAt: now,
+          readByAdminAt: null,
+          createdAt: now,
+        });
+      }
+      sendClientChatTyping(false);
+    },
     mutationFn: async (input: string | { message: string; mode?: "ai" | "support" }) => {
       const payload = typeof input === "string" ? { message: input } : input;
       const apiBase = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
@@ -303,6 +394,7 @@ export function useClientAdvisorChat(enabled: boolean) {
     },
     onSuccess: (data) => {
       setAiUnavailableError(false);
+      setPendingClientMessage(null);
       queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
         let messages = mergeChatMessage(prev?.messages ?? [], data.message);
         if (data.assistantMessage) {
@@ -319,9 +411,13 @@ export function useClientAdvisorChat(enabled: boolean) {
       });
     },
     onError: (err: any) => {
+      setPendingClientMessage(null);
       if (err?.code === "AI_UNAVAILABLE" || /temporarily unavailable/i.test(String(err?.message || ""))) {
         setAiUnavailableError(true);
       }
+    },
+    onSettled: () => {
+      setPendingClientMessage(null);
     },
   });
 
@@ -388,9 +484,25 @@ export function useClientAdvisorChat(enabled: boolean) {
 
   const aiAvailable = chatQuery.data?.aiAvailable ?? true;
   const mode = chatQuery.data?.mode ?? (aiAvailable ? "ai" : "support");
+  const baseMessages = chatQuery.data?.messages ?? [];
+  const hasOptimisticMatch =
+    pendingClientMessage &&
+    baseMessages.some(
+      (m) =>
+        m.senderRole === "client" &&
+        m.body === pendingClientMessage.body &&
+        Math.abs(Date.parse(m.createdAt) - Date.parse(pendingClientMessage.createdAt)) < 15_000,
+    );
+  const messages =
+    pendingClientMessage && !hasOptimisticMatch
+      ? [...baseMessages, pendingClientMessage]
+      : baseMessages;
+  const isAiResponding = Boolean(
+    (sendMutation.isPending && mode === "ai") || remoteTyping?.senderRole === "assistant",
+  );
 
   return {
-    messages: chatQuery.data?.messages ?? [],
+    messages,
     unreadCount: chatQuery.data?.unreadCount ?? 0,
     mode,
     escalatedAt: chatQuery.data?.escalatedAt ?? null,
@@ -400,6 +512,9 @@ export function useClientAdvisorChat(enabled: boolean) {
     isError: chatQuery.isError,
     refetch: chatQuery.refetch,
     wsConnected,
+    remoteTyping,
+    isAiResponding,
+    sendTyping: sendClientChatTyping,
     sendMessage: sendMutation.mutateAsync,
     sending: sendMutation.isPending,
     sendError: sendMutation.error instanceof Error ? sendMutation.error.message.replace(/^\d+:\s*/, "") : null,
@@ -440,10 +555,37 @@ export function useAdminChatThreadDetail(adminKey: string, userId: number | null
 export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUserId: number | null) {
   const queryClient = useQueryClient();
   const [wsConnected, setWsConnected] = useState(false);
+  const [typingByUser, setTypingByUser] = useState<Record<number, ChatTypingIndicator>>({});
+  const wsRef = useRef<WebSocket | null>(null);
+  const typingTimersRef = useRef<Record<number, number>>({});
+
+  const clearUserTyping = useCallback((userId: number) => {
+    if (typeof window !== "undefined" && typingTimersRef.current[userId] !== undefined) {
+      window.clearTimeout(typingTimersRef.current[userId]);
+      delete typingTimersRef.current[userId];
+    }
+    setTypingByUser((prev) => {
+      if (!(userId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[userId];
+      return copy;
+    });
+  }, []);
+
+  const sendAdminTyping = useCallback((userId: number, isTyping: boolean) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !userId) return;
+    try {
+      ws.send(JSON.stringify({ type: "chat:typing", userId, isTyping }));
+    } catch {
+      // Ignore transient socket write failures
+    }
+  }, []);
 
   useEffect(() => {
     if (!enabled || !adminKey || typeof window === "undefined" || typeof WebSocket === "undefined") {
       setWsConnected(false);
+      setTypingByUser({});
       return;
     }
 
@@ -463,6 +605,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
         if (!url) return;
 
         ws = new WebSocket(url);
+        wsRef.current = ws;
         ws.onopen = () => {
           attempt = 0;
           if (!disposed) setWsConnected(true);
@@ -477,8 +620,29 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
               }
               return;
             }
+            if (event.type === "chat:typing") {
+              if (event.senderRole === "client" || event.senderRole === "assistant") {
+                const targetId = event.userId;
+                if (event.isTyping) {
+                  if (typingTimersRef.current[targetId] !== undefined) {
+                    window.clearTimeout(typingTimersRef.current[targetId]);
+                  }
+                  setTypingByUser((prev) => ({
+                    ...prev,
+                    [targetId]: { senderRole: event.senderRole, senderName: event.senderName },
+                  }));
+                  typingTimersRef.current[targetId] = window.setTimeout(() => {
+                    clearUserTyping(targetId);
+                  }, 6_000);
+                } else {
+                  clearUserTyping(targetId);
+                }
+              }
+              return;
+            }
             if (event.type === "chat:message") {
               const targetId = event.message.userId;
+              clearUserTyping(targetId);
               queryClient.setQueryData<AdminChatThreadDetailResponse>(
                 ["/api/admin/chat", targetId, "messages"],
                 (prev) => {
@@ -524,6 +688,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
               return;
             }
             if (event.type === "chat:deleted") {
+              clearUserTyping(event.userId);
               queryClient.setQueryData<AdminChatThreadDetailResponse>(
                 ["/api/admin/chat", event.userId, "messages"],
                 (prev) => (prev ? { ...prev, messages: [], unreadCount: 0, chatMode: "ai", escalatedAt: null } : prev),
@@ -535,6 +700,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
           }
         };
         ws.onclose = () => {
+          if (wsRef.current === ws) wsRef.current = null;
           setWsConnected(false);
           if (disposed) return;
           const delay = Math.min(15_000, 1000 * Math.pow(2, attempt));
@@ -558,7 +724,13 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
 
     return () => {
       disposed = true;
+      if (wsRef.current === ws) wsRef.current = null;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      for (const timer of Object.values(typingTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      typingTimersRef.current = {};
+      setTypingByUser({});
       if (ws) {
         try {
           ws.close();
@@ -568,7 +740,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
       }
       setWsConnected(false);
     };
-  }, [adminKey, enabled, activeUserId, queryClient]);
+  }, [adminKey, enabled, activeUserId, queryClient, clearUserTyping]);
 
-  return wsConnected;
+  return { wsConnected, typingByUser, sendAdminTyping };
 }

@@ -6,6 +6,7 @@ import { moneyToCents } from "@shared/fees";
 import { accountLabel } from "@shared/account-display";
 import type { AdminStaffIdentity } from "./admin-auth";
 import { recordComplianceAudit } from "./security/store";
+import { dispatchNotificationToClient } from "./notifications";
 
 export class AdminLedgerError extends Error {
   constructor(public status: number, message: string) {
@@ -481,20 +482,172 @@ async function computePostingPreview(
   };
 }
 
+function formatTransferAmountDisplay(amount: string, currency?: string | null): string {
+  const ccy = (currency || "CAD").trim().toUpperCase();
+  const num = Number(amount);
+  const formatted = Number.isFinite(num)
+    ? num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : amount;
+  return `${ccy} ${formatted}`;
+}
+
+async function resolveTransferRecipientByAccount(
+  pool: Pool,
+  accountId: number | null,
+  fallbackUserId: number,
+  fallbackName?: string | null,
+  fallbackEmail?: string | null,
+  fallbackDestLabel?: string | null,
+) {
+  if (hasDatabaseConfig && accountId != null) {
+    try {
+      const { rows } = await pool.query(
+        `SELECT u.id,
+                u.name,
+                u.email,
+                u.phone_number AS "phoneNumber",
+                u.client_ref AS "clientRef",
+                u.display_currency AS "displayCurrency",
+                COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "destinationLabel"
+         FROM accounts a
+         JOIN users u ON u.id = a.user_id
+         WHERE a.id = $1`,
+        [accountId],
+      );
+      if (rows[0]) {
+        return {
+          user: {
+            id: Number(rows[0].id),
+            name: String(rows[0].name || "Valued Client"),
+            email: String(rows[0].email || ""),
+            phoneNumber: rows[0].phoneNumber ?? null,
+            clientRef: rows[0].clientRef ?? null,
+          },
+          displayCurrency: String(rows[0].displayCurrency || "CAD"),
+          destinationLabel: String(rows[0].destinationLabel || fallbackDestLabel || "Account"),
+        };
+      }
+    } catch {
+      // Fall back below so notification lookup errors never disrupt ledger operations
+    }
+  }
+  return {
+    user: {
+      id: fallbackUserId,
+      name: fallbackName || "Valued Client",
+      email: fallbackEmail || "",
+      phoneNumber: null,
+      clientRef: null,
+    },
+    displayCurrency: "CAD",
+    destinationLabel: fallbackDestLabel || "Account",
+  };
+}
+
+async function notifyClientPendingTransfer(
+  pool: Pool,
+  params: {
+    toAccountId: number;
+    fallbackUserId: number;
+    fallbackName?: string | null;
+    fallbackEmail?: string | null;
+    fallbackDestLabel?: string | null;
+    amount: string;
+    transactionId: number;
+  },
+) {
+  try {
+    const resolved = await resolveTransferRecipientByAccount(
+      pool,
+      params.toAccountId,
+      params.fallbackUserId,
+      params.fallbackName,
+      params.fallbackEmail,
+      params.fallbackDestLabel,
+    );
+    const formattedAmount = formatTransferAmountDisplay(params.amount, resolved.displayCurrency);
+    const refTag = `TXN-${params.transactionId}`;
+
+    await dispatchNotificationToClient(pool, resolved.user, {
+      channels: ["in_app"],
+      category: "transfer",
+      priority: "high",
+      templateKey: "transfer_incoming_pending",
+      subject: `Incoming Transfer — ${formattedAmount}`,
+      body: `An incoming transfer of ${formattedAmount} to your ${resolved.destinationLabel} has been initiated (Ref: ${refTag}).`,
+      sentByStaffName: "Veritas Support",
+    });
+
+    await dispatchNotificationToClient(pool, resolved.user, {
+      channels: ["in_app"],
+      category: "transfer",
+      priority: "normal",
+      templateKey: "transfer_pending_review",
+      subject: `Transfer Pending Review — ${formattedAmount}`,
+      body: `Your incoming transfer of ${formattedAmount} for ${resolved.destinationLabel} (${refTag}) is currently pending review. You will be notified once it is posted and available in your account.`,
+      sentByStaffName: "Veritas Support",
+    });
+  } catch (err) {
+    console.error("[admin-ledger] Failed to dispatch pending transfer client notifications:", err);
+  }
+}
+
+type PostedTransferNotificationContext = {
+  toAccountId: number | null;
+  fallbackUserId: number;
+  fallbackDestLabel?: string | null;
+  amount: string;
+  transactionId: number;
+};
+
+async function notifyClientTransferPosted(
+  pool: Pool,
+  params: PostedTransferNotificationContext | null,
+) {
+  if (!params) return;
+  try {
+    const resolved = await resolveTransferRecipientByAccount(
+      pool,
+      params.toAccountId,
+      params.fallbackUserId,
+      null,
+      null,
+      params.fallbackDestLabel,
+    );
+    const formattedAmount = formatTransferAmountDisplay(params.amount, resolved.displayCurrency);
+    const refTag = `TXN-${params.transactionId}`;
+
+    await dispatchNotificationToClient(pool, resolved.user, {
+      channels: ["in_app"],
+      category: "transfer",
+      priority: "high",
+      templateKey: "transfer_posted_available",
+      subject: `Transfer Posted & Available — ${formattedAmount}`,
+      body: `Your transfer of ${formattedAmount} (${refTag}) has been reviewed and posted. The funds are now available in your ${resolved.destinationLabel}.`,
+      sentByStaffName: "Veritas Support",
+    });
+  } catch (err) {
+    console.error("[admin-ledger] Failed to dispatch posted transfer client notification:", err);
+  }
+}
+
 export async function createStaffPostingRequest(
   pool: Pool,
   staff: AdminStaffIdentity,
   input: z.infer<typeof createPostingSchema>,
 ) {
   const client = await pool.connect();
+  let created: any;
+  let pendingTxnId = 0;
+  let preview: Awaited<ReturnType<typeof computePostingPreview>>;
   try {
     await client.query("BEGIN");
-    const preview = await computePostingPreview(client, input);
+    preview = await computePostingPreview(client, input);
     if (!preview.canSubmit) {
       throw new AdminLedgerError(400, preview.warnings[0] || "Cannot queue posting due to account constraints");
     }
 
-    const { rows: [created] } = await client.query(
+    const { rows: [inserted] } = await client.query(
       `INSERT INTO admin_posting_requests
          (action_kind, posting_type, client_user_id, from_account_id, to_account_id,
           amount, effective_date, reason, evidence_ref, description, transaction_type, status,
@@ -523,6 +676,7 @@ export async function createStaffPostingRequest(
         staff.displayName,
       ],
     );
+    created = inserted;
 
     // Immediately create a pending transaction visible in the client portal while balances remain deferred
     const { rows: [pendingTxn] } = await client.query(
@@ -552,6 +706,7 @@ export async function createStaffPostingRequest(
       [created.id, pendingTxn.id],
     );
     created.postedTransactionId = pendingTxn.id;
+    pendingTxnId = pendingTxn.id;
 
     await recordTransactionAudit(client, {
       transactionId: pendingTxn.id,
@@ -574,13 +729,25 @@ export async function createStaffPostingRequest(
     });
 
     await client.query("COMMIT");
-    return created;
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+
+  const destSummary = preview.affectedAccounts.find((a) => a.role === "destination");
+  await notifyClientPendingTransfer(pool, {
+    toAccountId: input.toAccountId,
+    fallbackUserId: input.clientUserId,
+    fallbackName: destSummary?.ownerName || preview.client.name,
+    fallbackEmail: preview.client.email,
+    fallbackDestLabel: destSummary?.accountLabel || null,
+    amount: preview.amount,
+    transactionId: pendingTxnId,
+  });
+
+  return created;
 }
 
 async function approvePostingRequestTx(
@@ -730,10 +897,27 @@ async function approvePostingRequestTx(
     },
   });
 
+  const destAcc = request.to_account_id != null ? byId.get(request.to_account_id) : null;
+  const postedNotification: PostedTransferNotificationContext = {
+    toAccountId: request.to_account_id ?? null,
+    fallbackUserId: Number(destAcc?.user_id ?? request.client_user_id),
+    fallbackDestLabel: destAcc
+      ? accountLabel({
+          displayName: destAcc.display_name,
+          accountType: destAcc.account_type,
+        })
+      : null,
+    amount: String(request.amount),
+    transactionId: Number(postedTxnId),
+  };
+
   return {
-    ok: true,
-    message: `Posting approved and recorded as TXN-${postedTxnId}`,
-    transactionId: postedTxnId,
+    result: {
+      ok: true,
+      message: `Posting approved and recorded as TXN-${postedTxnId}`,
+      transactionId: postedTxnId,
+    },
+    postedNotification,
   };
 }
 
@@ -744,6 +928,7 @@ export async function approveStaffPostingRequest(
   parsed: z.infer<typeof approvePostingRequestSchema>,
 ) {
   const client = await pool.connect();
+  let approved: Awaited<ReturnType<typeof approvePostingRequestTx>>;
   try {
     await client.query("BEGIN");
     const { rows: [request] } = await client.query(
@@ -760,15 +945,17 @@ export async function approveStaffPostingRequest(
     if (request.action_kind !== "posting") {
       throw new AdminLedgerError(400, "Use the reversal approval flow for reversal requests");
     }
-    const result = await approvePostingRequestTx(client, request, checker, parsed.reviewNote);
+    approved = await approvePostingRequestTx(client, request, checker, parsed.reviewNote);
     await client.query("COMMIT");
-    return result;
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
   } finally {
     client.release();
   }
+
+  await notifyClientTransferPosted(pool, approved.postedNotification);
+  return approved.result;
 }
 
 export async function rejectStaffPostingRequest(
@@ -1295,9 +1482,10 @@ export function registerAdminLedgerRoutes(
         }
 
         if (request.action_kind === "posting") {
-          const result = await approvePostingRequestTx(client, request, checker, parsed.reviewNote);
+          const approved = await approvePostingRequestTx(client, request, checker, parsed.reviewNote);
           await client.query("COMMIT");
-          return void res.json(result);
+          await notifyClientTransferPosted(pool, approved.postedNotification);
+          return void res.json(approved.result);
         }
 
         // Reversal (and optional replacement)

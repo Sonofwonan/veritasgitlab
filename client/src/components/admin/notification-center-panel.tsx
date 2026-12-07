@@ -13,11 +13,11 @@ import {
   Search,
   Send,
   Settings2,
+  Sparkles,
   Trash2,
   Users,
   Wrench,
 } from "lucide-react";
-import { CHAT_RETENTION_DAYS } from "@shared/chat";
 import {
   DEFAULT_NOTIFICATION_CHANNEL_CONFIG,
   NOTIFICATION_CATEGORIES,
@@ -88,10 +88,16 @@ export function NotificationCenterPanel({
   const [chatDraft, setChatDraft] = useState("");
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const adminTypingTimerRef = useRef<number | null>(null);
+  const adminTypingSentRef = useRef<{ userId: number; active: boolean }>({ userId: 0, active: false });
 
   const threadsQuery = useAdminChatThreads(adminKey, true);
   const chatDetailQuery = useAdminChatThreadDetail(adminKey, chatUserId, subTab === "chat");
-  const wsConnected = useAdminChatSocket(adminKey, true, subTab === "chat" ? chatUserId : null);
+  const { wsConnected, typingByUser, sendAdminTyping } = useAdminChatSocket(
+    adminKey,
+    true,
+    subTab === "chat" ? chatUserId : null,
+  );
 
   useEffect(() => {
     if (defaultSubTab) {
@@ -165,9 +171,28 @@ export function NotificationCenterPanel({
     onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
 
+  const stopAdminTyping = (targetUserId?: number | null) => {
+    if (typeof window !== "undefined" && adminTypingTimerRef.current !== null) {
+      window.clearTimeout(adminTypingTimerRef.current);
+      adminTypingTimerRef.current = null;
+    }
+    const prevId = adminTypingSentRef.current.userId;
+    if (adminTypingSentRef.current.active && prevId > 0 && (!targetUserId || targetUserId === prevId)) {
+      adminTypingSentRef.current = { userId: 0, active: false };
+      sendAdminTyping(prevId, false);
+    }
+  };
+
   useEffect(() => {
     setConfirmDeleteChat(false);
+    stopAdminTyping();
   }, [chatUserId]);
+
+  useEffect(() => {
+    return () => {
+      stopAdminTyping();
+    };
+  }, []);
 
   useEffect(() => {
     if (subTab === "chat" && chatUserId && (chatDetailQuery.data?.unreadCount ?? 0) > 0) {
@@ -175,11 +200,13 @@ export function NotificationCenterPanel({
     }
   }, [subTab, chatUserId, chatDetailQuery.data?.unreadCount]);
 
+  const activeRemoteTyping = chatUserId ? typingByUser[chatUserId] : undefined;
+
   useEffect(() => {
     if (subTab === "chat" && chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [subTab, chatDetailQuery.data?.messages?.length, chatUserId]);
+  }, [subTab, chatDetailQuery.data?.messages?.length, chatUserId, Boolean(activeRemoteTyping), sendChatReplyMutation.isPending]);
 
   // Config State
   const [configDraft, setConfigDraft] = useState<NotificationChannelConfig>(DEFAULT_NOTIFICATION_CHANNEL_CONFIG);
@@ -479,15 +506,23 @@ export function NotificationCenterPanel({
                             </span>
                           )}
                         </div>
-                        {thread.lastMessage && (
-                          <p className="text-[11px] text-slate-400 truncate">
-                            {thread.lastSenderRole === "admin"
-                              ? "You: "
-                              : thread.lastSenderRole === "assistant"
-                                ? "AI: "
-                                : ""}
-                            {thread.lastMessage}
+                        {typingByUser[thread.userId] ? (
+                          <p className="text-[11px] font-medium text-emerald-400 truncate animate-pulse">
+                            {typingByUser[thread.userId].senderRole === "assistant"
+                              ? "Veritas Bot is typing…"
+                              : `${typingByUser[thread.userId].senderName} is typing…`}
                           </p>
+                        ) : (
+                          thread.lastMessage && (
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {thread.lastSenderRole === "admin"
+                                ? "You: "
+                                : thread.lastSenderRole === "assistant"
+                                  ? "AI: "
+                                  : ""}
+                              {thread.lastMessage}
+                            </p>
+                          )
                         )}
                       </button>
                     );
@@ -519,7 +554,7 @@ export function NotificationCenterPanel({
                         >
                           {(chatDetailQuery.data?.chatMode ?? activeThread?.chatMode) === "support"
                             ? "Connected to Support"
-                            : "AI Assistant Active"}
+                            : "Veritas Bot Active"}
                         </StatusLabel>
                       </div>
                       <p className="text-[11px] text-slate-400 font-mono">
@@ -529,7 +564,7 @@ export function NotificationCenterPanel({
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[11px] text-slate-400">
-                        Auto-deletes after {CHAT_RETENTION_DAYS} days
+                        Auto-deletes on session expiry
                       </span>
                       <Button
                         type="button"
@@ -595,70 +630,121 @@ export function NotificationCenterPanel({
                   >
                     {chatDetailQuery.isLoading ? (
                       <p className="py-10 text-center text-slate-400">Loading conversation…</p>
-                    ) : messages.length === 0 ? (
+                    ) : messages.length === 0 && !activeRemoteTyping && !sendChatReplyMutation.isPending ? (
                       <div className="py-12 text-center text-slate-400 space-y-1">
                         <p className="text-slate-200 font-medium">No messages with this client yet</p>
                         <p>Send a message below to initiate a direct in-portal conversation.</p>
                       </div>
                     ) : (
-                      messages.map((msg) => {
-                        const isAdmin = msg.senderRole === "admin";
-                        const isAssistant = msg.senderRole === "assistant";
-                        return (
-                          <div
-                            key={msg.id}
-                            data-testid={`admin-chat-msg-${msg.id}`}
-                            className={`flex flex-col ${isAdmin ? "items-end" : "items-start"}`}
-                          >
+                      <>
+                        {messages.map((msg) => {
+                          const isAdmin = msg.senderRole === "admin";
+                          const isAssistant = msg.senderRole === "assistant";
+                          return (
                             <div
-                              className={`max-w-[82%] rounded-lg px-3.5 py-2.5 border ${
-                                isAdmin
-                                  ? "bg-emerald-700/90 border-emerald-600 text-white"
-                                  : isAssistant
-                                    ? "bg-sky-950/30 border-sky-800/50 text-slate-100"
-                                    : "bg-[#0E1623] border-[#1E293B] text-slate-100"
-                              }`}
+                              key={msg.id}
+                              data-testid={`admin-chat-msg-${msg.id}`}
+                              className={`flex flex-col ${isAdmin ? "items-end" : "items-start"}`}
                             >
                               <div
-                                className={`flex items-center justify-between gap-3 text-[10px] mb-1 ${
-                                  isAdmin ? "text-emerald-100/80" : isAssistant ? "text-sky-300" : "text-slate-400"
+                                className={`max-w-[82%] rounded-lg px-3.5 py-2.5 border ${
+                                  isAdmin
+                                    ? "bg-emerald-700/90 border-emerald-600 text-white"
+                                    : isAssistant
+                                      ? "bg-sky-950/30 border-sky-800/50 text-slate-100"
+                                      : "bg-[#0E1623] border-[#1E293B] text-slate-100"
                                 }`}
                               >
-                                <span className="font-semibold flex items-center gap-1.5">
-                                  <span>{msg.senderName}</span>
-                                  {isAssistant && (
-                                    <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] uppercase tracking-wider text-sky-200">
-                                      AI Context
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="tabular-nums">
-                                  {new Date(msg.createdAt).toLocaleString([], {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
-                                </span>
-                              </div>
-                              <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.body}</p>
-                              {isAdmin && (
-                                <div className="mt-1 flex justify-end text-[10px] text-emerald-100/75">
-                                  {msg.readByClientAt ? (
-                                    <span className="inline-flex items-center gap-0.5">
-                                      <CheckCheck className="h-3 w-3" /> Read by client
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-0.5">
-                                      <Check className="h-3 w-3" /> Delivered to portal
-                                    </span>
-                                  )}
+                                <div
+                                  className={`flex items-center justify-between gap-3 text-[10px] mb-1 ${
+                                    isAdmin ? "text-emerald-100/80" : isAssistant ? "text-sky-300" : "text-slate-400"
+                                  }`}
+                                >
+                                  <span className="font-semibold flex items-center gap-1.5">
+                                    <span>{msg.senderName}</span>
+                                    {isAssistant && (
+                                      <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] uppercase tracking-wider text-sky-200">
+                                        AI Context
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="tabular-nums">
+                                    {new Date(msg.createdAt).toLocaleString([], {
+                                      month: "short",
+                                      day: "numeric",
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                  </span>
                                 </div>
+                                <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.body}</p>
+                                {isAdmin && (
+                                  <div className="mt-1 flex justify-end text-[10px] text-emerald-100/75">
+                                    {msg.readByClientAt ? (
+                                      <span className="inline-flex items-center gap-0.5">
+                                        <CheckCheck className="h-3 w-3" /> Read by client
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-0.5">
+                                        <Check className="h-3 w-3" /> Delivered to portal
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {activeRemoteTyping && (
+                          <div
+                            data-testid="admin-chat-typing-indicator"
+                            role="status"
+                            aria-live="polite"
+                            className="flex flex-col items-start"
+                          >
+                            <div
+                              className={`inline-flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${
+                                activeRemoteTyping.senderRole === "assistant"
+                                  ? "bg-sky-950/35 border-sky-800/60 text-sky-200"
+                                  : "bg-[#0E1623] border-[#1E293B] text-slate-200"
+                              }`}
+                            >
+                              {activeRemoteTyping.senderRole === "assistant" && (
+                                <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0 animate-pulse" aria-hidden="true" />
                               )}
+                              <span className="font-medium">
+                                {activeRemoteTyping.senderRole === "assistant"
+                                  ? "Veritas Bot is typing…"
+                                  : `${activeRemoteTyping.senderName} is typing…`}
+                              </span>
+                              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                                <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-bounce [animation-delay:-0.3s]" />
+                                <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-bounce [animation-delay:-0.15s]" />
+                                <span className="h-1.5 w-1.5 rounded-full bg-current opacity-75 animate-bounce" />
+                              </span>
                             </div>
                           </div>
-                        );
-                      })
+                        )}
+
+                        {sendChatReplyMutation.isPending && (
+                          <div
+                            data-testid="admin-chat-sending-indicator"
+                            role="status"
+                            aria-live="polite"
+                            className="flex flex-col items-end"
+                          >
+                            <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-600/60 bg-emerald-950/40 px-3 py-2 text-[11px] text-emerald-200">
+                              <span>Sending reply…</span>
+                              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                                <span className="h-1 w-1 rounded-full bg-current animate-bounce [animation-delay:-0.3s]" />
+                                <span className="h-1 w-1 rounded-full bg-current animate-bounce [animation-delay:-0.15s]" />
+                                <span className="h-1 w-1 rounded-full bg-current animate-bounce" />
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
 
@@ -667,18 +753,44 @@ export function NotificationCenterPanel({
                       e.preventDefault();
                       const text = chatDraft.trim();
                       if (!text || sendChatReplyMutation.isPending) return;
+                      stopAdminTyping(chatUserId);
                       sendChatReplyMutation.mutate({ userId: chatUserId, message: text });
                     }}
                     className="p-3 border-t border-[#1E293B] bg-[#0B121D] flex items-end gap-2"
                   >
                     <Textarea
                       value={chatDraft}
-                      onChange={(e) => setChatDraft(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setChatDraft(val);
+                        if (typeof window === "undefined" || !chatUserId) return;
+                        if (val.trim().length > 0) {
+                          if (!adminTypingSentRef.current.active || adminTypingSentRef.current.userId !== chatUserId) {
+                            adminTypingSentRef.current = { userId: chatUserId, active: true };
+                            sendAdminTyping(chatUserId, true);
+                          }
+                          if (adminTypingTimerRef.current !== null) {
+                            window.clearTimeout(adminTypingTimerRef.current);
+                          }
+                          adminTypingTimerRef.current = window.setTimeout(() => {
+                            adminTypingTimerRef.current = null;
+                            if (adminTypingSentRef.current.active) {
+                              const target = adminTypingSentRef.current.userId;
+                              adminTypingSentRef.current = { userId: 0, active: false };
+                              if (target > 0) sendAdminTyping(target, false);
+                            }
+                          }, 2_500);
+                        } else {
+                          stopAdminTyping(chatUserId);
+                        }
+                      }}
+                      onBlur={() => stopAdminTyping(chatUserId)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           const text = chatDraft.trim();
                           if (text && !sendChatReplyMutation.isPending) {
+                            stopAdminTyping(chatUserId);
                             sendChatReplyMutation.mutate({ userId: chatUserId, message: text });
                           }
                         }

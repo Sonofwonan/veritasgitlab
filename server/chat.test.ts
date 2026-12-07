@@ -7,10 +7,13 @@ import { isRoutePermittedForClient, sanitizeSuggestedRoutes } from "./chat-ai";
 import { registerChatRoutes } from "./chat";
 import { hasDatabaseConfig } from "./db";
 import {
+  ADMIN_UPDATE_TEMPLATE_KEYS,
   dispatchNotificationToClient,
   registerNotificationRoutes,
   sanitizeClientStaffName,
 } from "./notifications";
+import { upsertClientActiveSession, markSessionRevoked } from "./security/store";
+import { cleanupIfUserSessionExpired, clearUserSessionArtifacts } from "./session-cleanup";
 
 describe("AI Chat route safety & Support labeling", () => {
   it("filters out unsafe external URLs and unpermitted portal routes", () => {
@@ -160,6 +163,84 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
       const list3 = await (await fetch(`${baseUrl}/api/notifications`)).json();
       assert.equal(list3.items.length, 0);
       assert.equal(list3.unreadCount, 0);
+
+      // Admin-update template notifications never appear in client Alert & Inbox
+      for (const tplKey of ADMIN_UPDATE_TEMPLATE_KEYS) {
+        const suppressed = await dispatchNotificationToClient(fakePool, mockReqUser(101), {
+          channels: ["in_app"],
+          category: "kyc",
+          priority: "normal",
+          templateKey: tplKey,
+          subject: `Admin update ${tplKey}`,
+          body: "Internal status adjusted",
+        });
+        assert.deepEqual(suppressed.channelsRequested, []);
+      }
+      const listAfterAdminUpdates = await (await fetch(`${baseUrl}/api/notifications`)).json();
+      assert.equal(listAfterAdminUpdates.items.length, 0);
+      assert.equal(listAfterAdminUpdates.unreadCount, 0);
+
+      // Session expiry auto-deletes both live chat conversation AND inbox alerts for expired user only
+      currentUserId = 101;
+      await fetch(`${baseUrl}/api/chat/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "User 101 secret chat", mode: "support" }),
+      });
+      await dispatchNotificationToClient(fakePool, mockReqUser(101), {
+        channels: ["in_app"],
+        category: "advisory",
+        priority: "normal",
+        subject: "User 101 Notice",
+        body: "Before expiry",
+      });
+
+      currentUserId = 202;
+      await fetch(`${baseUrl}/api/chat/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "User 202 active chat", mode: "support" }),
+      });
+      await dispatchNotificationToClient(fakePool, mockReqUser(202), {
+        channels: ["in_app"],
+        category: "advisory",
+        priority: "normal",
+        subject: "User 202 Notice",
+        body: "Keep active",
+      });
+
+      const fakeReq101 = {
+        sessionID: "sess-test-101",
+        headers: {},
+        get: () => undefined,
+        socket: {},
+      } as any;
+      await upsertClientActiveSession(fakeReq101, 101, true);
+      // While session 101 is active, cleanupIfUserSessionExpired must NOT purge
+      const activeCleaned = await cleanupIfUserSessionExpired(fakePool, 101);
+      assert.equal(activeCleaned, false);
+
+      // Revoke/expire session 101 -> cleanup removes user 101 chat + inbox while keeping user 202 intact
+      await markSessionRevoked(fakeReq101.sessionID);
+      const expiredCleaned = await cleanupIfUserSessionExpired(fakePool, 101);
+      assert.equal(expiredCleaned, true);
+
+      currentUserId = 101;
+      const chatAfterExpiry101 = await (await fetch(`${baseUrl}/api/chat/messages`)).json();
+      assert.equal(chatAfterExpiry101.messages.length, 0);
+      const inboxAfterExpiry101 = await (await fetch(`${baseUrl}/api/notifications`)).json();
+      assert.equal(inboxAfterExpiry101.items.length, 0);
+
+      currentUserId = 202;
+      const chatAfterExpiry202 = await (await fetch(`${baseUrl}/api/chat/messages`)).json();
+      assert.equal(chatAfterExpiry202.messages.length, 1);
+      const inboxAfterExpiry202 = await (await fetch(`${baseUrl}/api/notifications`)).json();
+      assert.equal(inboxAfterExpiry202.items.length, 1);
+
+      // Explicit artifact clearing cleanup for user 202
+      const cleared202 = await clearUserSessionArtifacts(fakePool, 202);
+      assert.equal(cleared202.deletedChat, 1);
+      assert.equal(cleared202.deletedNotifications, 1);
     } finally {
       server.close();
     }

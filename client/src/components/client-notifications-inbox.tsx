@@ -183,7 +183,7 @@ export function ClientNotificationsInbox() {
                 )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                Open any notice to view the full message. Notices automatically clear from your inbox once read.
+                Open any notice to view the full message. Notices automatically clear once read or when your session expires.
               </p>
             </div>
           </div>
@@ -257,7 +257,7 @@ export function ClientNotificationsInbox() {
             </p>
             <p className="text-xs text-slate-500 dark:text-muted-foreground max-w-md mx-auto">
               {items.length === 0
-                ? "Your notification inbox is empty. Opened notices are cleared automatically after reading."
+                ? "Your notification inbox is empty. Notices clear automatically once read or when your session expires."
                 : "No unread notices match the selected category filter."}
             </p>
           </div>
