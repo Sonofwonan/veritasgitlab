@@ -11,6 +11,7 @@ import { BrandedLoader } from "@/components/branded-loader";
 import { SessionLoadError } from "@/components/session-load-error";
 import { VeritasLogo } from "@/components/veritas-logo";
 import { InfoTip } from "@/components/ui/info-tip";
+import { AddressLookupInput } from "@/components/address-lookup";
 import type { ExtraVerificationChallenge, ExtraVerificationMethod } from "@shared/security";
 
 import {
@@ -170,9 +171,10 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
     },
     mode: "onTouched",
   });
-  const { register, handleSubmit, trigger, watch, formState: { errors } } = form;
+  const { register, handleSubmit, trigger, watch, setValue, formState: { errors } } = form;
   const selectedInitialDeposit = watch("initialDeposit");
   const selectedCountry = watch("country");
+  const currentAddress = watch("address") || "";
   const phoneRule = selectedCountry ? getPhoneFormatRule(selectedCountry) : null;
   const phoneHintText = selectedCountry ? formatPhoneHint(selectedCountry) : "Select your country first to verify phone format.";
 
@@ -298,8 +300,32 @@ function ApplicationForm({ onBack }: { onBack: () => void }) {
         {step === 1 && (
           <div className="space-y-6">
             <p className="font-sans font-semibold text-lg">Where are you based?</p>
+            <Field id="app-step1-country" label="Country of residence" error={errors.country?.message}>
+              <SelectInput
+                id="app-step1-country"
+                reg={register("country", {
+                  onChange: () => {
+                    if (form.getValues("phone")) void trigger("phone");
+                  },
+                })}
+                options={ONBOARDING_COUNTRIES}
+              />
+            </Field>
             <Field id="app-address" label="Street address" error={errors.address?.message}>
-              <TextInput id="app-address" reg={register("address")} placeholder="Street address & suite" autoComplete="street-address" />
+              <AddressLookupInput
+                id="app-address"
+                value={currentAddress}
+                country={selectedCountry}
+                onChange={(val) => setValue("address", val, { shouldValidate: true })}
+                onSelectAddress={(parts) => {
+                  const fullLine = [parts.line1, parts.line2].filter(Boolean).join(", ");
+                  setValue("address", fullLine, { shouldValidate: true });
+                  if (parts.city) setValue("city", parts.city, { shouldValidate: true });
+                }}
+                placeholder="Paste full address or type street & suite"
+                autoComplete="street-address"
+                className="h-11 rounded-md border-border bg-background"
+              />
             </Field>
             <Field id="app-city" label="City" error={errors.city?.message}>
               <TextInput id="app-city" reg={register("city")} placeholder="e.g. Zurich, London, Singapore" />

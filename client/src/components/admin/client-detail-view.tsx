@@ -77,6 +77,8 @@ import {
   validateStrictEmail,
 } from "@shared/banking-validation";
 import { EditTransactionDialog } from "./edit-transaction-dialog";
+import { AddressLookupInput } from "@/components/address-lookup";
+import { currencyToDefaultCountryIso } from "@shared/address-lookup";
 import {
   CARD_KINDS,
   DEFAULT_CLIENT_EXTRA_VERIFICATION,
@@ -3097,7 +3099,7 @@ export function ClientDetailView({
                 : null;
               return (
                 <div className="space-y-2.5 bg-slate-950/50 border border-slate-800 p-3.5 rounded-md">
-                  <div className="grid gap-2.5 sm:grid-cols-5 items-end">
+                  <div className="grid gap-2.5 sm:grid-cols-4 items-end">
                     <Input
                       placeholder={newPayeeType === "business" ? "Legal business name" : "Recipient full name"}
                       value={newPayeeName}
@@ -3122,18 +3124,22 @@ export function ClientDetailView({
                       onChange={(e) => setNewPayeeRouting(e.target.value)}
                       className="h-8 bg-slate-900 border-slate-700 text-white text-xs font-mono"
                     />
+                  </div>
+
+                  {/* Physical Address (ISO 20022 / FATF) — Country First */}
+                  <div className="grid gap-2.5 sm:grid-cols-6 items-start pt-2 border-t border-slate-800/70">
                     {newPayeeScope === "domestic" ? (
                       <Input
-                        value="Domestic"
+                        value={`${destinationCountryName(currencyToDefaultCountryIso(currency))} (Domestic)`}
                         disabled
-                        className="h-8 bg-slate-900/60 border-slate-700 text-slate-400 text-xs"
+                        className="h-8 bg-slate-900/60 border-slate-700 text-slate-400 text-xs sm:col-span-2"
                       />
                     ) : (
                       <select
                         value={newPayeeCountry}
                         onChange={(e) => setNewPayeeCountry(e.target.value)}
                         aria-label="Beneficiary country"
-                        className="h-8 rounded border border-slate-700 bg-slate-900 px-2 text-xs text-white"
+                        className="h-8 rounded border border-slate-700 bg-slate-900 px-2 text-xs text-white sm:col-span-2"
                       >
                         {DESTINATION_COUNTRIES.map((iso) => (
                           <option key={iso} value={iso}>
@@ -3142,21 +3148,30 @@ export function ClientDetailView({
                         ))}
                       </select>
                     )}
-                  </div>
-
-                  {/* Physical Address (ISO 20022 / FATF) */}
-                  <div className="grid gap-2.5 sm:grid-cols-5 items-end pt-1 border-t border-slate-800/70">
-                    <Input
-                      placeholder="Physical street address (No P.O. Box)"
-                      value={newPayeeAddress1}
-                      onChange={(e) => setNewPayeeAddress1(e.target.value)}
-                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs sm:col-span-2"
-                    />
+                    <div className="sm:col-span-4">
+                      <AddressLookupInput
+                        variant="admin"
+                        value={newPayeeAddress1}
+                        country={newPayeeScope === "domestic" ? null : newPayeeCountry}
+                        fallbackCurrency={currency}
+                        existingLine2={newPayeeAddress2}
+                        onChange={setNewPayeeAddress1}
+                        onSelectAddress={(parts) => {
+                          setNewPayeeAddress1(parts.line1);
+                          if (parts.line2 !== undefined) setNewPayeeAddress2(parts.line2);
+                          setNewPayeeCity(parts.city);
+                          if (parts.region !== undefined) setNewPayeeState(parts.region);
+                          setNewPayeePostal(parts.postalCode);
+                        }}
+                        placeholder="Paste full address or type physical street (No P.O. Box)"
+                        className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                      />
+                    </div>
                     <Input
                       placeholder="Suite / Unit (optional)"
                       value={newPayeeAddress2}
                       onChange={(e) => setNewPayeeAddress2(e.target.value)}
-                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs sm:col-span-2"
                     />
                     <Input
                       placeholder="City"
@@ -3164,7 +3179,13 @@ export function ClientDetailView({
                       onChange={(e) => setNewPayeeCity(e.target.value)}
                       className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
                     />
-                    <div className="flex gap-1.5">
+                    <Input
+                      placeholder="State / Province"
+                      value={newPayeeState}
+                      onChange={(e) => setNewPayeeState(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                    />
+                    <div className="flex gap-1.5 sm:col-span-2">
                       <Input
                         placeholder={getPostalHint(targetCountryForHint)}
                         value={newPayeePostal}
@@ -3184,20 +3205,14 @@ export function ClientDetailView({
                           addPayeeMutation.isPending
                         }
                         onClick={() => addPayeeMutation.mutate()}
-                        className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs shrink-0"
+                        className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs shrink-0 whitespace-nowrap"
                       >
                         Add Payee
                       </Button>
                     </div>
                   </div>
                   {newPayeeType === "business" && (
-                    <div className="grid gap-2.5 sm:grid-cols-3">
-                      <Input
-                        placeholder="State / Province (optional)"
-                        value={newPayeeState}
-                        onChange={(e) => setNewPayeeState(e.target.value)}
-                        className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
-                      />
+                    <div className="grid gap-2.5 sm:grid-cols-2">
                       <Input
                         placeholder="Business Reg / Tax ID (optional)"
                         value={newPayeeRegId}
@@ -4096,32 +4111,51 @@ export function ClientDetailView({
                       <Input value={profileForm.selectedInitialDeposit} onChange={(e) => setProfileForm((p) => ({ ...p, selectedInitialDeposit: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-9" />
                     </div>
                   </div>
-                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
-                    <label className="text-slate-300 font-medium">Residential Address</label>
-                    <Input placeholder="Street address (No P.O. Box)" value={contactForm.line1} onChange={(e) => setContactForm((c) => ({ ...c, line1: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
+                  <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <label className="text-slate-300 font-medium block">Residential Address</label>
+                    <select
+                      value={contactForm.country || "CA"}
+                      onChange={(e) => setContactForm((c) => ({ ...c, country: e.target.value }))}
+                      aria-label="Client country"
+                      className="w-full h-8 rounded-md border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
+                    >
+                      {DESTINATION_COUNTRIES.map((iso) => (
+                        <option key={iso} value={iso}>
+                          {destinationCountryName(iso)}
+                        </option>
+                      ))}
+                    </select>
+                    <AddressLookupInput
+                      variant="admin"
+                      value={contactForm.line1}
+                      country={contactForm.country || "CA"}
+                      existingLine2={contactForm.line2}
+                      onChange={(val) => setContactForm((c) => ({ ...c, line1: val }))}
+                      onSelectAddress={(parts) =>
+                        setContactForm((c) => ({
+                          ...c,
+                          line1: parts.line1,
+                          line2: parts.line2 ?? c.line2,
+                          city: parts.city || c.city,
+                          region: parts.region ?? c.region,
+                          postalCode: parts.postalCode || c.postalCode,
+                        }))
+                      }
+                      placeholder="Paste full address or type street (No P.O. Box)"
+                      className="bg-slate-900 border-slate-700 text-white h-8"
+                    />
                     {contactForm.line1.trim() && !streetCheck.valid && <p className="text-[11px] text-rose-400">{streetCheck.message}</p>}
                     <div className="grid grid-cols-2 gap-2">
+                      <Input placeholder="Suite / Unit (optional)" value={contactForm.line2} onChange={(e) => setContactForm((c) => ({ ...c, line2: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8 col-span-2" />
                       <div>
                         <Input placeholder="City" value={contactForm.city} onChange={(e) => setContactForm((c) => ({ ...c, city: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
                         {contactForm.city.trim() && !cityCheck.valid && <p className="text-[11px] text-rose-400 mt-0.5">{cityCheck.message}</p>}
                       </div>
                       <Input placeholder="Region / State" value={contactForm.region} onChange={(e) => setContactForm((c) => ({ ...c, region: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8" />
-                      <div>
+                      <div className="col-span-2">
                         <Input placeholder={getPostalHint(contactForm.country || "CA")} value={contactForm.postalCode} onChange={(e) => setContactForm((c) => ({ ...c, postalCode: e.target.value }))} className="bg-slate-900 border-slate-700 text-white h-8 font-mono" />
                         {contactForm.postalCode.trim() && !postalCheck.valid && <p className="text-[11px] text-rose-400 mt-0.5">{postalCheck.message}</p>}
                       </div>
-                      <select
-                        value={contactForm.country || "CA"}
-                        onChange={(e) => setContactForm((c) => ({ ...c, country: e.target.value }))}
-                        aria-label="Client country"
-                        className="h-8 rounded-md border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
-                      >
-                        {DESTINATION_COUNTRIES.map((iso) => (
-                          <option key={iso} value={iso}>
-                            {destinationCountryName(iso)}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   </div>
                   <div className="space-y-1">
@@ -4896,7 +4930,41 @@ export function ClientDetailView({
             </div>
             <div className="space-y-2 pt-2 border-t border-slate-800">
               <label className="text-slate-300 font-medium block">Physical Address (No P.O. Box)</label>
-              <Input placeholder="Street address" value={editPayeeForm.addressLine1} onChange={(e) => setEditPayeeForm((f) => ({ ...f, addressLine1: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
+              <select
+                value={editPayeeForm.country}
+                onChange={(e) => setEditPayeeForm((f) => ({ ...f, country: e.target.value }))}
+                aria-label="Beneficiary country"
+                className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
+              >
+                <option value="Domestic">
+                  Domestic ({destinationCountryName(currencyToDefaultCountryIso(editingPayee?.currency || currency))})
+                </option>
+                {DESTINATION_COUNTRIES.map((iso) => (
+                  <option key={iso} value={iso}>
+                    {destinationCountryName(iso)}
+                  </option>
+                ))}
+              </select>
+              <AddressLookupInput
+                variant="admin"
+                value={editPayeeForm.addressLine1}
+                country={editPayeeForm.country === "Domestic" ? null : editPayeeForm.country}
+                fallbackCurrency={editingPayee?.currency || currency}
+                existingLine2={editPayeeForm.addressLine2}
+                onChange={(val) => setEditPayeeForm((f) => ({ ...f, addressLine1: val }))}
+                onSelectAddress={(parts) =>
+                  setEditPayeeForm((f) => ({
+                    ...f,
+                    addressLine1: parts.line1,
+                    addressLine2: parts.line2 ?? f.addressLine2,
+                    city: parts.city || f.city,
+                    stateProvince: parts.region ?? f.stateProvince,
+                    postalCode: parts.postalCode || f.postalCode,
+                  }))
+                }
+                placeholder="Paste full address or type street address"
+                className="h-8 bg-slate-900 border-slate-700 text-white"
+              />
               <div className="grid grid-cols-2 gap-2">
                 <Input placeholder="Suite / Unit" value={editPayeeForm.addressLine2} onChange={(e) => setEditPayeeForm((f) => ({ ...f, addressLine2: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
                 <Input placeholder="City" value={editPayeeForm.city} onChange={(e) => setEditPayeeForm((f) => ({ ...f, city: e.target.value }))} className="h-8 bg-slate-900 border-slate-700 text-white" />
@@ -4926,6 +4994,10 @@ export function ClientDetailView({
                     bankName: editPayeeForm.bankName.trim(),
                     accountNumber: editPayeeForm.accountNumber.trim(),
                     routingNumber: editPayeeForm.routingNumber.trim(),
+                    country:
+                      editPayeeForm.country === "Domestic"
+                        ? "Domestic"
+                        : destinationCountryName(editPayeeForm.country),
                     type: editPayeeForm.type,
                     status: editPayeeForm.status,
                     addressLine1: editPayeeForm.addressLine1.trim() || null,

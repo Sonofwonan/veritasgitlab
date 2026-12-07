@@ -6,7 +6,7 @@ import {
   type ChatMessageRecord,
   type ChatSuggestedAction,
 } from "@shared/chat";
-import type { ClientFeatureFlags } from "@shared/client-controls";
+import { DEFAULT_CLIENT_FEATURE_FLAGS, type ClientFeatureFlags } from "@shared/client-controls";
 import { accounts, type User } from "@shared/schema";
 import { getEffectiveClientControls } from "./admin-controls";
 import { db, hasDatabaseConfig } from "./db";
@@ -14,11 +14,22 @@ import { getEffectiveKycStatus } from "./kyc";
 
 const CHAT_AI_MODEL = "gemini-4-hydrogen";
 
+export type ChatAiErrorCode =
+  | "AI_KEY_MISSING"
+  | "AI_AUTH_ERROR"
+  | "AI_QUOTA_EXCEEDED"
+  | "AI_MODEL_ERROR"
+  | "AI_UNAVAILABLE";
+
 export class ChatAiUnavailableError extends Error {
-  readonly code = "AI_UNAVAILABLE";
-  constructor(message = "Veritas Bot is temporarily unavailable. Connect with Veritas Support below for live help.") {
+  readonly code: ChatAiErrorCode;
+  constructor(
+    message = "Veritas Bot is temporarily unavailable. Connect with Veritas Support below for live help.",
+    code: ChatAiErrorCode = "AI_UNAVAILABLE",
+  ) {
     super(message);
     this.name = "ChatAiUnavailableError";
+    this.code = code;
   }
 }
 
@@ -29,7 +40,10 @@ export function isChatAiConfigured(): boolean {
 function getAiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
-    throw new ChatAiUnavailableError();
+    throw new ChatAiUnavailableError(
+      "Veritas Bot is currently offline because the server AI key is not configured. Connect with Veritas Support below for live help.",
+      "AI_KEY_MISSING",
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -39,6 +53,46 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenced?.[1]) {
+    return fenced[1].trim();
+  }
+  return trimmed;
+}
+
+function classifyGeminiError(err: unknown): ChatAiUnavailableError {
+  if (err instanceof ChatAiUnavailableError) return err;
+  const status = Number((err as any)?.status ?? (err as any)?.code ?? 0);
+  const msg = err instanceof Error ? err.message : String(err || "");
+  if (status === 400 && /API_KEY|API key|INVALID_ARGUMENT/i.test(msg)) {
+    return new ChatAiUnavailableError(
+      "Veritas Bot could not authenticate with the AI service. Connect with Veritas Support below for live help.",
+      "AI_AUTH_ERROR",
+    );
+  }
+  if (status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+    return new ChatAiUnavailableError(
+      "Veritas Bot could not authenticate with the AI service. Connect with Veritas Support below for live help.",
+      "AI_AUTH_ERROR",
+    );
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) {
+    return new ChatAiUnavailableError(
+      "Veritas Bot is temporarily busy due to AI rate limits. Try again in a moment or connect with Veritas Support below.",
+      "AI_QUOTA_EXCEEDED",
+    );
+  }
+  if (status === 404 || /NOT_FOUND/i.test(msg)) {
+    return new ChatAiUnavailableError(
+      "Veritas Bot's AI model is temporarily unavailable. Connect with Veritas Support below for live help.",
+      "AI_MODEL_ERROR",
+    );
+  }
+  return new ChatAiUnavailableError();
 }
 
 export function isRoutePermittedForClient(route: string, features: ClientFeatureFlags): boolean {
@@ -90,8 +144,10 @@ export function sanitizeSuggestedRoutes(
 
 async function buildClientPlatformContext(pool: Pool, user: User) {
   const [controls, kycStatus] = await Promise.all([
-    getEffectiveClientControls(pool, user.id),
-    getEffectiveKycStatus(pool, user.id),
+    getEffectiveClientControls(pool, user.id).catch(() => ({
+      effective: { ...DEFAULT_CLIENT_FEATURE_FLAGS },
+    })),
+    getEffectiveKycStatus(pool, user.id).catch(() => "unverified"),
   ]);
   const features = controls.effective;
 
@@ -150,6 +206,87 @@ export interface GeneratedChatAiReply {
   handoffRequested: boolean;
   offerSupport: boolean;
   suggestedRoutes: ChatSuggestedAction[];
+}
+
+function extractJsonObject(raw: string): string | null {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    return raw.slice(start, end + 1);
+  }
+  return null;
+}
+
+function parseStructuredAiResponse(rawText: string): {
+  reply: string;
+  handoffRequested: boolean;
+  offerSupport: boolean;
+  suggestedRoutes: unknown[];
+} | null {
+  const cleaned = stripJsonCodeFences(rawText);
+  const candidates = [cleaned];
+  const embedded = extractJsonObject(cleaned);
+  if (embedded && embedded !== cleaned) {
+    candidates.push(embedded);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      const replyText = typeof parsed?.reply === "string" ? parsed.reply.trim() : "";
+      if (replyText) {
+        return {
+          reply: replyText,
+          handoffRequested: Boolean(parsed?.handoffRequested),
+          offerSupport: Boolean(parsed?.offerSupport || parsed?.handoffRequested),
+          suggestedRoutes: Array.isArray(parsed?.suggestedRoutes) ? parsed.suggestedRoutes : [],
+        };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Fallback if model returned plain conversational text instead of JSON
+  if (!cleaned.startsWith("{") && !cleaned.startsWith("[") && cleaned.length >= 2) {
+    return {
+      reply: cleaned,
+      handoffRequested: false,
+      offerSupport: false,
+      suggestedRoutes: [],
+    };
+  }
+
+  return null;
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const status = Number((err as any)?.status ?? (err as any)?.code ?? 0);
+  const msg = err instanceof Error ? err.message : String(err || "");
+  if (status === 400 || status === 401 || status === 403 || status === 404) {
+    return false;
+  }
+  if (status === 429 || (status >= 500 && status < 600)) {
+    return true;
+  }
+  return (
+    status === 0 ||
+    /timeout|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|network|Empty response|Invalid JSON/i.test(msg)
+  );
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function generateClientChatAiReply(input: {
@@ -243,42 +380,70 @@ export async function generateClientChatAiReply(input: {
   };
 
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let structuredParseFailed = false;
+  const maxAttempts = 3;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const response = await ai.models.generateContent({
-        model: CHAT_AI_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema,
-        },
-      });
+      const usePlainTextFallback = structuredParseFailed && attempt === maxAttempts - 1;
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: CHAT_AI_MODEL,
+          contents: prompt,
+          config: usePlainTextFallback
+            ? {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                systemInstruction: `${systemInstruction}\n\nRespond directly in plain conversational text (no JSON wrapper).`,
+              }
+            : {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema,
+              },
+        }),
+        18_000,
+        "Gemini generateContent",
+      );
 
       const rawText = (response.text || "").trim();
       if (!rawText) {
-        throw new Error("Empty response from Gemini");
+        const finishReason = response.candidates?.[0]?.finishReason;
+        structuredParseFailed = true;
+        throw new Error(`Empty response from Gemini${finishReason ? ` (${finishReason})` : ""}`);
       }
-      const parsed = JSON.parse(rawText);
-      const replyText = typeof parsed?.reply === "string" ? parsed.reply.trim() : "";
-      if (!replyText) {
-        throw new Error("Missing reply text");
+
+      if (usePlainTextFallback) {
+        const parsedFromPlain = parseStructuredAiResponse(rawText);
+        return {
+          reply: parsedFromPlain ? parsedFromPlain.reply : rawText,
+          handoffRequested: parsedFromPlain ? parsedFromPlain.handoffRequested : false,
+          offerSupport: parsedFromPlain ? parsedFromPlain.offerSupport : false,
+          suggestedRoutes: parsedFromPlain
+            ? sanitizeSuggestedRoutes(parsedFromPlain.suggestedRoutes, features)
+            : [],
+        };
+      }
+
+      const parsed = parseStructuredAiResponse(rawText);
+      if (!parsed) {
+        structuredParseFailed = true;
+        throw new Error("Invalid JSON response from Gemini");
       }
 
       return {
-        reply: replyText,
-        handoffRequested: Boolean(parsed?.handoffRequested),
-        offerSupport: Boolean(parsed?.offerSupport || parsed?.handoffRequested),
-        suggestedRoutes: sanitizeSuggestedRoutes(parsed?.suggestedRoutes, features),
+        reply: parsed.reply,
+        handoffRequested: parsed.handoffRequested,
+        offerSupport: Boolean(parsed.offerSupport || parsed.handoffRequested),
+        suggestedRoutes: sanitizeSuggestedRoutes(parsed.suggestedRoutes, features),
       };
     } catch (err) {
       lastErr = err;
-      const status = (err as any)?.status;
-      if (attempt === 0 && (status === 429 || (typeof status === "number" && status >= 500) || status == null)) {
-        await new Promise((r) => setTimeout(r, 400));
+      const msg = err instanceof Error ? err.message : String(err || "");
+      console.warn(`[chat-ai] Attempt ${attempt + 1}/${maxAttempts} failed:`, msg);
+      if (attempt < maxAttempts - 1 && isRetryableGeminiError(err)) {
+        const backoffMs = 500 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+        await new Promise((r) => setTimeout(r, backoffMs));
         continue;
       }
       break;
@@ -286,5 +451,5 @@ export async function generateClientChatAiReply(input: {
   }
 
   console.error("[chat-ai] Gemini generation failed:", lastErr instanceof Error ? lastErr.message : lastErr);
-  throw new ChatAiUnavailableError();
+  throw classifyGeminiError(lastErr);
 }

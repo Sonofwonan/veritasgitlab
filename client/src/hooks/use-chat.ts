@@ -340,6 +340,7 @@ export function useClientAdvisorChat(enabled: boolean) {
   const sendMutation = useMutation({
     onMutate: (input) => {
       setAiUnavailableError(false);
+      retryAiMutation.reset();
       const body = (typeof input === "string" ? input : input.message).trim();
       if (body) {
         const now = new Date().toISOString();
@@ -377,7 +378,7 @@ export function useClientAdvisorChat(enabled: boolean) {
               unreadCount,
               mode: data.mode ?? prev?.mode,
               escalatedAt: data.escalatedAt ?? prev?.escalatedAt ?? null,
-              aiAvailable: prev?.aiAvailable,
+              aiAvailable: typeof data.aiAvailable === "boolean" ? data.aiAvailable : prev?.aiAvailable,
             };
           });
         }
@@ -390,6 +391,7 @@ export function useClientAdvisorChat(enabled: boolean) {
         assistantMessage?: ChatMessageRecord | null;
         mode?: "ai" | "support";
         escalatedAt?: string | null;
+        aiAvailable?: boolean;
       };
     },
     onSuccess: (data) => {
@@ -406,13 +408,20 @@ export function useClientAdvisorChat(enabled: boolean) {
           unreadCount,
           mode: data.mode ?? prev?.mode,
           escalatedAt: data.escalatedAt !== undefined ? data.escalatedAt : (prev?.escalatedAt ?? null),
-          aiAvailable: prev?.aiAvailable,
+          aiAvailable: typeof data.aiAvailable === "boolean" ? data.aiAvailable : prev?.aiAvailable,
         };
       });
     },
     onError: (err: any) => {
       setPendingClientMessage(null);
-      if (err?.code === "AI_UNAVAILABLE" || /temporarily unavailable/i.test(String(err?.message || ""))) {
+      if (
+        err?.code === "AI_UNAVAILABLE" ||
+        err?.code === "AI_KEY_MISSING" ||
+        err?.code === "AI_AUTH_ERROR" ||
+        err?.code === "AI_QUOTA_EXCEEDED" ||
+        err?.code === "AI_MODEL_ERROR" ||
+        /temporarily unavailable|currently offline|rate limits/i.test(String(err?.message || ""))
+      ) {
         setAiUnavailableError(true);
       }
     },
@@ -433,6 +442,8 @@ export function useClientAdvisorChat(enabled: boolean) {
     },
     onSuccess: (data) => {
       setAiUnavailableError(false);
+      sendMutation.reset();
+      retryAiMutation.reset();
       queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
         const messages = data.message ? mergeChatMessage(prev?.messages ?? [], data.message) : (prev?.messages ?? []);
         const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
@@ -454,6 +465,8 @@ export function useClientAdvisorChat(enabled: boolean) {
     },
     onSuccess: (data) => {
       setAiUnavailableError(false);
+      sendMutation.reset();
+      retryAiMutation.reset();
       queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => ({
         messages: prev?.messages ?? [],
         unreadCount: prev?.unreadCount ?? 0,
@@ -461,6 +474,51 @@ export function useClientAdvisorChat(enabled: boolean) {
         escalatedAt: null,
         aiAvailable: true,
       }));
+    },
+  });
+
+  const retryAiMutation = useMutation({
+    mutationFn: async () => {
+      const apiBase = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
+      const res = await fetch(`${apiBase}/chat/retry-ai`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(data?.message || `Failed to retry (${res.status})`) as Error & { code?: string };
+        err.code = data?.code;
+        throw err;
+      }
+      return data as {
+        message: ChatMessageRecord;
+        assistantMessage?: ChatMessageRecord | null;
+        mode?: "ai" | "support";
+        escalatedAt?: string | null;
+        aiAvailable?: boolean;
+      };
+    },
+    onSuccess: (data) => {
+      setAiUnavailableError(false);
+      sendMutation.reset();
+      queryClient.setQueryData<ClientChatInboxResponse>(["/api/chat/messages"], (prev) => {
+        let messages = prev?.messages ?? [];
+        if (data.assistantMessage) {
+          messages = mergeChatMessage(messages, data.assistantMessage);
+        }
+        const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
+        return {
+          messages,
+          unreadCount,
+          mode: data.mode ?? prev?.mode,
+          escalatedAt: data.escalatedAt !== undefined ? data.escalatedAt : (prev?.escalatedAt ?? null),
+          aiAvailable: typeof data.aiAvailable === "boolean" ? data.aiAvailable : prev?.aiAvailable,
+        };
+      });
+    },
+    onError: () => {
+      setAiUnavailableError(true);
     },
   });
 
@@ -498,8 +556,9 @@ export function useClientAdvisorChat(enabled: boolean) {
       ? [...baseMessages, pendingClientMessage]
       : baseMessages;
   const isAiResponding = Boolean(
-    (sendMutation.isPending && mode === "ai") || remoteTyping?.senderRole === "assistant",
+    ((sendMutation.isPending && mode === "ai") || retryAiMutation.isPending || remoteTyping?.senderRole === "assistant"),
   );
+  const activeError = retryAiMutation.error ?? sendMutation.error;
 
   return {
     messages,
@@ -517,7 +576,9 @@ export function useClientAdvisorChat(enabled: boolean) {
     sendTyping: sendClientChatTyping,
     sendMessage: sendMutation.mutateAsync,
     sending: sendMutation.isPending,
-    sendError: sendMutation.error instanceof Error ? sendMutation.error.message.replace(/^\d+:\s*/, "") : null,
+    sendError: activeError instanceof Error ? activeError.message.replace(/^\d+:\s*/, "") : null,
+    retryAi: retryAiMutation.mutateAsync,
+    retryingAi: retryAiMutation.isPending,
     escalateToSupport: escalateMutation.mutateAsync,
     escalating: escalateMutation.isPending,
     switchToAiMode: switchToAiMutation.mutateAsync,

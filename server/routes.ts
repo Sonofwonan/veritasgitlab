@@ -85,6 +85,7 @@ import { ensureNotificationTables, getTransportStatus, registerNotificationRoute
 import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
 import { ensureChatTables, registerChatRoutes, setupChatWebSocket } from "./chat";
 import { clearUserSessionArtifacts, purgeAllExpiredSessionArtifacts } from "./session-cleanup";
+import { registerAddressLookupRoutes } from "./address-lookup";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -3009,6 +3010,8 @@ export async function registerRoutes(
       res.json({ results: [] });
     }
   });
+
+  registerAddressLookupRoutes(app);
 
   return httpServer;
 }

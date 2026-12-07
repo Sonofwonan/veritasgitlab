@@ -557,7 +557,7 @@ export function registerChatRoutes(
       let session = await getChatSession(pool, user.id);
 
       const effectiveMode: ChatSessionMode = requestedMode ?? session.mode;
-      if (requestedMode && requestedMode !== session.mode) {
+      if (requestedMode && requestedMode !== session.mode && (requestedMode !== "ai" || isChatAiConfigured())) {
         const nextEscalatedAt =
           requestedMode === "support" ? session.escalatedAt || new Date().toISOString() : null;
         session = await setChatSessionMode(pool, user.id, requestedMode, nextEscalatedAt);
@@ -577,8 +577,7 @@ export function registerChatRoutes(
         senderStaffId: null,
         senderName: user.name || "Client",
         body: message,
-        // If AI handles this message immediately, avoid flagging an unread Support item unless escalated
-        readByAdmin: effectiveMode === "ai",
+        readByAdmin: false,
       });
 
       broadcastChatEvent(user.id, { type: "chat:message", message: clientRecord });
@@ -607,6 +606,21 @@ export function registerChatRoutes(
             userMessage: message,
             history: historyBefore,
           });
+
+          // Mark the client prompt as handled by AI only after AI succeeds
+          if (!aiResult.handoffRequested) {
+            if (!hasDatabaseConfig) {
+              const memMsg = memoryChatMessages.find((m) => m.id === clientRecord.id);
+              if (memMsg) memMsg.readByAdminAt = new Date().toISOString();
+            } else {
+              await pool.query(
+                `UPDATE client_advisor_messages
+                 SET read_by_admin_at = COALESCE(read_by_admin_at, NOW())
+                 WHERE id = $1`,
+                [clientRecord.id],
+              );
+            }
+          }
 
           const assistantRecord = await insertChatMessage(pool, {
             userId: user.id,
@@ -648,6 +662,7 @@ export function registerChatRoutes(
             assistantMessage: assistantRecord,
             mode: nextMode,
             escalatedAt: nextEscalatedAt,
+            aiAvailable: isChatAiConfigured(),
           });
         } catch (aiErr) {
           if (aiErr instanceof ChatAiUnavailableError) {
@@ -657,6 +672,7 @@ export function registerChatRoutes(
               clientMessage: clientRecord,
               mode: session.mode,
               escalatedAt: session.escalatedAt,
+              aiAvailable: isChatAiConfigured(),
             });
           }
           throw aiErr;
@@ -676,12 +692,133 @@ export function registerChatRoutes(
         assistantMessage: null,
         mode: session.mode,
         escalatedAt: session.escalatedAt,
+        aiAvailable: isChatAiConfigured(),
       });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.errors[0]?.message || "Invalid chat message" });
       }
       return res.status(500).json({ message: err?.message || "Failed to send message" });
+    }
+  });
+
+  app.post("/api/chat/retry-ai", requireAuth, async (req, res) => {
+    const user = req.user as User;
+    try {
+      let session = await getChatSession(pool, user.id);
+      if (session.mode !== "ai" && isChatAiConfigured()) {
+        session = await setChatSessionMode(pool, user.id, "ai", null);
+        broadcastChatEvent(user.id, {
+          type: "chat:mode",
+          userId: user.id,
+          mode: session.mode,
+          escalatedAt: null,
+        });
+      }
+
+      const messages = await listMessagesForUser(pool, user.id, 30);
+      const lastClientIndex = [...messages].reverse().findIndex((m) => m.senderRole === "client");
+      if (lastClientIndex < 0) {
+        return res.status(400).json({ message: "No client message found to retry." });
+      }
+      const actualIdx = messages.length - 1 - lastClientIndex;
+      const targetMsg = messages[actualIdx];
+      const historyBefore = messages.slice(0, actualIdx);
+
+      broadcastChatEvent(user.id, {
+        type: "chat:typing",
+        userId: user.id,
+        senderRole: "assistant",
+        senderName: "Veritas Bot",
+        isTyping: true,
+      });
+
+      try {
+        const aiResult = await generateClientChatAiReply({
+          pool,
+          user,
+          userMessage: targetMsg.body,
+          history: historyBefore,
+        });
+
+        if (!aiResult.handoffRequested) {
+          if (!hasDatabaseConfig) {
+            const memMsg = memoryChatMessages.find((m) => m.id === targetMsg.id);
+            if (memMsg) memMsg.readByAdminAt = new Date().toISOString();
+          } else {
+            await pool.query(
+              `UPDATE client_advisor_messages
+               SET read_by_admin_at = COALESCE(read_by_admin_at, NOW())
+               WHERE id = $1`,
+              [targetMsg.id],
+            );
+          }
+        }
+
+        const assistantRecord = await insertChatMessage(pool, {
+          userId: user.id,
+          senderRole: "assistant",
+          senderStaffId: null,
+          senderName: "Veritas Bot",
+          body: aiResult.reply,
+          metadata: {
+            suggestedRoutes: aiResult.suggestedRoutes,
+            offerSupport: aiResult.offerSupport,
+            escalatedToSupport: aiResult.handoffRequested,
+          },
+          readByClient: true,
+        });
+
+        broadcastChatEvent(user.id, { type: "chat:message", message: assistantRecord });
+
+        let nextMode: ChatSessionMode = session.mode;
+        let nextEscalatedAt: string | null = session.escalatedAt;
+        if (aiResult.handoffRequested) {
+          const escalated = await setChatSessionMode(
+            pool,
+            user.id,
+            "support",
+            new Date().toISOString(),
+          );
+          nextMode = escalated.mode;
+          nextEscalatedAt = escalated.escalatedAt;
+          broadcastChatEvent(user.id, {
+            type: "chat:mode",
+            userId: user.id,
+            mode: nextMode,
+            escalatedAt: nextEscalatedAt,
+          });
+        }
+
+        return res.status(201).json({
+          message: targetMsg,
+          assistantMessage: assistantRecord,
+          mode: nextMode,
+          escalatedAt: nextEscalatedAt,
+          aiAvailable: isChatAiConfigured(),
+        });
+      } catch (aiErr) {
+        if (aiErr instanceof ChatAiUnavailableError) {
+          return res.status(503).json({
+            message: aiErr.message,
+            code: aiErr.code,
+            mode: session.mode,
+            escalatedAt: session.escalatedAt,
+            aiAvailable: isChatAiConfigured(),
+          });
+        }
+        throw aiErr;
+      } finally {
+        broadcastChatEvent(user.id, {
+          type: "chat:typing",
+          userId: user.id,
+          senderRole: "assistant",
+          senderName: "Veritas Bot",
+          isTyping: false,
+        });
+      }
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to retry AI assistant" });
     }
   });
 

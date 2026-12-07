@@ -57,6 +57,9 @@ import { SecuritySettings } from "@/components/security-settings";
 import { ClientKycPanel } from "@/components/client-kyc-panel";
 import { ClientNotificationsInbox } from "@/components/client-notifications-inbox";
 import { ClientAdvisorChat } from "@/components/client-advisor-chat";
+import { AddressLookupInput } from "@/components/address-lookup";
+import { destinationCountryName } from "@shared/countries";
+import { resolveCountryIsoCode } from "@shared/address-lookup";
 import { apiRequest } from "@/lib/queryClient";
 import { applyThemeMode, normalizeThemeMode, type ThemeMode } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -93,7 +96,7 @@ function parseSettingsTab(opts: {
 }
 
 type ContactPayload = ContactDetails & { currentPassword: string; code?: string };
-const blankAddress = (): Address => ({ line1: "", line2: "", city: "", region: "", postalCode: "", country: "" });
+const blankAddress = (country = ""): Address => ({ line1: "", line2: "", city: "", region: "", postalCode: "", country });
 const emptyContact = (): ContactDetails => ({ email: "", phoneNumber: "", residentialAddress: null, mailingAddress: null });
 
 const TIMEOUT_OPTIONS: Array<{ value: BankingPreferences["sessionTimeoutMinutes"]; label: string; note: string }> = [
@@ -175,20 +178,60 @@ function AddressFields({
 }) {
   const change = (key: keyof Address, value: string) => onChange({ ...address, [key]: value });
   const prefix = title === "Residential address" ? "residentialAddress" : "mailingAddress";
+  const resolvedIso = resolveCountryIsoCode(address.country);
+  const selectCountryValue = resolvedIso ? destinationCountryName(resolvedIso) : address.country;
+
   return (
     <fieldset className="space-y-4 border-t border-slate-100 dark:border-border pt-5">
       <legend className="mb-1 pr-3 text-sm font-semibold text-slate-900 dark:text-foreground">{title}</legend>
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="sm:col-span-2">
-          <ContactInput
+        <div className="grid min-w-0 gap-1.5 sm:col-span-2">
+          <Label htmlFor={`${prefix}-country`} className="text-xs font-medium text-slate-600 dark:text-muted-foreground">
+            Country
+          </Label>
+          <select
+            id={`${prefix}-country`}
+            autoComplete="country-name"
+            value={selectCountryValue}
+            onChange={(event) => change("country", event.target.value)}
+            data-testid={`select-${prefix}-country`}
+            className="h-10 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-sm text-foreground"
+          >
+            <option value="">Select country first…</option>
+            {ONBOARDING_COUNTRIES.map((c) => (
+              <option key={c.v} value={c.v}>{c.l}</option>
+            ))}
+          </select>
+          {errors[`${prefix}.country`] && <p className="text-xs text-destructive">{errors[`${prefix}.country`]}</p>}
+        </div>
+
+        <div className="grid min-w-0 gap-1.5 sm:col-span-2">
+          <Label htmlFor={`${prefix}-line1`} className="text-xs font-medium text-slate-600 dark:text-muted-foreground">
+            Street address
+          </Label>
+          <AddressLookupInput
             id={`${prefix}-line1`}
-            label="Street address"
             autoComplete="address-line1"
             value={address.line1}
+            country={address.country}
+            existingLine2={address.line2}
             onChange={(value) => change("line1", value)}
-            error={errors[`${prefix}.line1`]}
+            onSelectAddress={(parts) =>
+              onChange({
+                ...address,
+                line1: parts.line1,
+                line2: parts.line2 ?? address.line2,
+                city: parts.city || address.city,
+                region: parts.region ?? address.region,
+                postalCode: parts.postalCode || address.postalCode,
+              })
+            }
+            data-testid={`input-${prefix}-line1`}
+            className="h-10 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background"
           />
+          {errors[`${prefix}.line1`] && <p className="text-xs text-destructive">{errors[`${prefix}.line1`]}</p>}
         </div>
+
         <div className="sm:col-span-2">
           <ContactInput
             id={`${prefix}-line2`}
@@ -215,7 +258,7 @@ function AddressFields({
           onChange={(value) => change("region", value)}
           error={errors[`${prefix}.region`]}
         />
-        <div>
+        <div className="sm:col-span-2">
           <ContactInput
             id={`${prefix}-postal`}
             label="Postal / ZIP code"
@@ -226,14 +269,6 @@ function AddressFields({
           />
           <p className="mt-1 text-[11px] text-slate-600 dark:text-muted-foreground">{getPostalHint(address.country)}</p>
         </div>
-        <ContactInput
-          id={`${prefix}-country`}
-          label="Country"
-          autoComplete="country-name"
-          value={address.country}
-          onChange={(value) => change("country", value)}
-          error={errors[`${prefix}.country`]}
-        />
       </div>
     </fieldset>
   );
@@ -832,7 +867,7 @@ export default function SettingsPage({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setAddress("residentialAddress", blankAddress())}
+                          onClick={() => setAddress("residentialAddress", blankAddress(phoneCountry || "Canada"))}
                           className="flex min-h-11 w-full items-center justify-between rounded-md border border-dashed border-slate-300 dark:border-border px-4 py-2.5 text-left text-xs font-semibold text-[var(--site-brand)] dark:text-primary hover:bg-slate-50 dark:hover:bg-muted/30"
                         >
                           <span className="inline-flex items-center gap-2">
@@ -866,7 +901,9 @@ export default function SettingsPage({
                           onClick={() =>
                             setAddress(
                               "mailingAddress",
-                              draft.residentialAddress ? { ...draft.residentialAddress } : blankAddress(),
+                              draft.residentialAddress
+                                ? { ...draft.residentialAddress }
+                                : blankAddress(phoneCountry || "Canada"),
                             )
                           }
                           className="flex min-h-11 w-full items-center justify-between rounded-md border border-dashed border-slate-300 dark:border-border px-4 py-2.5 text-left text-xs font-semibold text-[var(--site-brand)] dark:text-primary hover:bg-slate-50 dark:hover:bg-muted/30"
@@ -1431,7 +1468,7 @@ export default function SettingsPage({
                       Veritas Support Desk
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
-                      Direct institutional support for record amendments, custody inquiries, and wire verification.
+                      Direct institutional support for record amendments, custody inquiries, and wire verification — or open Live Chat to speak with Veritas Bot.
                     </p>
                   </div>
                 </div>

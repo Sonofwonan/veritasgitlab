@@ -100,8 +100,11 @@ import {
 import { adminFetch, StatusLabel } from "@/components/admin/admin-status";
 import { DESTINATION_COUNTRIES, destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel } from "@shared/onboarding-options";
+import { AddressLookupInput } from "@/components/address-lookup";
+import { currencyToDefaultCountryIso } from "@shared/address-lookup";
 import {
   formatPhoneHint,
+  resolveCountryIso,
   validatePersonName,
   validatePhoneForCountry,
   validateStrictEmail,
@@ -732,6 +735,7 @@ function AdminDashboard({
     bankName: "",
     accountNumber: "",
     routingNumber: "",
+    country: "Domestic",
     type: "individual" as "individual" | "business",
     status: "approved" as "pending_approval" | "approved" | "rejected",
     addressLine1: "",
@@ -3917,6 +3921,10 @@ function AdminDashboard({
                                     bankName: p.bankName || "",
                                     accountNumber: p.accountNumber || "",
                                     routingNumber: p.routingNumber || "",
+                                    country:
+                                      !p.country || p.country === "Domestic"
+                                        ? "Domestic"
+                                        : (resolveCountryIso(p.country) || "CA"),
                                     type: p.type === "business" ? "business" : "individual",
                                     status: p.status || "approved",
                                     addressLine1: p.addressLine1 || "",
@@ -4457,7 +4465,41 @@ function AdminDashboard({
             </div>
             <div className="space-y-2 pt-2 border-t border-[#1E293B]">
               <label className="text-slate-300 font-medium block">Physical Street Address (No P.O. Box)</label>
-              <Input placeholder="Street address" value={editWirePayeeForm.addressLine1} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, addressLine1: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
+              <select
+                value={editWirePayeeForm.country}
+                onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, country: e.target.value }))}
+                aria-label="Beneficiary country"
+                className="w-full h-8 rounded border border-[#1E293B] bg-[#080D15] px-2.5 text-white text-xs"
+              >
+                <option value="Domestic">
+                  Domestic ({destinationCountryName(currencyToDefaultCountryIso(editingWirePayee?.currency || "CAD"))})
+                </option>
+                {DESTINATION_COUNTRIES.map((iso) => (
+                  <option key={iso} value={iso}>
+                    {destinationCountryName(iso)}
+                  </option>
+                ))}
+              </select>
+              <AddressLookupInput
+                variant="admin"
+                value={editWirePayeeForm.addressLine1}
+                country={editWirePayeeForm.country === "Domestic" ? null : editWirePayeeForm.country}
+                fallbackCurrency={editingWirePayee?.currency || "CAD"}
+                existingLine2={editWirePayeeForm.addressLine2}
+                onChange={(val) => setEditWirePayeeForm((f) => ({ ...f, addressLine1: val }))}
+                onSelectAddress={(parts) =>
+                  setEditWirePayeeForm((f) => ({
+                    ...f,
+                    addressLine1: parts.line1,
+                    addressLine2: parts.line2 ?? f.addressLine2,
+                    city: parts.city || f.city,
+                    stateProvince: parts.region ?? f.stateProvince,
+                    postalCode: parts.postalCode || f.postalCode,
+                  }))
+                }
+                placeholder="Paste full address or type street address"
+                className="h-8 bg-[#080D15] border-[#1E293B] text-white"
+              />
               <div className="grid grid-cols-2 gap-2">
                 <Input placeholder="Suite / Unit" value={editWirePayeeForm.addressLine2} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, addressLine2: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
                 <Input placeholder="City" value={editWirePayeeForm.city} onChange={(e) => setEditWirePayeeForm((f) => ({ ...f, city: e.target.value }))} className="h-8 bg-[#080D15] border-[#1E293B] text-white" />
@@ -4486,6 +4528,10 @@ function AdminDashboard({
                     bankName: editWirePayeeForm.bankName.trim(),
                     accountNumber: editWirePayeeForm.accountNumber.trim(),
                     routingNumber: editWirePayeeForm.routingNumber.trim(),
+                    country:
+                      editWirePayeeForm.country === "Domestic"
+                        ? "Domestic"
+                        : destinationCountryName(editWirePayeeForm.country),
                     type: editWirePayeeForm.type,
                     status: editWirePayeeForm.status,
                     addressLine1: editWirePayeeForm.addressLine1.trim() || null,

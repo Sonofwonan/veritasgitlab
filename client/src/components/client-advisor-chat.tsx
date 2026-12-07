@@ -64,6 +64,8 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
     sendMessage,
     sending,
     sendError,
+    retryAi,
+    retryingAi,
     escalateToSupport,
     escalating,
     switchToAiMode,
@@ -131,14 +133,14 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
 
   const handleSendText = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || isLoading) return;
     stopTypingSignal();
     const clearedDraft = text === draft;
     if (clearedDraft) setDraft("");
     try {
       await sendMessage({ message: trimmed, mode });
     } catch (err: any) {
-      if (clearedDraft && err?.code !== "AI_UNAVAILABLE") {
+      if (clearedDraft && !err?.code?.startsWith?.("AI_")) {
         setDraft(trimmed);
       }
     }
@@ -276,21 +278,27 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
               <Headphones className="h-3 w-3" />
               {escalating ? "Connecting…" : "Connect to Support"}
             </Button>
+          ) : aiAvailable ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={switchingToAi}
+              onClick={() => void switchToAiMode()}
+              data-testid="button-switch-ai"
+              className="h-7 px-2.5 text-[11px] font-medium border-slate-200 dark:border-border bg-white dark:bg-card gap-1"
+            >
+              <Sparkles className="h-3 w-3" />
+              {switchingToAi ? "Switching…" : "Ask Veritas Bot"}
+            </Button>
           ) : (
-            aiAvailable && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={switchingToAi}
-                onClick={() => void switchToAiMode()}
-                data-testid="button-switch-ai"
-                className="h-7 px-2.5 text-[11px] font-medium border-slate-200 dark:border-border bg-white dark:bg-card gap-1"
-              >
-                <Sparkles className="h-3 w-3" />
-                {switchingToAi ? "Switching…" : "Ask Veritas Bot"}
-              </Button>
-            )
+            <span
+              data-testid="badge-ai-offline"
+              className="inline-flex items-center gap-1 rounded border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-200"
+            >
+              <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Veritas Bot offline · Support active
+            </span>
           )}
         </div>
       </div>
@@ -491,21 +499,36 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
             role="alert"
             className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200"
           >
-            <span className="flex items-center gap-1.5">
+            <span className="flex items-center gap-1.5 min-w-0 flex-1">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              {sendError || "Veritas Bot is temporarily unavailable."}
+              <span>{sendError || "Veritas Bot is temporarily unavailable."}</span>
             </span>
             {isAiMode && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={escalating}
-                onClick={() => void escalateToSupport(undefined)}
-                className="h-6 px-2 text-[11px] border-amber-300 dark:border-amber-700 bg-white dark:bg-card"
-              >
-                Connect to Support
-              </Button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {aiAvailable && messages.some((m) => m.senderRole === "client") && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={retryingAi || escalating}
+                    onClick={() => void retryAi().catch(() => {})}
+                    data-testid="button-retry-ai"
+                    className="h-6 px-2 text-[11px] border-amber-300 dark:border-amber-700 bg-white dark:bg-card whitespace-nowrap"
+                  >
+                    {retryingAi ? "Retrying…" : "Retry"}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={escalating || retryingAi}
+                  onClick={() => void escalateToSupport(undefined)}
+                  className="h-6 px-2 text-[11px] border-amber-300 dark:border-amber-700 bg-white dark:bg-card whitespace-nowrap"
+                >
+                  Connect to Support
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -540,7 +563,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
           <Button
             type="submit"
             size="sm"
-            disabled={!draft.trim() || sending}
+            disabled={!draft.trim() || sending || isLoading}
             data-testid={compact ? "floating-chat-send" : "client-chat-send"}
             className="h-10 px-4 bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white whitespace-nowrap shrink-0 gap-1.5"
           >

@@ -30,6 +30,8 @@ import { Input } from "@/components/ui/input";
 import { InfoTip } from "@/components/ui/info-tip";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
 import { InstitutionalTransferModal } from "@/components/institutional-transfer-modal";
+import { AddressLookupInput } from "@/components/address-lookup";
+import { currencyToDefaultCountryIso } from "@shared/address-lookup";
 import { useAuth } from "@/hooks/use-auth";
 import {
   useAccounts,
@@ -1608,40 +1610,24 @@ export default function TransfersPage() {
               </div>
 
               {payeeScope === "international" && (
-                <>
-                  <div className="space-y-1.5">
-                    <label htmlFor="payee-country" className={labelClass}>Country</label>
-                    <select
-                      id="payee-country"
-                      value={payeeCountry}
-                      onChange={e => setPayeeCountry(e.target.value)}
-                      className={fieldClass}
-                      data-testid="select-payee-country"
-                    >
-                      {ONBOARDING_COUNTRIES.map(c => (
-                        <option key={c.v} value={c.v}>{c.l}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label htmlFor="payee-currency" className={labelClass}>Currency</label>
-                    <select
-                      id="payee-currency"
-                      value={payeeCurrency}
-                      onChange={e => {
-                        if (isBalanceCurrency(e.target.value)) setPayeeCurrency(e.target.value);
-                      }}
-                      className={fieldClass}
-                      data-testid="select-payee-currency"
-                    >
-                      {BALANCE_CURRENCIES.map(code => (
-                        <option key={code} value={code}>
-                          {code} — {BALANCE_CURRENCY_INFO[code].name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label htmlFor="payee-currency" className={labelClass}>Currency</label>
+                  <select
+                    id="payee-currency"
+                    value={payeeCurrency}
+                    onChange={e => {
+                      if (isBalanceCurrency(e.target.value)) setPayeeCurrency(e.target.value);
+                    }}
+                    className={fieldClass}
+                    data-testid="select-payee-currency"
+                  >
+                    {BALANCE_CURRENCIES.map(code => (
+                      <option key={code} value={code}>
+                        {code} — {BALANCE_CURRENCY_INFO[code].name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
 
               <div className="space-y-1.5 sm:col-span-2">
@@ -1699,19 +1685,58 @@ export default function TransfersPage() {
                   {payeeType === "business" ? "Registered Business Address (ISO 20022)" : "Beneficiary Residential Address (ISO 20022)"}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-muted-foreground mt-0.5">
-                  Physical street address required for wire compliance (P.O. Boxes are not permitted).
+                  Select Country first, then paste a full address or type to auto-fill physical street fields (P.O. Boxes are not permitted).
                 </p>
+              </div>
+
+              <div className="space-y-1.5 sm:col-span-2">
+                <label htmlFor="payee-country" className={labelClass}>Country</label>
+                {payeeScope === "international" ? (
+                  <select
+                    id="payee-country"
+                    value={payeeCountry}
+                    onChange={e => setPayeeCountry(e.target.value)}
+                    className={fieldClass}
+                    data-testid="select-payee-country"
+                  >
+                    {ONBOARDING_COUNTRIES.map(c => (
+                      <option key={c.v} value={c.v}>{c.l}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input
+                    id="payee-country"
+                    value={`${destinationCountryName(currencyToDefaultCountryIso(displayCurrency))} (Domestic · ${displayCurrency})`}
+                    disabled
+                    className="h-10 rounded-md border-slate-200 dark:border-border bg-slate-50 dark:bg-muted/40 text-slate-600 dark:text-muted-foreground"
+                    data-testid="select-payee-country"
+                  />
+                )}
               </div>
 
               <div className="space-y-1.5 sm:col-span-2">
                 <label htmlFor="payee-address-line1" className={labelClass}>
                   {payeeType === "business" ? "Registered Street Address" : "Residential Street Address"}
                 </label>
-                <Input
+                <AddressLookupInput
                   id="payee-address-line1"
                   value={payeeAddressLine1}
-                  onChange={e => { setPayeeAddressLine1(e.target.value); setPayeeFormError(""); }}
-                  placeholder="e.g. 200 Bay Street, Suite 1400"
+                  country={payeeScope === "domestic" ? null : payeeCountry}
+                  fallbackCurrency={payeeScope === "domestic" ? displayCurrency : payeeCurrency}
+                  existingLine2={payeeAddressLine2}
+                  onChange={value => {
+                    setPayeeAddressLine1(value);
+                    setPayeeFormError("");
+                  }}
+                  onSelectAddress={parts => {
+                    setPayeeAddressLine1(parts.line1);
+                    if (parts.line2 !== undefined) setPayeeAddressLine2(parts.line2);
+                    setPayeeCity(parts.city);
+                    if (parts.region !== undefined) setPayeeStateProvince(parts.region);
+                    setPayeePostalCode(parts.postalCode);
+                    setPayeeFormError("");
+                  }}
+                  placeholder="Paste full address or type street (e.g. 200 Bay Street, Suite 1400)"
                   className="h-10 rounded-md border-slate-200 dark:border-border"
                   data-testid="input-payee-address-line1"
                   required
