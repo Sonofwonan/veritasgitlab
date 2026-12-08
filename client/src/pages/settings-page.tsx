@@ -285,7 +285,7 @@ export default function SettingsPage({
   const queryClient = useQueryClient();
   const currency = clientBalanceCurrency(user);
   const advisorEmail = platform.advisorEmail || "veritaswealth@accountant.com";
-  const canViewChatTab = features.canViewInboxTab || features.canViewSupportTab;
+  const canViewChatTab = features.canUseLiveChat && (features.canViewInboxTab || features.canViewSupportTab);
   const canViewNotificationsTab = features.canViewInboxTab || features.canEditPreferences;
   const { unreadNotifications, unreadChat } = useClientUnreadCounts(
     Boolean(user && (canViewChatTab || canViewNotificationsTab)),

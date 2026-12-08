@@ -44,7 +44,7 @@ function isSafeInternalRoute(route: string): boolean {
 }
 
 export function ClientAdvisorChat({ compact = false, onExpand, onClose }: ClientAdvisorChatProps) {
-  const { platform } = useClientControls();
+  const { platform, features } = useClientControls();
   const [, setLocation] = useLocation();
   const supportName = sanitizeSupportTitle(platform.advisorName);
 
@@ -157,11 +157,20 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
     setLocation(route);
   };
 
-  const isAiMode = mode === "ai";
+  const aiPermitted = features.canUseAiAssistant;
+  const isAiMode = aiPermitted && mode === "ai";
   const typingIsAssistant = isAiResponding || remoteTyping?.senderRole === "assistant";
   const typingLabel = typingIsAssistant
     ? "Veritas Bot is typing…"
     : `${remoteTyping?.senderName || supportName} is typing…`;
+
+  if (!features.canUseLiveChat) {
+    return (
+      <section className="rounded-lg border border-slate-200 dark:border-border bg-white dark:bg-card p-6 text-center text-xs text-slate-500 dark:text-muted-foreground">
+        Live support chat is currently disabled for your profile.
+      </section>
+    );
+  }
 
   return (
     <section
@@ -278,7 +287,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
               <Headphones className="h-3 w-3" />
               {escalating ? "Connecting…" : "Connect to Support"}
             </Button>
-          ) : aiAvailable ? (
+          ) : aiPermitted && aiAvailable ? (
             <Button
               type="button"
               size="sm"
@@ -291,13 +300,18 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
               <Sparkles className="h-3 w-3" />
               {switchingToAi ? "Switching…" : "Ask Veritas Bot"}
             </Button>
-          ) : (
+          ) : aiPermitted ? (
             <span
               data-testid="badge-ai-offline"
               className="inline-flex items-center gap-1 rounded border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-200"
             >
               <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
               Veritas Bot offline · Support active
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/80 dark:bg-emerald-950/30 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
+              <Headphones className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Direct Support active
             </span>
           )}
         </div>

@@ -504,7 +504,7 @@ export default function InvestmentsPage() {
                               {formatVal(portfolioSummary.marketTotal)}
                             </p>
                           </div>
-                          {!features.forceHideBalances && portfolioSummary.hasLive && portfolioSummary.totalGainPercent !== null && (
+                          {!features.forceHideBalances && features.canViewPortfolioPerformance && portfolioSummary.hasLive && portfolioSummary.totalGainPercent !== null && (
                             <div>
                               <p className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-muted-foreground">Unrealized P&amp;L</p>
                               <p className={cn(
@@ -581,7 +581,7 @@ export default function InvestmentsPage() {
                                   <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
                                     <div className="inline-flex flex-col items-end">
                                       <span>{formatVal(valuation.marketValue, holdingCurr)}</span>
-                                      {!features.forceHideBalances && valuation.isLive && valuation.gainLoss !== null && valuation.gainLossPercent !== null && (
+                                      {features.canViewPortfolioPerformance && !features.forceHideBalances && valuation.isLive && valuation.gainLoss !== null && valuation.gainLossPercent !== null && (
                                         <span className={cn("text-[11px] font-mono", pnlUp ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
                                           {pnlUp ? "+" : ""}{formatBalance(valuation.gainLoss, holdingCurr)} ({pnlUp ? "+" : ""}{valuation.gainLossPercent.toFixed(2)}%)
                                         </span>

@@ -433,14 +433,26 @@ export default function TransfersPage() {
       });
       return;
     }
+    const activeWireCap = [features.dailyWireLimit, features.maxSingleWireAmount].filter(
+      (n): n is number => typeof n === "number" && Number.isFinite(n),
+    );
+    const maxAllowedWire = activeWireCap.length > 0 ? Math.min(...activeWireCap) : undefined;
     const amtCheck = validatePositiveAmount(wireAmount, {
       label: "Wire amount",
-      max: features.dailyWireLimit ?? undefined,
+      max: maxAllowedWire,
     });
     if (!amtCheck.valid) {
       toast({
         title: "Invalid Wire Amount",
         description: amtCheck.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (features.requireWireReference && !wireReference.trim()) {
+      toast({
+        title: "Wire Reference Required",
+        description: "Enter a wire reference before submitting this instruction.",
         variant: "destructive",
       });
       return;
@@ -546,7 +558,10 @@ export default function TransfersPage() {
       });
       return;
     }
-    const amtCheck = validatePositiveAmount(internalAmount, { label: "Transfer amount" });
+    const amtCheck = validatePositiveAmount(internalAmount, {
+      label: "Transfer amount",
+      max: features.dailyInternalTransferLimit ?? undefined,
+    });
     if (!amtCheck.valid) {
       toast({
         title: "Invalid Transfer Amount",
@@ -556,15 +571,18 @@ export default function TransfersPage() {
       return;
     }
     try {
-      await transferMutation.mutateAsync({
+      const created = await transferMutation.mutateAsync({
         fromAccountId: Number(internalFromId),
         toAccountId: Number(internalToId),
         amount: internalAmount.trim(),
       });
       setInternalAmount("");
       toast({
-        title: "Internal Transfer Recorded",
-        description: "Account balances updated.",
+        title: created?.status === "pending" ? "Internal Transfer Submitted" : "Internal Transfer Recorded",
+        description:
+          created?.status === "pending"
+            ? "Queued for administrative approval before balances update."
+            : "Account balances updated.",
       });
     } catch (err: any) {
       toast({
@@ -741,16 +759,24 @@ export default function TransfersPage() {
                         <label htmlFor="wire-beneficiary" className={labelClass}>
                           Beneficiary
                         </label>
-                        {features.canAddBeneficiaries && (
-                          <button
-                            type="button"
-                            onClick={openAddBeneficiaryModal}
-                            className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline whitespace-nowrap shrink-0"
-                            data-testid="button-open-add-beneficiary"
-                          >
-                            + Add Beneficiary
-                          </button>
-                        )}
+                        {features.canAddBeneficiaries && (() => {
+                          const activeCount = payees.filter((p: any) => p.status !== "rejected").length;
+                          const capReached =
+                            features.maxSavedBeneficiaries !== null && activeCount >= features.maxSavedBeneficiaries;
+                          return (
+                            <button
+                              type="button"
+                              disabled={capReached}
+                              onClick={openAddBeneficiaryModal}
+                              className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                              data-testid="button-open-add-beneficiary"
+                            >
+                              {capReached
+                                ? `Limit reached (${activeCount}/${features.maxSavedBeneficiaries})`
+                                : "+ Add Beneficiary"}
+                            </button>
+                          );
+                        })()}
                       </div>
                       <select
                         id="wire-beneficiary"
@@ -824,9 +850,16 @@ export default function TransfersPage() {
                           data-testid="input-wire-amount"
                           required
                         />
-                        {features.dailyWireLimit !== null && (
+                        {(features.dailyWireLimit !== null || features.maxSingleWireAmount !== null) && (
                           <p className="text-xs text-slate-600 dark:text-muted-foreground">
-                            Per-wire limit: {formatBalance(features.dailyWireLimit, wireSourceCurrency)}
+                            {[
+                              features.maxSingleWireAmount !== null &&
+                                `Single-wire max: ${formatBalance(features.maxSingleWireAmount, wireSourceCurrency)}`,
+                              features.dailyWireLimit !== null &&
+                                `24h cap: ${formatBalance(features.dailyWireLimit, wireSourceCurrency)}`,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </p>
                         )}
                       </div>
@@ -835,11 +868,15 @@ export default function TransfersPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
                         <label htmlFor="wire-reference" className={labelClass}>
-                          Reference <span className="text-slate-400 dark:text-muted-foreground/70">(optional)</span>
+                          Reference{" "}
+                          <span className="text-slate-400 dark:text-muted-foreground/70">
+                            ({features.requireWireReference ? "required" : "optional"})
+                          </span>
                         </label>
                         <Input
                           id="wire-reference"
                           maxLength={120}
+                          required={features.requireWireReference}
                           value={wireReference}
                           onChange={e => setWireReference(e.target.value)}
                           placeholder="INV-2026-041"
@@ -883,7 +920,14 @@ export default function TransfersPage() {
               <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
                 <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3.5 flex flex-row items-center justify-between gap-2 space-y-0">
                   <div className="flex items-center gap-2">
-                    <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Beneficiaries</CardTitle>
+                    <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                      Beneficiaries
+                      {features.maxSavedBeneficiaries !== null && (
+                        <span className="ml-1.5 text-[11px] font-mono font-normal text-slate-500 dark:text-muted-foreground">
+                          ({payees.filter((p: any) => p.status !== "rejected").length}/{features.maxSavedBeneficiaries})
+                        </span>
+                      )}
+                    </CardTitle>
                     <InfoTip
                       label="Beneficiary review"
                       content={
@@ -893,18 +937,24 @@ export default function TransfersPage() {
                       }
                     />
                   </div>
-                  {features.canAddBeneficiaries && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={openAddBeneficiaryModal}
-                      className="rounded-md border-slate-200 dark:border-border bg-white dark:bg-card whitespace-nowrap shrink-0 text-xs gap-1"
-                      data-testid="button-add-beneficiary-card"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Add
-                    </Button>
-                  )}
+                  {features.canAddBeneficiaries && (() => {
+                    const activeCount = payees.filter((p: any) => p.status !== "rejected").length;
+                    const capReached =
+                      features.maxSavedBeneficiaries !== null && activeCount >= features.maxSavedBeneficiaries;
+                    return (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={capReached}
+                        onClick={openAddBeneficiaryModal}
+                        className="rounded-md border-slate-200 dark:border-border bg-white dark:bg-card whitespace-nowrap shrink-0 text-xs gap-1"
+                        data-testid="button-add-beneficiary-card"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> {capReached ? "Limit Reached" : "Add"}
+                      </Button>
+                    );
+                  })()}
                 </CardHeader>
                 <CardContent className="p-0">
                   {loadingPayees ? (
@@ -1345,8 +1395,19 @@ export default function TransfersPage() {
                           data-testid="input-internal-amount"
                           required
                         />
+                        {features.dailyInternalTransferLimit !== null && (
+                          <p className="text-xs text-slate-600 dark:text-muted-foreground">
+                            24h internal limit: {formatBalance(features.dailyInternalTransferLimit, internalFromCurrency)}
+                          </p>
+                        )}
                       </div>
                     </div>
+
+                    {features.requireApprovalForInternalTransfers && (
+                      <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                        Internal transfers on your profile require administrative review before balances move. Cross-currency transfers are paused when approval mode is active.
+                      </div>
+                    )}
 
                     {internalFromId && internalToId && internalFromId !== internalToId && internalFromCurrency !== internalToCurrency && (
                       <div className="rounded-md border border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-900 dark:text-sky-200">

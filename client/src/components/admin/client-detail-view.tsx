@@ -2,13 +2,17 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Ban,
   Building2,
   Check,
+  CheckCircle2,
   ChevronRight,
   Clock,
   Copy,
   CreditCard,
   DollarSign,
+  Download,
+  EyeOff,
   FileText,
   Globe,
   KeyRound,
@@ -20,6 +24,8 @@ import {
   PencilLine,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -229,23 +235,33 @@ type BooleanFeatureKey = {
   [K in keyof ClientFeatureFlags]: ClientFeatureFlags[K] extends boolean ? K : never;
 }[keyof ClientFeatureFlags];
 
+type FeatureCategoryId = "navigation" | "transfers" | "auto_approval" | "cards" | "security";
+
 const FEATURE_GROUPS: Array<{
+  category: FeatureCategoryId;
   title: string;
   subtitle: string;
   rows: Array<{ key: BooleanFeatureKey; label: string; description: string }>;
 }> = [
   {
-    title: "Navigation & Workspace Visibility",
-    subtitle: "Control which sections and KPIs this client can see in their portal.",
+    category: "navigation",
+    title: "Navigation, AI Desk & Workspace Visibility",
+    subtitle: "Control which portal sections, portfolio metrics, support desks, and privacy masks this client sees.",
     rows: [
       { key: "canViewAccounts", label: "Accounts Workspace", description: "View account cards, balances, and individual ledgers." },
       { key: "canOpenAccounts", label: "Open Account Requests", description: "Submit requests to open new investment or trust accounts." },
+      { key: "canCloseOwnAccounts", label: "Self-Close Empty Accounts", description: "Allow client to close eligible zero-balance custody accounts." },
       { key: "canViewTransactions", label: "Transaction History Tab", description: "Display full ledger and transaction history views." },
       { key: "canViewInvestments", label: "Investments & Holdings", description: "Access Wealth & Custody portfolio views and holdings table." },
+      { key: "canViewPortfolioPerformance", label: "Portfolio Gain / Loss Metrics", description: "Show unrealized P&L columns and performance return banners." },
       { key: "canViewMarketWatch", label: "Market Watch Quotes", description: "Show live stock & ETF quote ticker panel inside the client portal." },
       { key: "canAccessCards", label: "Wealth Cards Access", description: "Show Wealth Cards navigation and card details." },
+      { key: "canViewFeeStatements", label: "Fee Contracts & Assessments", description: "Allow viewing account fee schedules, contracts, and billing statements." },
       { key: "canViewKycTab", label: "KYC Verification Tab", description: "Display identity verification status and document uploads." },
+      { key: "canUploadKycDocuments", label: "Upload KYC Documents", description: "Permit uploading or removing identity and compliance documents." },
       { key: "canViewSupportTab", label: "Concierge Support Tab", description: "Show advisor desk & support options in navigation." },
+      { key: "canUseLiveChat", label: "Live Advisor Messaging", description: "Allow client to send real-time support chat messages to advisors." },
+      { key: "canUseAiAssistant", label: "Veritas AI Assistant", description: "Permit client to switch live chat to Veritas Bot AI guidance." },
       { key: "canViewInboxTab", label: "Notifications & Inbox", description: "Allow viewing system notifications and advisor messages." },
       { key: "showQuickMoveFunds", label: "Quick Move Funds Action", description: "Display quick transfer shortcut cards on dashboard." },
       { key: "showAdvisorContactCard", label: "Advisor Contact Card", description: "Display private banker contact card and email link." },
@@ -254,13 +270,16 @@ const FEATURE_GROUPS: Array<{
     ],
   },
   {
+    category: "transfers",
     title: "Transfers, Wires & Trading",
-    subtitle: "Fine-grained control over money movement, beneficiaries, and trade execution.",
+    subtitle: "Fine-grained control over money movement, beneficiaries, compliance memos, and trade execution.",
     rows: [
       { key: "canTransferInternal", label: "Internal Transfers", description: "Move cash between client-owned accounts." },
+      { key: "requireApprovalForInternalTransfers", label: "Hold Internal Transfers for Review", description: "Queue client internal transfers as pending until approved by an admin." },
       { key: "canWireExternal", label: "External Wires Master Switch", description: "Master toggle for all domestic & international wire disbursements." },
       { key: "canWireDomestic", label: "Domestic Wire Channel", description: "Allow EFT / ACH / domestic wire transfers." },
       { key: "canWireInternational", label: "International SWIFT Channel", description: "Allow cross-border SWIFT / IBAN wire transfers." },
+      { key: "requireWireReference", label: "Mandatory Wire Reference / Memo", description: "Require an explicit payment reference or compliance memo on all wires." },
       { key: "canAddBeneficiaries", label: "Add Beneficiaries", description: "Allow adding new domestic or SWIFT payees." },
       { key: "canDeleteBeneficiaries", label: "Delete Beneficiaries", description: "Allow removing saved beneficiaries from address book." },
       { key: "canInstitutionalTransfer", label: "Institutional Transfers", description: "Submit ACAT / full-portfolio custody rollover requests." },
@@ -270,6 +289,7 @@ const FEATURE_GROUPS: Array<{
     ],
   },
   {
+    category: "auto_approval",
     title: "Auto-Approval Rules",
     subtitle: "Bypass manual admin review queues for trusted clients. All toggles default to Off and still enforce holds, freezes, and limits.",
     rows: [
@@ -279,6 +299,7 @@ const FEATURE_GROUPS: Array<{
     ],
   },
   {
+    category: "cards",
     title: "Cards & Statements",
     subtitle: "Manage card issuance, self-service switches, and CSV exports.",
     rows: [
@@ -289,6 +310,7 @@ const FEATURE_GROUPS: Array<{
     ],
   },
   {
+    category: "security",
     title: "Profile, Security & Access",
     subtitle: "Govern self-service edits, security enforcement, and maintenance bypass.",
     rows: [
@@ -417,6 +439,8 @@ export function ClientDetailView({
   const [featuresDraft, setFeaturesDraft] = useState<ClientFeatureFlags>(DEFAULT_CLIENT_FEATURE_FLAGS);
   const [noticeDraft, setNoticeDraft] = useState<ClientNotice>(DEFAULT_CLIENT_NOTICE);
   const [controlsDirty, setControlsDirty] = useState(false);
+  const [controlsSearch, setControlsSearch] = useState("");
+  const [controlsCategory, setControlsCategory] = useState<"all" | FeatureCategoryId>("all");
 
   // ── Extra Post-Password Login Security Verification State ──────────────────
   const [extraVerifyDraft, setExtraVerifyDraft] = useState<ClientExtraVerificationConfig>(
@@ -709,6 +733,157 @@ export function ClientDetailView({
       toast({ title: "2FA Disabled", description: "Authenticator cleared and recovery codes invalidated." });
     },
     onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const freezeAllAccountsMutation = useMutation({
+    mutationFn: async (frozen: boolean) => {
+      const res = await adminFetch(`/api/admin/users/${userId}/accounts/freeze-all`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          frozen,
+          reason: frozen ? "All custody accounts frozen by administrator." : undefined,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update custody account freeze state");
+      return body as { ok: boolean; frozen: boolean; count: number };
+    },
+    onSuccess: (body) => {
+      invalidateAll();
+      toast({
+        title: body.frozen ? "All Custody Accounts Frozen" : "All Custody Accounts Unfrozen",
+        description: `${body.count} custody account${body.count === 1 ? "" : "s"} updated.`,
+      });
+    },
+    onError: (err: any) => toast({ title: "Bulk Account Action Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const lockAllCardsMutation = useMutation({
+    mutationFn: async (locked: boolean) => {
+      const res = await adminFetch(`/api/admin/users/${userId}/cards/lock-all`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({ locked }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update wealth cards");
+      return body as { ok: boolean; locked: boolean; count: number };
+    },
+    onSuccess: (body) => {
+      invalidateAll();
+      toast({
+        title: body.locked ? "All Wealth Cards Locked" : "All Wealth Cards Unlocked",
+        description: `${body.count} non-cancelled card${body.count === 1 ? "" : "s"} updated.`,
+      });
+    },
+    onError: (err: any) => toast({ title: "Bulk Card Action Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const approveAllPendingMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch(`/api/admin/users/${userId}/approve-pending`, adminKey, {
+        method: "POST",
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to batch-approve pending submissions");
+      return body as { ok: boolean; approvedPayees: number; approvedAccountRequests: number };
+    },
+    onSuccess: (body) => {
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/payees"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/account-requests"] });
+      toast({
+        title: "Pending Submissions Approved",
+        description: `Approved ${body.approvedPayees} beneficiar${body.approvedPayees === 1 ? "y" : "ies"} and ${body.approvedAccountRequests} account request${body.approvedAccountRequests === 1 ? "" : "s"}.`,
+      });
+    },
+    onError: (err: any) => toast({ title: "Batch Approval Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const resetPreferencesMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch(`/api/admin/users/${userId}/reset-preferences`, adminKey, {
+        method: "POST",
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to reset client preferences");
+      return body;
+    },
+    onSuccess: () => {
+      invalidateAll();
+      toast({
+        title: "Preferences Reset to Defaults",
+        description: "Client alert delivery, session timeout, and light portal theme restored.",
+      });
+    },
+    onError: (err: any) => toast({ title: "Reset Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const clearPending2faMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch(`/api/admin/users/${userId}/security/clear-pending-2fa`, adminKey, {
+        method: "POST",
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to clear pending 2FA setup");
+      return body;
+    },
+    onSuccess: () => {
+      invalidateAll();
+      toast({
+        title: "Pending 2FA Enrollment Cleared",
+        description: "Client can now initiate a clean Authenticator setup from Security settings.",
+      });
+    },
+    onError: (err: any) => toast({ title: "Action Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const quickToggleAccountLockMutation = useMutation({
+    mutationFn: async (payload: {
+      accountId: number;
+      patch: {
+        isFrozen?: boolean;
+        blockOutgoingTransfers?: boolean;
+        blockTrading?: boolean;
+        isHiddenFromClient?: boolean;
+      };
+    }) => {
+      const currentAcc = data?.accounts?.find((a) => a.id === payload.accountId);
+      const res = await adminFetch(`/api/admin/accounts/${payload.accountId}/controls`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({
+          isHiddenFromClient: payload.patch.isHiddenFromClient ?? Boolean(currentAcc?.isHiddenFromClient),
+          isFrozen: payload.patch.isFrozen ?? Boolean(currentAcc?.isFrozen),
+          blockOutgoingTransfers: payload.patch.blockOutgoingTransfers ?? Boolean(currentAcc?.blockOutgoingTransfers),
+          blockTrading: payload.patch.blockTrading ?? Boolean(currentAcc?.blockTrading),
+          statusNote: currentAcc?.statusNote || null,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to toggle account control");
+      return body;
+    },
+    onSuccess: () => {
+      invalidateAll();
+      toast({ title: "Account lock updated" });
+    },
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
+  });
+
+  const updateActivationStageMutation = useMutation({
+    mutationFn: async (stage: "required" | "pending_review" | "completed") => {
+      const res = await adminFetch(`/api/admin/users/${userId}/profile`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({ initialDepositStatus: stage }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to update activation stage");
+      return body;
+    },
+    onSuccess: (_body, stage) => {
+      invalidateAll();
+      toast({ title: "Activation stage updated", description: `Set client activation status to "${stage}".` });
+    },
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
   });
 
   const extend2faMutation = useMutation({
@@ -1531,7 +1706,7 @@ export function ClientDetailView({
             </p>
           </div>
 
-          {/* Primary Actions */}
+          {/* Primary Actions — Grouped by Operational Domain */}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
@@ -1598,6 +1773,56 @@ export function ClientDetailView({
               className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
             >
               <KeyRound className="w-3.5 h-3.5" /> Reset Link
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const payload = {
+                  exportedAt: new Date().toISOString(),
+                  profile: {
+                    id: user.id,
+                    clientRef: user.clientRef,
+                    name: user.name,
+                    email: user.email,
+                    phoneNumber: user.phoneNumber,
+                    displayCurrency: currency,
+                    initialDepositStatus: user.initialDepositStatus,
+                    accountFrozen: Boolean(user.accountFrozen),
+                    loginRestricted: Boolean(user.loginRestricted),
+                    debtClearanceRequired: Boolean(user.debtClearanceRequired),
+                  },
+                  accounts: accounts.map((a) => ({
+                    id: a.id,
+                    accountNumber: a.accountNumber,
+                    accountType: a.accountType,
+                    displayName: a.displayName,
+                    currency: accountCurrency(a, user),
+                    balance: a.balance,
+                    isFrozen: Boolean(a.isFrozen),
+                    blockOutgoingTransfers: Boolean(a.blockOutgoingTransfers),
+                    blockTrading: Boolean(a.blockTrading),
+                    isHiddenFromClient: Boolean(a.isHiddenFromClient),
+                  })),
+                  holdings: investments,
+                  cards,
+                  beneficiaries: payees,
+                  recentTransactions: transactions.slice(0, 100),
+                  controls: { features: featuresDraft, notice: noticeDraft },
+                };
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const anchor = document.createElement("a");
+                anchor.href = url;
+                anchor.download = `${(user.clientRef || `client-${user.id}`).replace(/[^a-zA-Z0-9_-]/g, "_")}_dossier.json`;
+                anchor.click();
+                URL.revokeObjectURL(url);
+                toast({ title: "Client Dossier Exported", description: "Downloaded complete client JSON report." });
+              }}
+              data-testid="button-export-client-dossier"
+              className="border-indigo-500/40 bg-indigo-950/25 text-indigo-200 hover:bg-indigo-900/35 text-xs gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" /> Export Dossier
             </Button>
             <Button
               size="sm"
@@ -1708,253 +1933,492 @@ export function ClientDetailView({
       </div>
 
       {/* ── TAB: OVERVIEW & PROFILE ────────────────────────────────────────── */}
-      {activeTab === "overview" && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white">Identity, Contact &amp; Currency</h3>
-              <Button size="sm" variant="outline" onClick={() => onOpenCurrency(user)} className="h-7 text-xs border-slate-700 text-slate-200 whitespace-nowrap shrink-0">
-                Display Currency ({currency})
-              </Button>
-            </div>
-            <dl className="divide-y divide-slate-800/80 text-xs">
-              <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-slate-400">Display Currency</dt>
-                <dd className="text-white font-medium">{currency} — {BALANCE_CURRENCY_INFO[currency]?.name || currency}</dd>
+      {activeTab === "overview" && (() => {
+        const pendingPayeesForClient = payees.filter((p) => p.status === "pending_approval").length;
+        const pendingAccReqsForClient = accountRequests.filter((r: any) => r.status === "pending").length;
+        const totalClientPending = pendingPayeesForClient + pendingAccReqsForClient;
+
+        return (
+        <div className="space-y-5">
+          {totalClientPending > 0 && (
+            <section className="rounded-lg border border-amber-500/35 bg-amber-950/20 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <p className="font-semibold text-amber-200 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-400" />
+                  {totalClientPending} Pending Submission{totalClientPending === 1 ? "" : "s"} Awaiting Approval
+                </p>
+                <p className="text-slate-300">
+                  {pendingPayeesForClient} pending beneficiar{pendingPayeesForClient === 1 ? "y" : "ies"} ·{" "}
+                  {pendingAccReqsForClient} account opening request{pendingAccReqsForClient === 1 ? "" : "s"}
+                </p>
               </div>
-              {accounts.length > 0 && (
-                <div className="py-2.5 space-y-2">
-                  <dt className="text-slate-400">Account Currencies ({accounts.length})</dt>
-                  <dd className="space-y-1.5">
-                    {accounts.map((acc) => {
-                      const accCurr = accountCurrency(acc, user);
-                      return (
-                        <div
-                          key={acc.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-950/50 px-2.5 py-1.5"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-medium text-slate-200">{accountLabel(acc)}</span>{" "}
-                            <span className="font-mono text-[11px] text-slate-400">
-                              ({accCurr} · {formatBalance(acc.balance, accCurr)})
-                            </span>
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openSwitchCurrencyModal(acc)}
-                            data-testid={`button-overview-switch-currency-${acc.id}`}
-                            className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0 gap-1"
+              <Button
+                size="sm"
+                disabled={approveAllPendingMutation.isPending}
+                onClick={() => approveAllPendingMutation.mutate()}
+                data-testid="button-approve-all-client-pending"
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {approveAllPendingMutation.isPending
+                  ? "Approving…"
+                  : `Approve All Pending (${totalClientPending})`}
+              </Button>
+            </section>
+          )}
+
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">Identity, Contact &amp; Currency</h3>
+                <Button size="sm" variant="outline" onClick={() => onOpenCurrency(user)} className="h-7 text-xs border-slate-700 text-slate-200 whitespace-nowrap shrink-0">
+                  Display Currency ({currency})
+                </Button>
+              </div>
+              <dl className="divide-y divide-slate-800/80 text-xs">
+                <div className="py-2.5 flex justify-between gap-4">
+                  <dt className="text-slate-400">Display Currency</dt>
+                  <dd className="text-white font-medium">{currency} — {BALANCE_CURRENCY_INFO[currency]?.name || currency}</dd>
+                </div>
+                {accounts.length > 0 && (
+                  <div className="py-2.5 space-y-2">
+                    <dt className="text-slate-400">Account Currencies ({accounts.length})</dt>
+                    <dd className="space-y-1.5">
+                      {accounts.map((acc) => {
+                        const accCurr = accountCurrency(acc, user);
+                        return (
+                          <div
+                            key={acc.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-slate-950/50 px-2.5 py-1.5"
                           >
-                            <Globe className="w-3 h-3" />
-                            Switch Currency
-                          </Button>
-                        </div>
+                            <div className="min-w-0">
+                              <span className="font-medium text-slate-200">{accountLabel(acc)}</span>{" "}
+                              <span className="font-mono text-[11px] text-slate-400">
+                                ({accCurr} · {formatBalance(acc.balance, accCurr)})
+                              </span>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openSwitchCurrencyModal(acc)}
+                              data-testid={`button-overview-switch-currency-${acc.id}`}
+                              className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-200 hover:bg-amber-500/10 whitespace-nowrap shrink-0 gap-1"
+                            >
+                              <Globe className="w-3 h-3" />
+                              Switch Currency
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </dd>
+                  </div>
+                )}
+                <div className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  <dt className="text-slate-400">Activation Stage</dt>
+                  <dd className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: "completed", label: "Completed" },
+                        { id: "pending_review", label: "Pending Review" },
+                        { id: "required", label: "Deposit Required" },
+                      ] as const
+                    ).map((st) => {
+                      const active = user.initialDepositStatus === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          disabled={updateActivationStageMutation.isPending}
+                          onClick={() => updateActivationStageMutation.mutate(st.id)}
+                          data-testid={`button-activation-stage-${st.id}`}
+                          className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors ${
+                            active
+                              ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                              : "border-slate-700 bg-slate-900/60 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {st.label}
+                        </button>
                       );
                     })}
                   </dd>
                 </div>
-              )}
-              <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-slate-400">Activation Status</dt>
-                <dd className="text-white capitalize font-mono">{user.initialDepositStatus}</dd>
-              </div>
-              <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-slate-400">Residential Address</dt>
-                <dd className="text-right text-slate-200">{resLines.length ? resLines.join(", ") : "Not on file"}</dd>
-              </div>
-              <div className="py-2.5 flex justify-between gap-4">
-                <dt className="text-slate-400">Mailing Address</dt>
-                <dd className="text-right text-slate-200">{mailLines.length ? mailLines.join(", ") : "Same as residential"}</dd>
-              </div>
-              {user.advisorNotes && (
-                <div className="py-2.5">
-                  <dt className="text-slate-400 mb-1">Advisor Notes</dt>
-                  <dd className="text-slate-200">{user.advisorNotes}</dd>
+                <div className="py-2.5 flex justify-between gap-4">
+                  <dt className="text-slate-400">Residential Address</dt>
+                  <dd className="text-right text-slate-200">{resLines.length ? resLines.join(", ") : "Not on file"}</dd>
+                </div>
+                <div className="py-2.5 flex justify-between gap-4">
+                  <dt className="text-slate-400">Mailing Address</dt>
+                  <dd className="text-right text-slate-200">{mailLines.length ? mailLines.join(", ") : "Same as residential"}</dd>
+                </div>
+                {user.advisorNotes && (
+                  <div className="py-2.5">
+                    <dt className="text-slate-400 mb-1">Advisor Notes</dt>
+                    <dd className="text-slate-200">{user.advisorNotes}</dd>
+                  </div>
+                )}
+              </dl>
+              {application && (
+                <div className="pt-3 border-t border-slate-800 text-xs space-y-1">
+                  <p className="font-semibold text-slate-300">Onboarding KYC Application (#{application.id})</p>
+                  <p className="text-slate-400">
+                    {formatOnboardingLabel(application.employmentStatus)} · Income {formatOnboardingLabel(application.annualIncome)} · Goal {formatOnboardingLabel(application.investmentGoal)}
+                  </p>
                 </div>
               )}
-            </dl>
-            {application && (
-              <div className="pt-3 border-t border-slate-800 text-xs space-y-1">
-                <p className="font-semibold text-slate-300">Onboarding KYC Application (#{application.id})</p>
-                <p className="text-slate-400">
-                  {formatOnboardingLabel(application.employmentStatus)} · Income {formatOnboardingLabel(application.annualIncome)} · Goal {formatOnboardingLabel(application.investmentGoal)}
-                </p>
-              </div>
-            )}
-          </section>
+            </section>
 
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-white">Client Banking Preferences</h3>
-            <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Statement Delivery</span>
-                <select
-                  value={prefsForm.statementDelivery}
-                  onChange={(e) => setPrefsForm((p) => ({ ...p, statementDelivery: e.target.value as any }))}
-                  className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">Client Banking Preferences</h3>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={resetPreferencesMutation.isPending}
+                  onClick={() => resetPreferencesMutation.mutate()}
+                  data-testid="button-reset-client-preferences"
+                  className="h-7 px-2.5 text-[11px] border-amber-500/40 text-amber-200 hover:bg-amber-500/10 gap-1 whitespace-nowrap shrink-0"
                 >
-                  <option value="electronic">Electronic Only</option>
-                  <option value="electronic_and_mail">Electronic &amp; Mailed Paper</option>
-                </select>
+                  <RotateCcw className="w-3 h-3" />
+                  {resetPreferencesMutation.isPending ? "Resetting…" : "Reset Prefs & Theme"}
+                </Button>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Transaction Activity Alerts</span>
-                <Switch
-                  checked={prefsForm.transactionAlerts}
-                  onCheckedChange={(v) => setPrefsForm((p) => ({ ...p, transactionAlerts: v }))}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Security Sign-In Alerts</span>
-                <Switch
-                  checked={prefsForm.loginAlerts}
-                  onCheckedChange={(v) => setPrefsForm((p) => ({ ...p, loginAlerts: v }))}
-                />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Inactivity Timeout</span>
-                <select
-                  value={prefsForm.sessionTimeoutMinutes}
-                  onChange={(e) => setPrefsForm((p) => ({ ...p, sessionTimeoutMinutes: Number(e.target.value) as 5 | 10 | 15 | 25 }))}
-                  className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono"
+              <div className="space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300">Statement Delivery</span>
+                  <select
+                    value={prefsForm.statementDelivery}
+                    onChange={(e) => setPrefsForm((p) => ({ ...p, statementDelivery: e.target.value as any }))}
+                    className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white"
+                  >
+                    <option value="electronic">Electronic Only</option>
+                    <option value="electronic_and_mail">Electronic &amp; Mailed Paper</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300">Transaction Activity Alerts</span>
+                  <Switch
+                    checked={prefsForm.transactionAlerts}
+                    onCheckedChange={(v) => setPrefsForm((p) => ({ ...p, transactionAlerts: v }))}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300">Security Sign-In Alerts</span>
+                  <Switch
+                    checked={prefsForm.loginAlerts}
+                    onCheckedChange={(v) => setPrefsForm((p) => ({ ...p, loginAlerts: v }))}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300">Inactivity Timeout</span>
+                  <select
+                    value={prefsForm.sessionTimeoutMinutes}
+                    onChange={(e) => setPrefsForm((p) => ({ ...p, sessionTimeoutMinutes: Number(e.target.value) as 5 | 10 | 15 | 25 }))}
+                    className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white font-mono"
+                  >
+                    <option value={5}>5 min</option>
+                    <option value={10}>10 min</option>
+                    <option value={15}>15 min</option>
+                    <option value={25}>25 min</option>
+                  </select>
+                </div>
+                <Button
+                  size="sm"
+                  onClick={() => savePrefsMutation.mutate()}
+                  disabled={savePrefsMutation.isPending}
+                  className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs mt-2"
                 >
-                  <option value={5}>5 min</option>
-                  <option value={10}>10 min</option>
-                  <option value={15}>15 min</option>
-                  <option value={25}>25 min</option>
-                </select>
+                  {savePrefsMutation.isPending ? "Saving…" : "Save Client Preferences"}
+                </Button>
               </div>
-              <Button
-                size="sm"
-                onClick={() => savePrefsMutation.mutate()}
-                disabled={savePrefsMutation.isPending}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs mt-2"
-              >
-                {savePrefsMutation.isPending ? "Saving…" : "Save Client Preferences"}
-              </Button>
-            </div>
-          </section>
+            </section>
+          </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ── TAB: PER-CLIENT UI CONTROLS & CUSTOM BANNER ─────────────────────── */}
-      {activeTab === "controls" && (
+      {activeTab === "controls" && (() => {
+        const searchTerm = controlsSearch.trim().toLowerCase();
+        const visibleGroups = FEATURE_GROUPS
+          .filter((g) => controlsCategory === "all" || g.category === controlsCategory)
+          .map((g) => ({
+            ...g,
+            rows: !searchTerm
+              ? g.rows
+              : g.rows.filter(
+                  (r) =>
+                    r.label.toLowerCase().includes(searchTerm) ||
+                    r.description.toLowerCase().includes(searchTerm) ||
+                    r.key.toLowerCase().includes(searchTerm),
+                ),
+          }))
+          .filter((g) => g.rows.length > 0);
+
+        const applyPolicyPreset = (preset: "full" | "advisory" | "wire_lock" | "safe_mode" | "read_only") => {
+          setControlsDirty(true);
+          if (preset === "full") {
+            setFeaturesDraft({ ...DEFAULT_CLIENT_FEATURE_FLAGS, canTradeInvestments: true });
+            toast({ title: "Full Wealth Access Preset Applied", description: "Click Save Client Controls to commit." });
+          } else if (preset === "advisory") {
+            setFeaturesDraft({
+              ...DEFAULT_CLIENT_FEATURE_FLAGS,
+              canWireExternal: false,
+              canWireDomestic: false,
+              canWireInternational: false,
+              canTradeInvestments: false,
+              canBuyInvestments: false,
+              canSellInvestments: false,
+              canRequestNewCards: false,
+              canCloseOwnAccounts: false,
+              canUseAiAssistant: true,
+              canUseLiveChat: true,
+              canViewPortfolioPerformance: true,
+              canViewFeeStatements: true,
+            });
+            toast({ title: "Advisory Monitor Preset Applied", description: "Read & review only; click Save Client Controls to commit." });
+          } else if (preset === "wire_lock") {
+            setFeaturesDraft((f) => ({
+              ...f,
+              canWireExternal: false,
+              canWireDomestic: false,
+              canWireInternational: false,
+              canTradeInvestments: false,
+              canBuyInvestments: false,
+              canSellInvestments: false,
+              autoApproveWires: false,
+              autoApproveBeneficiaries: false,
+              requireApprovalForInternalTransfers: true,
+            }));
+            toast({ title: "Wire & Trade Lock Applied", description: "Outflows & trading paused; click Save Client Controls to commit." });
+          } else if (preset === "safe_mode") {
+            setFeaturesDraft({
+              ...DEFAULT_CLIENT_FEATURE_FLAGS,
+              canOpenAccounts: false,
+              canCloseOwnAccounts: false,
+              canTransferInternal: false,
+              requireApprovalForInternalTransfers: true,
+              canWireExternal: false,
+              canWireDomestic: false,
+              canWireInternational: false,
+              requireWireReference: true,
+              canAddBeneficiaries: false,
+              canDeleteBeneficiaries: false,
+              autoApproveBeneficiaries: false,
+              autoApproveWires: false,
+              autoApproveAccountRequests: false,
+              canInstitutionalTransfer: false,
+              canTradeInvestments: false,
+              canBuyInvestments: false,
+              canSellInvestments: false,
+              canRequestNewCards: false,
+              canManageOwnCards: false,
+              canLockOwnCardsOnly: true,
+              canEditContactDetails: false,
+              canEditPreferences: false,
+              canEditKyc: false,
+              canUploadKycDocuments: false,
+              canDisable2fa: false,
+              canManageSessions: false,
+              lockSecurityPreferences: true,
+              forceHideBalances: true,
+              require2faEnrollment: true,
+            });
+            toast({ title: "Restricted Safe Mode Applied", description: "Balances masked and edits locked; click Save Client Controls to commit." });
+          } else {
+            setFeaturesDraft({
+              ...DEFAULT_CLIENT_FEATURE_FLAGS,
+              canOpenAccounts: false,
+              canCloseOwnAccounts: false,
+              canTransferInternal: false,
+              canWireExternal: false,
+              canWireDomestic: false,
+              canWireInternational: false,
+              canAddBeneficiaries: false,
+              canDeleteBeneficiaries: false,
+              autoApproveBeneficiaries: false,
+              autoApproveWires: false,
+              autoApproveAccountRequests: false,
+              canInstitutionalTransfer: false,
+              canTradeInvestments: false,
+              canBuyInvestments: false,
+              canSellInvestments: false,
+              canRequestNewCards: false,
+              canManageOwnCards: false,
+              canLockOwnCardsOnly: true,
+              canEditContactDetails: false,
+              canEditPreferences: false,
+              canEditKyc: false,
+              canUploadKycDocuments: false,
+              canViewSecurityActivity: false,
+              canChangePassword: false,
+              canDisable2fa: false,
+              canManageSessions: false,
+            });
+          }
+        };
+
+        return (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-5 py-3.5">
-            <div className="flex items-center gap-2.5">
-              <Sliders className="w-4 h-4 text-emerald-400" />
-              <div>
-                <h3 className="text-sm font-semibold text-white">Client UI Permissions &amp; Dashboard Notice</h3>
-                <p className="text-xs text-slate-400">Override any sidebar section, transfer limit, allowed card type, or self-service action for {user.name}.</p>
+          <div className="rounded-lg border border-slate-800 bg-[#0E1623] px-5 py-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Sliders className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Client UI Permissions, Limits &amp; Dashboard Notice</h3>
+                  <p className="text-xs text-slate-400">
+                    Search or filter 45+ granular switches, quantitative caps, card permissions, and banner notices for {user.name}.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-emerald-500/40 text-emerald-300 text-xs"
+                  onClick={() => applyPolicyPreset("full")}
+                >
+                  Enable All
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-sky-500/40 text-sky-300 text-xs"
+                  onClick={() => applyPolicyPreset("advisory")}
+                >
+                  Advisory Monitor
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-amber-500/40 text-amber-300 text-xs"
+                  onClick={() => applyPolicyPreset("wire_lock")}
+                >
+                  Wire &amp; Trade Lock
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-rose-500/40 text-rose-300 text-xs"
+                  onClick={() => applyPolicyPreset("safe_mode")}
+                >
+                  Restricted Safe Mode
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-slate-700 text-amber-300 text-xs"
+                  onClick={() => applyPolicyPreset("read_only")}
+                >
+                  Read-Only Preset
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => saveControlsMutation.mutate()}
+                  disabled={saveControlsMutation.isPending}
+                  data-testid="button-save-client-controls"
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs whitespace-nowrap shrink-0"
+                >
+                  {saveControlsMutation.isPending ? "Saving…" : controlsDirty ? "Save Changes *" : "Save Client Controls"}
+                </Button>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                className="border-slate-700 text-slate-200 text-xs"
-                onClick={() => {
-                  setControlsDirty(true);
-                  setFeaturesDraft({ ...DEFAULT_CLIENT_FEATURE_FLAGS, canTradeInvestments: true });
-                }}
-              >
-                Enable All
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="border-slate-700 text-amber-300 text-xs"
-                onClick={() => {
-                  setControlsDirty(true);
-                  setFeaturesDraft({
-                    ...DEFAULT_CLIENT_FEATURE_FLAGS,
-                    canOpenAccounts: false,
-                    canTransferInternal: false,
-                    canWireExternal: false,
-                    canWireDomestic: false,
-                    canWireInternational: false,
-                    canAddBeneficiaries: false,
-                    canDeleteBeneficiaries: false,
-                    autoApproveBeneficiaries: false,
-                    autoApproveWires: false,
-                    autoApproveAccountRequests: false,
-                    canInstitutionalTransfer: false,
-                    canTradeInvestments: false,
-                    canBuyInvestments: false,
-                    canSellInvestments: false,
-                    canRequestNewCards: false,
-                    canManageOwnCards: false,
-                    canLockOwnCardsOnly: true,
-                    canEditContactDetails: false,
-                    canEditPreferences: false,
-                    canEditKyc: false,
-                    canViewSecurityActivity: false,
-                    canChangePassword: false,
-                    canDisable2fa: false,
-                    canManageSessions: false,
-                  });
-                }}
-              >
-                Read-Only Preset
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => saveControlsMutation.mutate()}
-                disabled={saveControlsMutation.isPending}
-                data-testid="button-save-client-controls"
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
-              >
-                {saveControlsMutation.isPending ? "Saving…" : "Save Client Controls"}
-              </Button>
+
+            {/* Search & Domain Filter Strip */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-800/80">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Input
+                  value={controlsSearch}
+                  onChange={(e) => setControlsSearch(e.target.value)}
+                  placeholder="Filter permissions (e.g. wire, AI, KYC, fee, 2FA)…"
+                  data-testid="input-search-client-controls"
+                  className="h-8 pl-8 bg-slate-900 border-slate-700 text-white text-xs"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: "All Controls" },
+                    { id: "navigation", label: "Workspace & AI" },
+                    { id: "transfers", label: "Wires & Trades" },
+                    { id: "auto_approval", label: "Auto-Approval" },
+                    { id: "cards", label: "Cards & Exports" },
+                    { id: "security", label: "Profile & Security" },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setControlsCategory(cat.id)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                      controlsCategory === cat.id
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                        : "bg-slate-900/60 border-slate-700 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
             <div className="space-y-4">
-              {FEATURE_GROUPS.map((group) => (
-                <section key={group.title} className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-                  <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/40">
-                    <h4 className="text-xs font-semibold text-white">{group.title}</h4>
-                    <p className="text-[11px] text-slate-400">{group.subtitle}</p>
-                  </div>
-                  <div className="divide-y divide-slate-800/80">
-                    {group.rows.map((row) => {
-                      const enabled = Boolean(featuresDraft[row.key]);
-                      return (
-                        <div key={row.key} className="flex items-center justify-between gap-4 px-5 py-2.5">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-medium text-white">{row.label}</span>
-                              <StatusLabel tone={enabled ? "emerald" : "neutral"}>
-                                {enabled ? "On" : "Off"}
-                              </StatusLabel>
+              {visibleGroups.length === 0 ? (
+                <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-8 text-center text-xs text-slate-400">
+                  No controls match &quot;{controlsSearch}&quot;. Clear the filter to show all permission groups.
+                </div>
+              ) : (
+                visibleGroups.map((group) => (
+                  <section key={group.title} className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/40 flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-white">{group.title}</h4>
+                        <p className="text-[11px] text-slate-400">{group.subtitle}</p>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-400 shrink-0">{group.rows.length} toggles</span>
+                    </div>
+                    <div className="divide-y divide-slate-800/80">
+                      {group.rows.map((row) => {
+                        const enabled = Boolean(featuresDraft[row.key]);
+                        return (
+                          <div key={row.key} className="flex items-center justify-between gap-4 px-5 py-2.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-medium text-white">{row.label}</span>
+                                <StatusLabel tone={enabled ? "emerald" : "neutral"}>
+                                  {enabled ? "On" : "Off"}
+                                </StatusLabel>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mt-0.5">{row.description}</p>
                             </div>
-                            <p className="text-[11px] text-slate-400 mt-0.5">{row.description}</p>
+                            <Switch
+                              checked={enabled}
+                              onCheckedChange={(val) => {
+                                setControlsDirty(true);
+                                setFeaturesDraft((f) => ({ ...f, [row.key]: val }));
+                              }}
+                              data-testid={`switch-client-${row.key}`}
+                            />
                           </div>
-                          <Switch
-                            checked={enabled}
-                            onCheckedChange={(val) => {
-                              setControlsDirty(true);
-                              setFeaturesDraft((f) => ({ ...f, [row.key]: val }));
-                            }}
-                            data-testid={`switch-client-${row.key}`}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              ))}
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              )}
 
               {/* Quantitative Caps, Allowed Card Kinds & Valuation Mode */}
               <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
                 <div>
-                  <h4 className="text-xs font-semibold text-white">Limits, Card Kinds &amp; Market Valuation Mode</h4>
-                  <p className="text-[11px] text-slate-400">Optional caps override platform-wide defaults for this specific client.</p>
+                  <h4 className="text-xs font-semibold text-white">Quantitative Limits, Card Kinds &amp; Market Valuation Mode</h4>
+                  <p className="text-[11px] text-slate-400">Optional caps override platform-wide defaults for this specific client. Leave blank for no client-specific cap.</p>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-3 text-xs">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
                   <div className="space-y-1">
                     <label className="text-slate-300">Daily Wire Limit ({currency})</label>
                     <Input
@@ -1970,6 +2434,65 @@ export function ClientDetailView({
                           dailyWireLimit: raw === "" ? null : Number(raw),
                         }));
                       }}
+                      data-testid="input-limit-dailyWireLimit"
+                      className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Max Single Wire ({currency})</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      placeholder="No custom cap"
+                      value={featuresDraft.maxSingleWireAmount ?? ""}
+                      onChange={(e) => {
+                        setControlsDirty(true);
+                        const raw = e.target.value.trim();
+                        setFeaturesDraft((f) => ({
+                          ...f,
+                          maxSingleWireAmount: raw === "" ? null : Number(raw),
+                        }));
+                      }}
+                      data-testid="input-limit-maxSingleWireAmount"
+                      className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Daily Internal Transfer Cap ({currency})</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      placeholder="No custom cap"
+                      value={featuresDraft.dailyInternalTransferLimit ?? ""}
+                      onChange={(e) => {
+                        setControlsDirty(true);
+                        const raw = e.target.value.trim();
+                        setFeaturesDraft((f) => ({
+                          ...f,
+                          dailyInternalTransferLimit: raw === "" ? null : Number(raw),
+                        }));
+                      }}
+                      data-testid="input-limit-dailyInternalTransferLimit"
+                      className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-slate-300">Max Saved Beneficiaries</label>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="100"
+                      placeholder="No custom cap"
+                      value={featuresDraft.maxSavedBeneficiaries ?? ""}
+                      onChange={(e) => {
+                        setControlsDirty(true);
+                        const raw = e.target.value.trim();
+                        setFeaturesDraft((f) => ({
+                          ...f,
+                          maxSavedBeneficiaries: raw === "" ? null : Number(raw),
+                        }));
+                      }}
+                      data-testid="input-limit-maxSavedBeneficiaries"
                       className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
                     />
                   </div>
@@ -1988,27 +2511,47 @@ export function ClientDetailView({
                           maxTradeAmount: raw === "" ? null : Number(raw),
                         }));
                       }}
+                      data-testid="input-limit-maxTradeAmount"
                       className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-300">Portfolio Valuation Mode</label>
-                    <select
-                      value={featuresDraft.liveValuationMode || "inherit"}
+                    <label className="text-slate-300">Max Card Daily Limit ({currency})</label>
+                    <Input
+                      type="number"
+                      min="100"
+                      placeholder="No custom cap"
+                      value={featuresDraft.maxCardDailyLimit ?? ""}
                       onChange={(e) => {
                         setControlsDirty(true);
+                        const raw = e.target.value.trim();
                         setFeaturesDraft((f) => ({
                           ...f,
-                          liveValuationMode: e.target.value as "inherit" | "live" | "fixed",
+                          maxCardDailyLimit: raw === "" ? null : Number(raw),
                         }));
                       }}
-                      className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
-                    >
-                      <option value="inherit">Inherit Global Platform</option>
-                      <option value="live">Force Live Market Pricing</option>
-                      <option value="fixed">Force Fixed Book Pricing</option>
-                    </select>
+                      data-testid="input-limit-maxCardDailyLimit"
+                      className="h-8 bg-slate-900 border-slate-700 text-white font-mono text-xs"
+                    />
                   </div>
+                </div>
+                <div className="space-y-1 text-xs">
+                  <label className="text-slate-300">Portfolio Valuation Mode</label>
+                  <select
+                    value={featuresDraft.liveValuationMode || "inherit"}
+                    onChange={(e) => {
+                      setControlsDirty(true);
+                      setFeaturesDraft((f) => ({
+                        ...f,
+                        liveValuationMode: e.target.value as "inherit" | "live" | "fixed",
+                      }));
+                    }}
+                    className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-white text-xs"
+                  >
+                    <option value="inherit">Inherit Global Platform</option>
+                    <option value="live">Force Live Market Pricing</option>
+                    <option value="fixed">Force Fixed Book Pricing</option>
+                  </select>
                 </div>
                 <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
                   <label className="text-xs text-slate-300 block">Allowed Client-Requestable Card Kinds</label>
@@ -2114,10 +2657,35 @@ export function ClientDetailView({
                   Acknowledged by client on {new Date(noticeDraft.acknowledgedAt).toLocaleString()}
                 </p>
               )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setControlsDirty(true);
+                    setNoticeDraft({ ...DEFAULT_CLIENT_NOTICE });
+                  }}
+                  data-testid="button-clear-disable-notice"
+                  className="h-8 text-xs border-rose-500/40 text-rose-300 hover:bg-rose-500/10 gap-1.5"
+                >
+                  <Ban className="w-3.5 h-3.5" /> Clear &amp; Disable Notice
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={saveControlsMutation.isPending}
+                  onClick={() => saveControlsMutation.mutate()}
+                  className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+                >
+                  Save Notice &amp; Controls
+                </Button>
+              </div>
             </section>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ── TAB: ACCOUNTS & HOLDINGS ────────────────────────────────────────── */}
       {activeTab === "accounts" && (() => {
@@ -2695,9 +3263,37 @@ export function ClientDetailView({
 
           {/* Accounts Table */}
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-white">Client Accounts ({accounts.length})</h3>
-              <span className="text-[11px] text-slate-400">Select any account to open its workspace, switch currency, or adjust balance</span>
+            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Client Accounts ({accounts.length})</h3>
+                <span className="text-[11px] text-slate-400">Select an account for its workspace, or use inline quick locks below</span>
+              </div>
+              {accounts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={freezeAllAccountsMutation.isPending}
+                    onClick={() => freezeAllAccountsMutation.mutate(true)}
+                    data-testid="button-freeze-all-accounts"
+                    className="h-7 px-2.5 text-[11px] border-sky-500/40 text-sky-300 hover:bg-sky-500/10 gap-1 whitespace-nowrap"
+                  >
+                    <Snowflake className="w-3 h-3" /> Freeze All Accounts
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={freezeAllAccountsMutation.isPending}
+                    onClick={() => freezeAllAccountsMutation.mutate(false)}
+                    data-testid="button-unfreeze-all-accounts"
+                    className="h-7 px-2.5 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap"
+                  >
+                    <Unlock className="w-3 h-3" /> Unfreeze All
+                  </Button>
+                </div>
+              )}
             </div>
             <div className="divide-y divide-slate-800/70">
               {accounts.length === 0 ? (
@@ -2717,7 +3313,7 @@ export function ClientDetailView({
                   return (
                   <div
                     key={acc.id}
-                    className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 text-xs hover:bg-slate-900/40 transition-colors"
+                    className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-5 py-3.5 text-xs hover:bg-slate-900/40 transition-colors"
                     data-testid={`admin-account-row-${acc.id}`}
                   >
                     <button
@@ -2741,13 +3337,98 @@ export function ClientDetailView({
                         {acc.accountNumber} · {acc.accountType} {acc.isDemo ? "· Demo" : ""} · <span className="font-sans text-slate-400">{maintLabel}</span>
                       </div>
                     </button>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <span
                         className={`font-mono tabular-nums font-semibold text-sm mr-1 ${Number(acc.balance || 0) < 0 ? "text-rose-400" : "text-white"}`}
                         data-testid={`admin-account-balance-${acc.id}`}
                       >
                         {formatBalance(acc.balance, accCurr)}
                       </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={quickToggleAccountLockMutation.isPending}
+                        onClick={() =>
+                          quickToggleAccountLockMutation.mutate({
+                            accountId: acc.id,
+                            patch: { isFrozen: !Boolean(acc.isFrozen) },
+                          })
+                        }
+                        data-testid={`button-quick-freeze-account-${acc.id}`}
+                        className={`h-7 px-2 text-[11px] whitespace-nowrap shrink-0 ${
+                          acc.isFrozen
+                            ? "border-rose-500/60 bg-rose-950/30 text-rose-300"
+                            : "border-slate-700 text-slate-300 hover:text-white"
+                        }`}
+                        title="Toggle individual account freeze"
+                      >
+                        {acc.isFrozen ? "Unfreeze Acct" : "Freeze Acct"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={quickToggleAccountLockMutation.isPending}
+                        onClick={() =>
+                          quickToggleAccountLockMutation.mutate({
+                            accountId: acc.id,
+                            patch: { blockOutgoingTransfers: !Boolean(acc.blockOutgoingTransfers) },
+                          })
+                        }
+                        data-testid={`button-quick-outgoing-account-${acc.id}`}
+                        className={`h-7 px-2 text-[11px] whitespace-nowrap shrink-0 ${
+                          acc.blockOutgoingTransfers
+                            ? "border-amber-500/60 bg-amber-950/30 text-amber-300"
+                            : "border-slate-700 text-slate-300 hover:text-white"
+                        }`}
+                        title="Toggle outgoing transfer block"
+                      >
+                        {acc.blockOutgoingTransfers ? "Allow Outgoing" : "Pause Outgoing"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={quickToggleAccountLockMutation.isPending}
+                        onClick={() =>
+                          quickToggleAccountLockMutation.mutate({
+                            accountId: acc.id,
+                            patch: { blockTrading: !Boolean(acc.blockTrading) },
+                          })
+                        }
+                        data-testid={`button-quick-trading-account-${acc.id}`}
+                        className={`h-7 px-2 text-[11px] whitespace-nowrap shrink-0 ${
+                          acc.blockTrading
+                            ? "border-amber-500/60 bg-amber-950/30 text-amber-300"
+                            : "border-slate-700 text-slate-300 hover:text-white"
+                        }`}
+                        title="Toggle trading lock"
+                      >
+                        {acc.blockTrading ? "Allow Trades" : "Block Trades"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={quickToggleAccountLockMutation.isPending}
+                        onClick={() =>
+                          quickToggleAccountLockMutation.mutate({
+                            accountId: acc.id,
+                            patch: { isHiddenFromClient: !Boolean(acc.isHiddenFromClient) },
+                          })
+                        }
+                        data-testid={`button-quick-hide-account-${acc.id}`}
+                        className={`h-7 px-2 text-[11px] whitespace-nowrap shrink-0 gap-1 ${
+                          acc.isHiddenFromClient
+                            ? "border-sky-500/60 bg-sky-950/30 text-sky-300"
+                            : "border-slate-700 text-slate-300 hover:text-white"
+                        }`}
+                        title="Hide/show account in client portal"
+                      >
+                        <EyeOff className="w-3 h-3" />
+                        {acc.isHiddenFromClient ? "Unhide" : "Hide"}
+                      </Button>
                       <Button
                         type="button"
                         size="sm"
@@ -2905,9 +3586,37 @@ export function ClientDetailView({
       {activeTab === "cards" && (
         <div className="space-y-5">
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <CreditCard className="w-4 h-4 text-emerald-400" /> Issue New Card for {user.name}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-emerald-400" /> Issue New Card for {user.name}
+              </h3>
+              {cards.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={lockAllCardsMutation.isPending}
+                    onClick={() => lockAllCardsMutation.mutate(true)}
+                    data-testid="button-lock-all-cards"
+                    className="h-7 px-2.5 text-[11px] border-amber-500/40 text-amber-300 hover:bg-amber-500/10 gap-1 whitespace-nowrap"
+                  >
+                    <Lock className="w-3 h-3" /> Lock All Cards
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={lockAllCardsMutation.isPending}
+                    onClick={() => lockAllCardsMutation.mutate(false)}
+                    data-testid="button-unlock-all-cards"
+                    className="h-7 px-2.5 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap"
+                  >
+                    <Unlock className="w-3 h-3" /> Unlock All Cards
+                  </Button>
+                </div>
+              )}
+            </div>
             <div className="grid gap-3 sm:grid-cols-5 items-end">
               <Input
                 value={cardLabel}
@@ -3049,7 +3758,22 @@ export function ClientDetailView({
         <div className="space-y-6">
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white">Beneficiaries ({payees.length})</h3>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="text-sm font-semibold text-white">Beneficiaries ({payees.length})</h3>
+                {payees.filter((p) => p.status === "pending_approval").length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={approveAllPendingMutation.isPending}
+                    onClick={() => approveAllPendingMutation.mutate()}
+                    data-testid="button-approve-all-payees"
+                    className="h-7 px-2.5 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white gap-1 whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    Approve All Pending ({payees.filter((p) => p.status === "pending_approval").length})
+                  </Button>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <button
                   type="button"
@@ -3479,6 +4203,16 @@ export function ClientDetailView({
                   className="justify-start border-rose-500/30 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40 text-xs gap-2"
                 >
                   <ShieldAlert className="w-3.5 h-3.5" /> Force Disable Authenticator 2FA &amp; Clear Recovery Codes
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => clearPending2faMutation.mutate()}
+                  disabled={clearPending2faMutation.isPending || !security.hasPendingSetup}
+                  data-testid="button-clear-pending-2fa"
+                  className="justify-start border-amber-500/30 bg-amber-950/20 text-amber-300 hover:bg-amber-950/40 text-xs gap-2"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Clear Pending 2FA Enrollment Setup
                 </Button>
               </div>
             </section>

@@ -825,8 +825,15 @@ export async function registerRoutes(
 
   app.delete(`${api.accounts.get.path}`, requireAuth, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
+      const userId = (req.user as User).id;
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canCloseOwnAccounts) {
+        return res.status(403).json({
+          message: "Self-service account closure is disabled for your profile. Please contact Veritas Support.",
+        });
+      }
       const id = Number(req.params.id);
-      await storage.deleteAccount(id, (req.user as User).id);
+      await storage.deleteAccount(id, userId);
       res.status(204).send();
     } catch (err) {
       res.status(500).json({ message: "Failed to delete account" });
@@ -938,11 +945,36 @@ export async function registerRoutes(
       }
       
       const isInternalTransfer = Boolean(destAccount && destAccount.userId === (req.user as User).id);
+      if (isInternalTransfer && transferControls.effective.dailyInternalTransferLimit !== null) {
+        const limitCents = moneyToCents(transferControls.effective.dailyInternalTransferLimit.toFixed(2));
+        const { rows: [dailyInternalRow] } = await pool.query(
+          `SELECT COALESCE(SUM(t.amount), 0)::text AS total
+           FROM transactions t
+           JOIN accounts a ON a.id = t.from_account_id
+           WHERE a.user_id = $1
+             AND t.transaction_type = 'transfer'
+             AND t.status != 'failed'
+             AND t.created_at >= NOW() - INTERVAL '24 hours'`,
+          [(req.user as User).id],
+        );
+        const usedTodayCents = moneyToCents(dailyInternalRow?.total || "0");
+        if (usedTodayCents + moneyToCents(amount) > limitCents) {
+          return res.status(403).json({
+            message: `This transfer exceeds your 24-hour internal transfer limit of ${transferControls.effective.dailyInternalTransferLimit.toLocaleString()}.`,
+          });
+        }
+      }
+
       let fxConversion: { rate: number; creditedAmount: string; fromCurrency: string; toCurrency: string } | undefined;
       if (isInternalTransfer) {
         const fromCurr = accountCurrency(fromAccount, req.user as User);
         const toCurr = accountCurrency(destAccount, req.user as User);
         if (fromCurr !== toCurr) {
+          if (transferControls.effective.requireApprovalForInternalTransfers) {
+            return res.status(400).json({
+              message: "Cross-currency internal transfers cannot be held for delayed approval. Please contact Support.",
+            });
+          }
           const fxRate = await fetchLiveFxRate(fromCurr, toCurr);
           if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
             return res.status(503).json({
@@ -958,11 +990,47 @@ export async function registerRoutes(
         }
       }
 
-      const transaction = await storage.transferFunds(fromAccountId, toAccountId, amount, fxConversion);
-      
+      const requirePendingInternal = Boolean(
+        isInternalTransfer && transferControls.effective.requireApprovalForInternalTransfers,
+      );
+
+      let transaction: any;
+      if (requirePendingInternal) {
+        transaction = await db.transaction(async (tx) => {
+          const [lockedFrom] = await tx
+            .select()
+            .from(accounts)
+            .where(eq(accounts.id, fromAccountId))
+            .for("update");
+          if (!lockedFrom) throw new Error("Source account not found");
+          if (Number(lockedFrom.balance) < Number(amount)) {
+            throw new Error("Insufficient funds");
+          }
+          const [pendingTxn] = await tx
+            .insert(transactions)
+            .values({
+              fromAccountId,
+              toAccountId,
+              amount,
+              description: notes?.trim()
+                ? `Internal transfer request — ${notes.trim()}`.slice(0, 250)
+                : "Internal transfer request (pending approval)",
+              transactionType: "transfer",
+              status: "pending",
+              cashDebitDeferred: true,
+              entryOrigin: "client",
+              isDemo: false,
+            })
+            .returning();
+          return pendingTxn;
+        });
+      } else {
+        transaction = await storage.transferFunds(fromAccountId, toAccountId, amount, fxConversion);
+      }
+
       // Get destination account info and check if it's an external transfer
       const toAccount = destAccount;
-      
+
       // Only send notifications for external transfers, and set status to pending
       if (!isInternalTransfer && toAccount) {
         // Update status to pending for external transfers
@@ -979,28 +1047,34 @@ export async function registerRoutes(
           toAccountInfo
         );
       }
-      
+
       await recordTransactionAudit(pool, {
         transactionId: transaction?.id ?? null,
         entryOrigin: "client",
         action: "client_submitted",
         actorType: "client",
         actorName: (req.user as User).name,
-        reason: isInternalTransfer ? "Client internal account transfer" : "Client transfer request",
+        reason: requirePendingInternal
+          ? "Client internal transfer queued for admin approval"
+          : isInternalTransfer
+            ? "Client internal account transfer"
+            : "Client transfer request",
       });
       await audit(pool, (req.user as User).id, "internal_transfer_executed", {
         req,
         category: "money_movement",
-        outcome: isInternalTransfer ? "success" : "pending_review",
+        outcome: isInternalTransfer && !requirePendingInternal ? "success" : "pending_review",
         actorType: "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { amount, fromAccountId, toAccountId, internal: Boolean(isInternalTransfer) },
+        metadata: { amount, fromAccountId, toAccountId, internal: Boolean(isInternalTransfer), pendingApproval: requirePendingInternal },
       });
 
-      res.status(201).json({ 
+      res.status(201).json({
         ...transaction,
-        note: "Transfer Security Protocol Initiated. Status: PENDING. This transaction requires administrative verification and your subsequent attention to finalize. Please monitor your secure notifications for completion instructions."
+        note: requirePendingInternal
+          ? "Internal transfer queued for administrative approval. Balances will update once reviewed."
+          : "Transfer Security Protocol Initiated. Status: PENDING. This transaction requires administrative verification and your subsequent attention to finalize. Please monitor your secure notifications for completion instructions.",
       });
     } catch (err: any) {
       res.status(400).json({ message: err.message || "Transfer failed" });
@@ -1345,6 +1419,15 @@ export async function registerRoutes(
       if (!controls.effective.canAddBeneficiaries) {
         return res.status(403).json({ message: "Adding beneficiaries is disabled by your administrator." });
       }
+      if (controls.effective.maxSavedBeneficiaries !== null) {
+        const existingPayees = await storage.getPayees((req.user as User).id);
+        const activeCount = existingPayees.filter((p) => p.status !== "rejected").length;
+        if (activeCount >= controls.effective.maxSavedBeneficiaries) {
+          return res.status(403).json({
+            message: `Saved beneficiary limit (${controls.effective.maxSavedBeneficiaries}) reached for your profile. Remove an existing payee or contact Support.`,
+          });
+        }
+      }
       const fallbackCurrency = isBalanceCurrency((req.user as any)?.displayCurrency)
         ? (req.user as any).displayCurrency
         : "CAD";
@@ -1478,6 +1561,17 @@ export async function registerRoutes(
       }
       if (wireType === "international" && !wireControls.effective.canWireInternational) {
         return res.status(403).json({ message: "International wire transfers are currently disabled for your profile." });
+      }
+      if (wireControls.effective.requireWireReference && !reference?.trim()) {
+        return res.status(400).json({ message: "A wire payment reference is required by your profile policy." });
+      }
+      if (wireControls.effective.maxSingleWireAmount !== null) {
+        const singleCapCents = moneyToCents(wireControls.effective.maxSingleWireAmount.toFixed(2));
+        if (moneyToCents(amount) > singleCapCents) {
+          return res.status(403).json({
+            message: `This wire exceeds your single-wire limit of ${wireControls.effective.maxSingleWireAmount.toLocaleString()}.`,
+          });
+        }
       }
 
       const currentUserId = (req.user as User).id;

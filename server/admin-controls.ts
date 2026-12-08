@@ -571,7 +571,9 @@ export function registerAdminControlRoutes(
 
         const last4 = generateLast4();
         const expiry = generateExpiry();
-        const defaultLimit = input.cardKind === "business_platinum" ? "25000" : input.cardKind === "one_time" ? "2500" : "10000";
+        const rawDefaultLimit = input.cardKind === "business_platinum" ? 25000 : input.cardKind === "one_time" ? 2500 : 10000;
+        const cap = controls.effective.maxCardDailyLimit;
+        const defaultLimit = String(cap !== null ? Math.max(100, Math.min(rawDefaultLimit, cap)) : rawDefaultLimit);
 
         if (!hasDatabaseConfig) {
           const created: ClientCardRecord = {
@@ -2754,6 +2756,254 @@ export function registerAdminControlRoutes(
       res.send(csv);
     } catch (err: any) {
       res.status(400).json({ message: err?.message || "Failed to export compliance audit trail" });
+    }
+  });
+
+  // ─── Bulk & Operational Client Action Controls ──────────────────────────────
+  app.post("/api/admin/users/:id/accounts/freeze-all", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      const input = z
+        .object({
+          frozen: z.boolean(),
+          reason: z.string().trim().max(400).optional(),
+        })
+        .strict()
+        .parse(req.body);
+
+      const noteVal = input.frozen ? input.reason?.trim() || "All custody accounts frozen by administrator." : null;
+      if (!hasDatabaseConfig) {
+        let count = 0;
+        for (const [id, acc] of memoryAccountsFallback.entries()) {
+          if (Number(acc.userId) === userId) {
+            memoryAccountsFallback.set(id, { ...acc, isFrozen: input.frozen, statusNote: noteVal });
+            count += 1;
+          }
+        }
+        return res.json({ ok: true, frozen: input.frozen, count });
+      }
+
+      const result = await pool.query(
+        `UPDATE accounts SET is_frozen = $2, status_note = $3 WHERE user_id = $1`,
+        [userId, input.frozen, noteVal],
+      );
+      await audit(pool, userId, input.frozen ? "admin_all_accounts_frozen" : "admin_all_accounts_unfrozen", {
+        req,
+        category: "admin_action",
+        severity: input.frozen ? "critical" : "warning",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: { count: result.rowCount ?? 0, reason: noteVal },
+      });
+      return res.json({ ok: true, frozen: input.frozen, count: result.rowCount ?? 0 });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid freeze parameters" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update client accounts" });
+    }
+  });
+
+  app.post("/api/admin/users/:id/cards/lock-all", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      const input = z.object({ locked: z.boolean() }).strict().parse(req.body);
+      const nextStatus = input.locked ? "locked" : "active";
+
+      if (!hasDatabaseConfig) {
+        let count = 0;
+        for (const [id, card] of memoryCards.entries()) {
+          if (card.userId === userId && card.status !== "cancelled") {
+            memoryCards.set(id, { ...card, status: nextStatus });
+            count += 1;
+          }
+        }
+        return res.json({ ok: true, locked: input.locked, count });
+      }
+
+      const result = await pool.query(
+        `UPDATE client_cards SET status = $2 WHERE user_id = $1 AND status != 'cancelled'`,
+        [userId, nextStatus],
+      );
+      await audit(pool, userId, input.locked ? "admin_all_cards_locked" : "admin_all_cards_unlocked", {
+        req,
+        category: "card_control",
+        severity: input.locked ? "warning" : "info",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: { count: result.rowCount ?? 0, nextStatus },
+      });
+      return res.json({ ok: true, locked: input.locked, count: result.rowCount ?? 0 });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid card batch parameters" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to update client cards" });
+    }
+  });
+
+  app.post("/api/admin/users/:id/approve-pending", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    const staffName = staffActorLabel(req);
+
+    if (!hasDatabaseConfig) {
+      let approvedPayees = 0;
+      for (const [id, payee] of memoryPayeesFallback.entries()) {
+        if (Number(payee.userId) === userId && payee.status === "pending_approval") {
+          memoryPayeesFallback.set(id, { ...payee, status: "approved" });
+          approvedPayees += 1;
+        }
+      }
+      return res.json({ ok: true, approvedPayees, approvedAccountRequests: 0 });
+    }
+
+    const client = await pool.connect();
+    const createdAccountIds: number[] = [];
+    try {
+      await client.query("BEGIN");
+      const payeeRes = await client.query(
+        `UPDATE payees SET status = 'approved' WHERE user_id = $1 AND status = 'pending_approval'`,
+        [userId],
+      );
+      const approvedPayees = payeeRes.rowCount ?? 0;
+
+      const { rows: pendingReqs } = await client.query(
+        `SELECT id, account_type, ownership_structure, requested_display_name
+         FROM account_opening_requests
+         WHERE user_id = $1 AND status = 'pending'
+         FOR UPDATE`,
+        [userId],
+      );
+
+      let approvedAccountRequests = 0;
+      for (const r of pendingReqs) {
+        if (!ACCOUNT_TYPES.includes(r.account_type)) continue;
+        let newAcctNum = generateNumericAccountNumber();
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const dup = await client.query(`SELECT id FROM accounts WHERE account_number = $1 LIMIT 1`, [newAcctNum]);
+          if (dup.rowCount === 0) break;
+          newAcctNum = generateNumericAccountNumber();
+        }
+        const { rows: [newAcct] } = await client.query(
+          `INSERT INTO accounts (user_id, account_number, account_type, ownership_structure, display_name, balance, is_demo)
+           VALUES ($1, $2, $3, $4, $5, '0.00', FALSE)
+           RETURNING id`,
+          [userId, newAcctNum, r.account_type, r.ownership_structure || null, r.requested_display_name || null],
+        );
+        createdAccountIds.push(newAcct.id);
+        await client.query(
+          `UPDATE account_opening_requests
+           SET status = 'approved', created_account_id = $2, reviewed_by_staff_name = $3, reviewed_at = NOW()
+           WHERE id = $1`,
+          [r.id, newAcct.id, staffName],
+        );
+        approvedAccountRequests += 1;
+      }
+
+      await audit(client, userId, "admin_batch_approved_pending", {
+        req,
+        category: "admin_action",
+        severity: "info",
+        actorType: "admin",
+        actorLabel: staffName,
+        metadata: { approvedPayees, approvedAccountRequests },
+      });
+      await client.query("COMMIT");
+
+      for (const acctId of createdAccountIds) {
+        await enrollAccountMaintenanceIfConfigured(acctId);
+      }
+
+      return res.json({ ok: true, approvedPayees, approvedAccountRequests });
+    } catch (err: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      return res.status(500).json({ message: err?.message || "Failed to approve pending items" });
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post("/api/admin/users/:id/reset-preferences", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      const platform = await getPlatformSettings(pool);
+      const defaults: BankingPreferences = {
+        ...DEFAULT_BANKING_PREFERENCES,
+        sessionTimeoutMinutes: platform.defaultSessionTimeoutMinutes,
+      };
+      if (!hasDatabaseConfig) {
+        const existing = memoryUsersFallback.get(userId);
+        if (!existing) return res.status(404).json({ message: "Client not found" });
+        existing.bankingPreferences = defaults;
+        existing.theme = "light";
+        return res.json({ ok: true, preferences: defaults });
+      }
+      await pool.query(
+        `INSERT INTO client_banking_preferences (user_id, statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (user_id) DO UPDATE
+           SET statement_delivery = $2,
+               transaction_alerts = $3,
+               login_alerts = $4,
+               session_timeout_minutes = $5,
+               updated_at = NOW()`,
+        [userId, defaults.statementDelivery, defaults.transactionAlerts, defaults.loginAlerts, defaults.sessionTimeoutMinutes],
+      );
+      await pool.query(`UPDATE users SET theme = 'light' WHERE id = $1`, [userId]);
+      await audit(pool, userId, "admin_banking_preferences_reset", {
+        req,
+        category: "kyc_profile",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+        metadata: defaults as Record<string, unknown>,
+      });
+      return res.json({ ok: true, preferences: defaults });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to reset client preferences" });
+    }
+  });
+
+  app.post("/api/admin/users/:id/security/clear-pending-2fa", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.id);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid client ID" });
+    const userId = parsedId.data;
+    try {
+      if (!hasDatabaseConfig) {
+        await audit(pool, userId, "admin_pending_2fa_cleared", {
+          req,
+          category: "mfa",
+          severity: "info",
+          actorType: "admin",
+          actorLabel: staffActorLabel(req),
+        });
+        return res.json({ ok: true, message: "Pending 2FA enrollment cleared." });
+      }
+      await pool.query(
+        `UPDATE client_security
+         SET pending_secret = NULL,
+             pending_expires = NULL,
+             pending_session = NULL
+         WHERE user_id = $1`,
+        [userId],
+      );
+      await audit(pool, userId, "admin_pending_2fa_cleared", {
+        req,
+        category: "mfa",
+        severity: "info",
+        actorType: "admin",
+        actorLabel: staffActorLabel(req),
+      });
+      return res.json({ ok: true, message: "Pending 2FA enrollment cleared." });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to clear pending 2FA setup" });
     }
   });
 }

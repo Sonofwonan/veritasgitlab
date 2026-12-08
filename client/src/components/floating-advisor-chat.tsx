@@ -14,7 +14,11 @@ export function FloatingAdvisorChat({ scrolled }: { scrolled: boolean }) {
   const searchString = useSearch();
   const [open, setOpen] = useState(false);
 
-  const canUseChat = Boolean(user && (features.canViewSupportTab || features.canViewInboxTab));
+  const canUseChat = Boolean(
+    user &&
+    features.canUseLiveChat &&
+    (features.canViewSupportTab || features.canViewInboxTab),
+  );
   const { unreadChat } = useClientUnreadCounts(canUseChat);
 
   const onDedicatedChatPage =

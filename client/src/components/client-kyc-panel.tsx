@@ -69,6 +69,7 @@ export function ClientKycPanel() {
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
   const kycEditable = features.canEditKyc;
+  const docUploadEditable = kycEditable && features.canUploadKycDocuments;
 
   const kycQuery = useQuery<ClientKycBundle>({
     queryKey: ["/api/kyc"],
@@ -610,6 +611,11 @@ export function ClientKycPanel() {
         </div>
 
         <div className="p-5 sm:px-6 space-y-5">
+          {kycEditable && !features.canUploadKycDocuments && (
+            <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2 text-xs text-amber-900 dark:text-amber-200">
+              Document uploads are currently locked by your administrator. Contact Support if you need to submit new files.
+            </div>
+          )}
           <div className="grid gap-3 rounded-md border border-slate-200/80 dark:border-border bg-slate-50/60 dark:bg-muted/20 p-4 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="kyc-doc-type" className="text-xs font-medium text-slate-600 dark:text-muted-foreground">
@@ -617,7 +623,7 @@ export function ClientKycPanel() {
               </Label>
               <select
                 id="kyc-doc-type"
-                disabled={!kycEditable}
+                disabled={!docUploadEditable}
                 value={docType}
                 onChange={(e) => setDocType(e.target.value as KycDocumentType)}
                 className="h-9 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-2.5 text-xs disabled:opacity-60"
@@ -635,7 +641,7 @@ export function ClientKycPanel() {
               </Label>
               <Input
                 id="kyc-doc-country"
-                disabled={!kycEditable}
+                disabled={!docUploadEditable}
                 value={issuingCountry}
                 onChange={(e) => setIssuingCountry(e.target.value)}
                 placeholder="e.g. Canada"
@@ -649,7 +655,7 @@ export function ClientKycPanel() {
               <Input
                 id="kyc-doc-expiry"
                 type="date"
-                disabled={!kycEditable}
+                disabled={!docUploadEditable}
                 value={docExpiry}
                 onChange={(e) => setDocExpiry(e.target.value)}
                 className="h-9 bg-white dark:bg-background text-xs"
@@ -662,7 +668,7 @@ export function ClientKycPanel() {
               <Input
                 id="kyc-doc-file"
                 type="file"
-                disabled={!kycEditable}
+                disabled={!docUploadEditable}
                 accept=".jpg,.jpeg,.png,.webp,.pdf"
                 onChange={(e) => {
                   setDocError("");
@@ -681,7 +687,7 @@ export function ClientKycPanel() {
                 type="button"
                 size="sm"
                 data-testid="button-upload-kyc-doc"
-                disabled={!kycEditable || !selectedFile || uploadDocMutation.isPending}
+                disabled={!docUploadEditable || !selectedFile || uploadDocMutation.isPending}
                 onClick={() => uploadDocMutation.mutate()}
                 className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white text-xs"
               >
@@ -737,7 +743,7 @@ export function ClientKycPanel() {
                     >
                       View <ExternalLink className="h-3 w-3" />
                     </a>
-                    {kycEditable && doc.reviewStatus !== "approved" && (
+                    {docUploadEditable && doc.reviewStatus !== "approved" && (
                       <Button
                         type="button"
                         size="sm"

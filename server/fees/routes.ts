@@ -4,6 +4,7 @@ import { z, ZodError } from "zod";
 import { FeeError, FeeService } from "./service";
 import { initializeFeeTables } from "./migration";
 import { hasDatabaseConfig } from "../db";
+import { getEffectiveClientControls } from "../admin-controls";
 
 const positiveId = z.coerce.number().int().positive();
 const confirmedAction = z.object({ confirmed: z.literal(true), reason: z.string().trim().min(3).max(1000) }).strict();
@@ -103,18 +104,37 @@ export async function registerFeeRoutes(
       return service.assessmentAction(positiveId.parse(req.params.id), action, reason);
     }));
   }
+  const requireFeeStatementsAccess = async (userId: number) => {
+    const controls = await getEffectiveClientControls(pool, userId);
+    if (!controls.effective.canViewFeeStatements) {
+      throw new FeeError("Fee statements and service agreements are disabled for your profile.", 403);
+    }
+  };
   app.get("/api/fees/summary", feeClient, endpoint(req => service.clientSummary(req.user.id)));
   app.get("/api/accounts/snapshot", feeClient, requireAccountRead, (_req, res, next) => {
     res.set("Cache-Control", "no-store");
     next();
   }, endpoint(req => service.clientAccountSnapshot(req.user.id)));
-  app.get("/api/accounts/:id/fees", feeClient, endpoint(req => service.clientView(req.user.id, positiveId.parse(req.params.id))));
-  app.post("/api/fees/enrollments/:id/accept", feeClient, endpoint(req => service.accept(req.user.id, positiveId.parse(req.params.id), req.body)));
-  app.post("/api/fees/enrollments/:id/end", feeClient, endpoint(req => service.changeState(positiveId.parse(req.params.id), "ended", req.user.id)));
-  app.post("/api/fees/management/:id/accept", feeClient, endpoint(req =>
-    service.acceptManagement(req.user.id,positiveId.parse(req.params.id),req.body)));
-  app.post("/api/fees/management/:id/end", feeClient, endpoint(req =>
-    service.managementState(positiveId.parse(req.params.id),"ended",req.user.id)));
+  app.get("/api/accounts/:id/fees", feeClient, endpoint(async (req) => {
+    await requireFeeStatementsAccess(req.user.id);
+    return service.clientView(req.user.id, positiveId.parse(req.params.id));
+  }));
+  app.post("/api/fees/enrollments/:id/accept", feeClient, endpoint(async (req) => {
+    await requireFeeStatementsAccess(req.user.id);
+    return service.accept(req.user.id, positiveId.parse(req.params.id), req.body);
+  }));
+  app.post("/api/fees/enrollments/:id/end", feeClient, endpoint(async (req) => {
+    await requireFeeStatementsAccess(req.user.id);
+    return service.changeState(positiveId.parse(req.params.id), "ended", req.user.id);
+  }));
+  app.post("/api/fees/management/:id/accept", feeClient, endpoint(async (req) => {
+    await requireFeeStatementsAccess(req.user.id);
+    return service.acceptManagement(req.user.id, positiveId.parse(req.params.id), req.body);
+  }));
+  app.post("/api/fees/management/:id/end", feeClient, endpoint(async (req) => {
+    await requireFeeStatementsAccess(req.user.id);
+    return service.managementState(positiveId.parse(req.params.id), "ended", req.user.id);
+  }));
 
   if (options?.enableAutoEnforcement && hasDatabaseConfig) {
     try {

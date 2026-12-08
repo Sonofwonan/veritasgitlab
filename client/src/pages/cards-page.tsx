@@ -369,6 +369,11 @@ export default function CardsPage() {
                   >
                     {createCardMutation.isPending ? "Generating…" : "Generate Card"}
                   </Button>
+                  {features.maxCardDailyLimit !== null && (
+                    <p className="text-[11px] text-muted-foreground text-center">
+                      New cards are capped at {formatBalance(features.maxCardDailyLimit, currency)} daily spend limit.
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             </div>

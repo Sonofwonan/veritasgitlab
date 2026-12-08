@@ -46,6 +46,8 @@ import {
   Palette,
   FileCheck2,
   Mail,
+  MessageSquare,
+  Unlock,
   ArchiveRestore,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -639,7 +641,9 @@ function AdminDashboard({
     preferences.refreshIntervalSeconds > 0 ? preferences.refreshIntervalSeconds * 1000 : false;
 
   const [clientSearch, setClientSearch] = useState("");
-  const [clientStatusFilter, setClientStatusFilter] = useState<"all" | "active" | "frozen" | "restricted" | "debt">("all");
+  const [clientStatusFilter, setClientStatusFilter] = useState<
+    "all" | "active" | "frozen" | "restricted" | "debt" | "pending_activation" | "no_2fa"
+  >("all");
   const [copiedUserRefId, setCopiedUserRefId] = useState<number | null>(null);
   const [directoryResetResult, setDirectoryResetResult] = useState<ResetLinkResult | null>(null);
   const [directoryResetCopied, setDirectoryResetCopied] = useState(false);
@@ -1310,6 +1314,14 @@ function AdminDashboard({
       if (clientStatusFilter === "frozen" && !u.accountFrozen) return false;
       if (clientStatusFilter === "restricted" && (!u.loginRestricted || u.accountFrozen)) return false;
       if (clientStatusFilter === "debt" && !u.debtClearanceRequired) return false;
+      if (
+        clientStatusFilter === "pending_activation" &&
+        u.initialDepositStatus !== "required" &&
+        u.initialDepositStatus !== "pending_review"
+      ) {
+        return false;
+      }
+      if (clientStatusFilter === "no_2fa" && u.mfaEnabled) return false;
       if (!q) return true;
       return (
         String(u.name || "").toLowerCase().includes(q) ||
@@ -1370,86 +1382,112 @@ function AdminDashboard({
 
   const navGroups: Array<{
     title: string;
-    items: Array<{ id: AdminSection; label: string; icon: any; badge?: number; testId?: string }>;
+    items: Array<{
+      id: AdminSection;
+      label: string;
+      icon: any;
+      badge?: number;
+      testId?: string;
+      accent?: "emerald" | "sky" | "amber" | "rose" | "indigo";
+    }>;
   }> = [
     {
-      title: "Workspace",
+      title: "Operations & Triage",
       items: [
-        { id: "overview", label: "Overview", icon: LayoutDashboard },
-        { id: "users", label: "Client Directory", icon: Users, badge: Array.isArray(allUsers) ? allUsers.length : 0 },
+        { id: "overview", label: "Overview", icon: LayoutDashboard, accent: "emerald" },
+        {
+          id: "notifications",
+          label: "Alerts & Live Chat",
+          icon: Mail,
+          badge: adminChatUnread > 0 ? adminChatUnread : undefined,
+          testId: "tab-admin-notifications",
+          accent: "sky",
+        },
+      ],
+    },
+    {
+      title: "Clients & Onboarding",
+      items: [
+        {
+          id: "users",
+          label: "Client Directory",
+          icon: Users,
+          badge: Array.isArray(allUsers) ? allUsers.length : 0,
+          accent: "emerald",
+        },
         {
           id: "kyc",
           label: "KYC Verification",
           icon: FileCheck2,
           badge: pendingKycCount > 0 ? pendingKycCount : undefined,
           testId: "tab-admin-kyc",
+          accent: "amber",
         },
-        { id: "applications", label: "Applications", icon: FileText, badge: pendingAppsCount > 0 ? pendingAppsCount : undefined },
+        {
+          id: "applications",
+          label: "Applications",
+          icon: FileText,
+          badge: pendingAppsCount > 0 ? pendingAppsCount : undefined,
+          accent: "sky",
+        },
         {
           id: "account-requests",
           label: "Account Requests",
           icon: FolderPlus,
           badge: pendingAccountReqCount > 0 ? pendingAccountReqCount : undefined,
           testId: "tab-admin-account-requests",
+          accent: "emerald",
         },
       ],
     },
     {
-      title: "Money & Custody",
+      title: "Treasury, Custody & Billing",
       items: [
         {
           id: "transactions",
-          label: "Transactions & Approvals",
+          label: "Transactions & Ledger",
           icon: ArrowLeftRight,
           badge: pendingTxCount > 0 ? pendingTxCount : undefined,
           testId: "tab-admin-transactions",
+          accent: "amber",
         },
         {
           id: "inst-transfers",
           label: "Institutional Transfers",
           icon: Building2,
           badge: pendingInstCount > 0 ? pendingInstCount : undefined,
+          accent: "sky",
         },
         {
           id: "wire",
           label: "Wire & Beneficiaries",
           icon: Wallet,
           badge: pendingPayeeCount > 0 ? pendingPayeeCount : undefined,
+          accent: "amber",
         },
         {
           id: "holdings-cards",
           label: "Holdings & Cards",
           icon: CreditCard,
           testId: "tab-admin-holdings-cards",
+          accent: "indigo",
         },
+        { id: "fees", label: "Service & Mgmt Fees", icon: DollarSign, accent: "amber" },
+        { id: "historical-balances", label: "Historical Balances", icon: History, accent: "sky" },
       ],
     },
     {
-      title: "Billing & Security",
+      title: "Security & Platform",
       items: [
-        { id: "fees", label: "Service & Mgmt Fees", icon: DollarSign },
-        { id: "historical-balances", label: "Historical Balances", icon: History },
-        { id: "security", label: "Security & Audit", icon: LifeBuoy },
-      ],
-    },
-    {
-      title: "System Controls",
-      items: [
-        {
-          id: "notifications",
-          label: "Messaging & Live Chat",
-          icon: Mail,
-          badge: adminChatUnread > 0 ? adminChatUnread : undefined,
-          testId: "tab-admin-notifications",
-        },
-        { id: "platform", label: "Platform & UI Controls", icon: Sliders, testId: "tab-admin-platform" },
-        { id: "admin-settings", label: "Admin Settings", icon: Settings, testId: "tab-admin-settings" },
+        { id: "security", label: "Security, Recovery & Audit", icon: LifeBuoy, accent: "rose" },
+        { id: "platform", label: "Platform & UI Controls", icon: Sliders, testId: "tab-admin-platform", accent: "indigo" },
+        { id: "admin-settings", label: "Admin Settings", icon: Settings, testId: "tab-admin-settings", accent: "emerald" },
       ],
     },
   ];
 
   const sectionLabels: Record<AdminSection, string> = {
-    overview: "Operations Overview",
+    overview: "Operations Command Center",
     users: "Client Directory",
     kyc: "Self-Hosted KYC & Identity Verification",
     applications: "Account Applications",
@@ -1461,7 +1499,7 @@ function AdminDashboard({
     fees: "Service & Management Fees",
     "historical-balances": "Historical Balances",
     security: "Security, Compliance Audit & 2FA Recovery",
-    notifications: "Messaging, Live Client Chat & Notifications",
+    notifications: "Alerts, Live Client Chat & Notifications",
     platform: "Platform & Client UI Controls",
     "admin-settings": "Administrator Settings & Themes",
   };
@@ -1499,6 +1537,17 @@ function AdminDashboard({
                 {group.items.map(item => {
                   const Icon = item.icon;
                   const active = activeSection === item.id;
+                  const iconColor = active
+                    ? "text-emerald-400"
+                    : item.accent === "amber"
+                      ? "text-amber-300"
+                      : item.accent === "sky"
+                        ? "text-sky-300"
+                        : item.accent === "rose"
+                          ? "text-rose-300"
+                          : item.accent === "indigo"
+                            ? "text-indigo-300"
+                            : "text-emerald-300";
                   return (
                     <button
                       key={item.id}
@@ -1508,17 +1557,23 @@ function AdminDashboard({
                       className={`w-full flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
                         active
                           ? "bg-emerald-500/10 text-white border border-emerald-500/30"
-                          : "text-slate-400 hover:bg-[#0E1623] hover:text-slate-100 border border-transparent"
+                          : "text-slate-300 hover:bg-[#0E1623] hover:text-white border border-transparent"
                       }`}
                     >
                       <span className="flex items-center gap-2.5 truncate">
-                        <Icon className={`h-4 w-4 shrink-0 ${active ? "text-emerald-400" : "text-slate-400"}`} />
+                        <Icon className={`h-4 w-4 shrink-0 ${iconColor}`} />
                         <span className="truncate">{item.label}</span>
                       </span>
                       {item.badge !== undefined && (
                         <span
                           className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded ${
-                            active ? "bg-emerald-500/20 text-emerald-300" : "bg-[#0E1623] text-slate-300 border border-[#1E293B]"
+                            active
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : item.accent === "amber"
+                                ? "bg-amber-500/20 text-amber-200 border border-amber-500/30"
+                                : item.accent === "sky"
+                                  ? "bg-sky-500/20 text-sky-200 border border-sky-500/30"
+                                  : "bg-[#0E1623] text-slate-200 border border-[#1E293B]"
                           }`}
                         >
                           {item.badge}
@@ -2140,9 +2195,14 @@ function AdminDashboard({
           {/* ── VIEW 1: OPERATIONS COMMAND CENTER OVERVIEW ── */}
           {activeSection === "overview" && (() => {
             const usersList = Array.isArray(allUsers) ? allUsers : [];
-            const frozenOrRestrictedCount = usersList.filter(
-              (u: any) => Boolean(u.accountFrozen || u.loginRestricted),
+            const frozenClientsCount = usersList.filter((u: any) => Boolean(u.accountFrozen)).length;
+            const restrictedClientsCount = usersList.filter((u: any) => Boolean(u.loginRestricted && !u.accountFrozen)).length;
+            const debtHoldCount = usersList.filter((u: any) => Boolean(u.debtClearanceRequired)).length;
+            const awaitingActivationCount = usersList.filter(
+              (u: any) => u.initialDepositStatus === "required" || u.initialDepositStatus === "pending_review",
             ).length;
+            const noMfaCount = usersList.filter((u: any) => !u.mfaEnabled).length;
+            const frozenOrRestrictedCount = frozenClientsCount + restrictedClientsCount;
             const totalPendingReviews =
               pendingKycCount + pendingAppsCount + pendingAccountReqCount + pendingTxCount + pendingInstCount + pendingPayeeCount;
             const mfaProtectedCount = usersList.filter((u: any) => Boolean(u.mfaEnabled)).length;
@@ -2227,27 +2287,103 @@ function AdminDashboard({
                 </div>
               </div>
 
-              {/* Top Operations & Risk KPI Strip (6 Cards) */}
+              {/* Top Operations & Risk KPI Strip (6 Multi-Colored Cards) */}
               <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
                 {[
-                  { label: "Total Clients", value: statsLoading ? "—" : stats?.userCount ?? usersList.length, icon: Users, tone: "text-white" },
-                  { label: "Total Cash (CAD)", value: statsLoading ? "—" : fmt(stats?.totalAssets ?? 0), icon: Wallet, tone: "text-sky-300" },
-                  { label: "Completed Volume", value: statsLoading ? "—" : fmt(stats?.totalVolume ?? 0), icon: DollarSign, tone: "text-emerald-300" },
-                  { label: "Pending Review", value: totalPendingReviews, icon: Clock, tone: totalPendingReviews > 0 ? "text-amber-300" : "text-white" },
-                  { label: "Frozen / Restricted", value: frozenOrRestrictedCount, icon: ShieldAlert, tone: frozenOrRestrictedCount > 0 ? "text-rose-400" : "text-white" },
-                  { label: "2FA Enrolled", value: `${mfaProtectedCount}/${usersList.length || 0}`, icon: ShieldCheck, tone: "text-emerald-300" },
+                  {
+                    label: "Total Clients",
+                    value: statsLoading ? "—" : stats?.userCount ?? usersList.length,
+                    icon: Users,
+                    tone: "text-white",
+                    iconTone: "text-indigo-400",
+                    borderAccent: "border-t-2 border-t-indigo-500/70",
+                  },
+                  {
+                    label: "Total Cash (CAD)",
+                    value: statsLoading ? "—" : fmt(stats?.totalAssets ?? 0),
+                    icon: Wallet,
+                    tone: "text-sky-300",
+                    iconTone: "text-sky-400",
+                    borderAccent: "border-t-2 border-t-sky-500/70",
+                  },
+                  {
+                    label: "Completed Volume",
+                    value: statsLoading ? "—" : fmt(stats?.totalVolume ?? 0),
+                    icon: DollarSign,
+                    tone: "text-emerald-300",
+                    iconTone: "text-emerald-400",
+                    borderAccent: "border-t-2 border-t-emerald-500/70",
+                  },
+                  {
+                    label: "Pending Review",
+                    value: totalPendingReviews,
+                    icon: Clock,
+                    tone: totalPendingReviews > 0 ? "text-amber-300" : "text-white",
+                    iconTone: "text-amber-400",
+                    borderAccent: "border-t-2 border-t-amber-500/70",
+                  },
+                  {
+                    label: "Frozen / Restricted",
+                    value: frozenOrRestrictedCount,
+                    icon: ShieldAlert,
+                    tone: frozenOrRestrictedCount > 0 ? "text-rose-400" : "text-white",
+                    iconTone: "text-rose-400",
+                    borderAccent: "border-t-2 border-t-rose-500/70",
+                  },
+                  {
+                    label: "2FA Enrolled",
+                    value: `${mfaProtectedCount}/${usersList.length || 0}`,
+                    icon: ShieldCheck,
+                    tone: "text-emerald-300",
+                    iconTone: "text-emerald-400",
+                    borderAccent: "border-t-2 border-t-emerald-500/70",
+                  },
                 ].map(metric => {
                   const Icon = metric.icon;
                   return (
-                    <div key={metric.label} className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
+                    <div key={metric.label} className={`rounded-lg border border-[#1E293B] bg-[#0E1623] p-4 ${metric.borderAccent}`}>
                       <div className="flex items-center justify-between text-slate-400">
                         <span className="text-[11px] font-medium uppercase tracking-wider">{metric.label}</span>
-                        <Icon className="h-4 w-4 text-slate-500" />
+                        <Icon className={`h-4 w-4 ${metric.iconTone}`} />
                       </div>
                       <p className={`mt-2 font-mono text-xl font-semibold tabular-nums ${metric.tone}`}>{metric.value}</p>
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Client Risk & Operational Triage Shortcuts */}
+              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs">
+                  <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
+                  <span className="font-semibold text-white">Client Risk &amp; Onboarding Triage</span>
+                  <span className="text-slate-400 hidden sm:inline">— jump straight to filtered client cohorts:</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {(
+                    [
+                      { id: "frozen" as const, label: "Frozen", count: frozenClientsCount, cls: "border-sky-500/40 bg-sky-950/20 text-sky-300 hover:bg-sky-900/30" },
+                      { id: "restricted" as const, label: "Restricted Login", count: restrictedClientsCount, cls: "border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-900/30" },
+                      { id: "debt" as const, label: "Debt Hold", count: debtHoldCount, cls: "border-amber-500/40 bg-amber-950/20 text-amber-300 hover:bg-amber-900/30" },
+                      { id: "pending_activation" as const, label: "Awaiting Activation", count: awaitingActivationCount, cls: "border-violet-500/40 bg-violet-950/20 text-violet-300 hover:bg-violet-900/30" },
+                      { id: "no_2fa" as const, label: "2FA Not Enrolled", count: noMfaCount, cls: "border-slate-700 bg-slate-900/60 text-slate-300 hover:text-white" },
+                    ]
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => {
+                        setClientStatusFilter(pill.id);
+                        navigateSection("users");
+                      }}
+                      data-testid={`triage-shortcut-${pill.id}`}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${pill.cls}`}
+                    >
+                      <span>{pill.label}</span>
+                      <span className="font-mono font-semibold tabular-nums">{pill.count}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Unified Pending Approvals Queue + Summary Breakdown */}
@@ -2496,14 +2632,29 @@ function AdminDashboard({
                             )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => openClientProfile(u.id)}
-                              className="h-7 text-xs text-slate-300 hover:text-white"
-                            >
-                              Control Center <ChevronRight className="ml-1 h-3.5 w-3.5" />
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setNotifyTargetUserId(u.id);
+                                  setNotifyDefaultTab("chat");
+                                  setSelectedClientId(null);
+                                  setActiveSection("notifications");
+                                }}
+                                className="h-7 px-2 text-xs text-sky-300 hover:text-sky-200"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5 mr-1" /> Chat
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => openClientProfile(u.id)}
+                                className="h-7 text-xs text-slate-300 hover:text-white"
+                              >
+                                Control Center <ChevronRight className="ml-1 h-3.5 w-3.5" />
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -2724,6 +2875,8 @@ function AdminDashboard({
                         { id: "frozen", label: "Frozen" },
                         { id: "restricted", label: "Restricted" },
                         { id: "debt", label: "Debt Hold" },
+                        { id: "pending_activation", label: "Awaiting Activation" },
+                        { id: "no_2fa", label: "2FA Off" },
                       ] as const
                     ).map(filter => (
                       <button
@@ -2915,6 +3068,37 @@ function AdminDashboard({
                               onClick={() => setCurrencyClient(u)}
                             >
                               Display &amp; Accounts
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={freezeUserMutation.isPending}
+                              onClick={() => {
+                                if (u.accountFrozen) {
+                                  freezeUserMutation.mutate({ id: u.id, frozen: false });
+                                } else {
+                                  setFreezeDialog({ user: u });
+                                  setFreezeReason("");
+                                }
+                              }}
+                              className="h-8 border-sky-500/40 text-sky-300 hover:bg-sky-500/10 text-xs whitespace-nowrap shrink-0"
+                            >
+                              {u.accountFrozen ? <Unlock className="mr-1.5 h-3.5 w-3.5" /> : <Snowflake className="mr-1.5 h-3.5 w-3.5" />}
+                              {u.accountFrozen ? "Unfreeze" : "Freeze"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setNotifyTargetUserId(u.id);
+                                setNotifyDefaultTab("chat");
+                                setSelectedClientId(null);
+                                setActiveSection("notifications");
+                              }}
+                              className="h-8 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/10 text-xs whitespace-nowrap shrink-0"
+                            >
+                              <MessageSquare className="mr-1.5 h-3.5 w-3.5" />
+                              Chat
                             </Button>
                             {u.debtClearanceRequired && (
                               <Button

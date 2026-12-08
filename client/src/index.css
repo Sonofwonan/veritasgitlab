@@ -791,6 +791,11 @@ html[data-admin-portal-theme="obsidian"] {
   --adm-accent-border: rgba(16, 185, 129, 0.32);
   --adm-accent-text: #34d399;
   --adm-gold: #c6a15b;
+  --adm-status-emerald: #6ee7b7;
+  --adm-status-amber: #fcd34d;
+  --adm-status-red: #fda4af;
+  --adm-status-sky: #7dd3fc;
+  --adm-status-neutral: #cbd5e1;
 }
 
 .admin-themed[data-admin-theme="classical"],
@@ -799,40 +804,59 @@ html[data-admin-portal-theme="classical"] {
   --adm-surface: #ffffff;
   --adm-surface-alt: #faf8f4;
   --adm-input: #ffffff;
-  --adm-border: #e2dcd0;
+  --adm-border: #dcd4c6;
   --adm-sidebar: #003b73;
-  --adm-sidebar-border: rgba(255, 255, 255, 0.16);
-  --adm-sidebar-surface: rgba(255, 255, 255, 0.1);
+  --adm-sidebar-border: rgba(255, 255, 255, 0.18);
+  --adm-sidebar-surface: rgba(255, 255, 255, 0.12);
   --adm-text: #0b2545;
-  --adm-text-secondary: #334155;
-  --adm-text-muted: #645e53;
+  --adm-text-secondary: #1e3a5f;
+  --adm-text-muted: #575249;
   --adm-accent: #c24d24;
   --adm-accent-hover: #a83e1a;
   --adm-accent-soft: rgba(194, 77, 36, 0.1);
-  --adm-accent-border: rgba(194, 77, 36, 0.35);
+  --adm-accent-border: rgba(194, 77, 36, 0.38);
   --adm-accent-text: #a83e1a;
   --adm-gold: #f6d59e;
+  --adm-status-emerald: #047857;
+  --adm-status-amber: #b45309;
+  --adm-status-red: #be123c;
+  --adm-status-sky: #0369a1;
+  --adm-status-neutral: #334155;
 }
 
 .admin-themed[data-admin-theme="emerald"],
 html[data-admin-portal-theme="emerald"] {
-  --adm-canvas: #f6f7f8;
+  --adm-canvas: #f3f6f4;
   --adm-surface: #ffffff;
-  --adm-surface-alt: #f8fafc;
+  --adm-surface-alt: #f8faf9;
   --adm-input: #ffffff;
-  --adm-border: #e2e8f0;
+  --adm-border: #d5e0da;
   --adm-sidebar: #0b2218;
-  --adm-sidebar-border: rgba(255, 255, 255, 0.14);
-  --adm-sidebar-surface: rgba(255, 255, 255, 0.08);
+  --adm-sidebar-border: rgba(255, 255, 255, 0.16);
+  --adm-sidebar-surface: rgba(255, 255, 255, 0.1);
   --adm-text: #0f172a;
-  --adm-text-secondary: #334155;
-  --adm-text-muted: #64748b;
-  --adm-accent: #0b2218;
-  --adm-accent-hover: #133526;
-  --adm-accent-soft: rgba(11, 34, 24, 0.08);
-  --adm-accent-border: rgba(11, 34, 24, 0.28);
+  --adm-text-secondary: #1e293b;
+  --adm-text-muted: #475569;
+  --adm-accent: #0f5132;
+  --adm-accent-hover: #146c43;
+  --adm-accent-soft: rgba(15, 81, 50, 0.08);
+  --adm-accent-border: rgba(15, 81, 50, 0.32);
   --adm-accent-text: #0f5132;
   --adm-gold: #c6a15b;
+  --adm-status-emerald: #047857;
+  --adm-status-amber: #b45309;
+  --adm-status-red: #be123c;
+  --adm-status-sky: #0369a1;
+  --adm-status-neutral: #334155;
+}
+
+/* Sidebar is always dark across all 3 themes */
+[data-admin-sidebar="true"] {
+  --adm-status-emerald: #6ee7b7;
+  --adm-status-amber: #fcd34d;
+  --adm-status-red: #fda4af;
+  --adm-status-sky: #7dd3fc;
+  --adm-status-neutral: #e2e8f0;
 }
 
 /* Base layout + compact table density */
@@ -880,7 +904,7 @@ html[data-admin-portal-theme="obsidian"] [role="dialog"] select option {
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-400,
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-500 {
-  color: rgba(255, 255, 255, 0.78) !important;
+  color: rgba(255, 255, 255, 0.8) !important;
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .text-slate-200,
@@ -902,13 +926,19 @@ html[data-admin-portal-theme="obsidian"] [role="dialog"] select option {
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-sidebar="true"] .hover\:bg-\[\#0E1623\]:hover {
-  background-color: rgba(255, 255, 255, 0.12) !important;
+  background-color: rgba(255, 255, 255, 0.14) !important;
 }
 
-/* Non-sidebar main workspace + portals + alertdialogs */
+/* Non-sidebar main workspace + portals + alertdialogs + Radix poppers */
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"],
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]) {
   color: var(--adm-text);
+}
+
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) [data-radix-popper-content-wrapper] > * {
+  background-color: var(--adm-surface) !important;
+  border-color: var(--adm-border) !important;
+  color: var(--adm-text) !important;
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
@@ -922,17 +952,20 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .bg-slate-800\/60,
   .bg-slate-700
 ),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]):is(
+  .bg-\[\#0E1623\],
+  .bg-slate-900,
+  .bg-slate-950,
+  .bg-slate-800
+),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
-  &.bg-\[\#0E1623\],
-  &.bg-slate-900,
-  &.bg-slate-800,
   .bg-\[\#0E1623\],
   .bg-slate-900,
   .bg-slate-800,
   .bg-slate-700
 ) {
   background-color: var(--adm-surface) !important;
-  color: var(--adm-text);
+  color: var(--adm-text) !important;
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
@@ -940,6 +973,7 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .bg-\[\#080D15\]\/40,
   .bg-\[\#080D15\]\/60,
   .bg-\[\#080D15\]\/70,
+  .bg-\[\#0B121D\],
   .bg-slate-950\/90,
   .bg-slate-950\/80,
   .bg-slate-950\/70,
@@ -952,6 +986,7 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .bg-slate-900\/50,
   .bg-slate-900\/40,
   .bg-slate-900\/30,
+  .bg-slate-900\/20,
   .bg-slate-800\/50,
   .bg-slate-800\/40,
   .bg-slate-800\/30,
@@ -967,11 +1002,13 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
   .bg-\[\#080D15\],
+  .bg-\[\#0B121D\],
   .bg-slate-950,
   .bg-slate-950\/60,
   .bg-slate-950\/50,
   .bg-slate-900\/60,
   .bg-slate-900\/50,
+  .bg-slate-900\/30,
   .bg-slate-800\/50,
   .bg-slate-800\/40,
   .bg-slate-800\/30,
@@ -996,6 +1033,8 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
   .bg-emerald-950\/40,
   .bg-emerald-950\/30,
+  .bg-emerald-950\/25,
+  .bg-emerald-950\/20,
   .bg-emerald-900\/40,
   .bg-emerald-600\/20,
   .bg-emerald-500\/20,
@@ -1012,13 +1051,16 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .bg-amber-950\/30,
   .bg-amber-950\/20,
   .bg-amber-900\/40,
+  .bg-amber-500\/20,
   .bg-amber-500\/10,
   .bg-amber-400\/10
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
   .bg-amber-950\/40,
   .bg-amber-950\/30,
+  .bg-amber-950\/20,
   .bg-amber-900\/40,
+  .bg-amber-500\/20,
   .bg-amber-500\/10,
   .bg-amber-400\/10
 ) {
@@ -1027,19 +1069,25 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
   .bg-rose-950\/40,
+  .bg-rose-950\/35,
   .bg-rose-950\/30,
+  .bg-rose-950\/25,
   .bg-rose-950\/20,
   .bg-rose-950\/10,
   .bg-red-950\/40,
   .bg-red-950\/30,
+  .bg-rose-500\/20,
   .bg-rose-500\/10,
   .bg-red-500\/10,
   .bg-red-400\/10
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
+  .bg-rose-950\/35,
   .bg-rose-950\/30,
+  .bg-rose-950\/20,
   .bg-rose-950\/10,
   .bg-red-950\/30,
+  .bg-rose-500\/20,
   .bg-rose-500\/10,
   .bg-red-500\/10,
   .bg-red-400\/10
@@ -1049,37 +1097,61 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
   .bg-sky-950\/40,
+  .bg-sky-950\/35,
   .bg-sky-950\/30,
+  .bg-sky-950\/20,
   .bg-sky-950\/15,
-  .bg-sky-500\/10,
-  .bg-indigo-950\/40,
-  .bg-indigo-500\/10,
-  .bg-violet-950\/40,
-  .bg-violet-500\/10
+  .bg-sky-500\/20,
+  .bg-sky-500\/10
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
+  .bg-sky-950\/35,
   .bg-sky-950\/30,
   .bg-sky-950\/15,
-  .bg-sky-500\/10,
-  .bg-indigo-500\/10
+  .bg-sky-500\/20,
+  .bg-sky-500\/10
 ) {
   background-color: #f0f9ff !important;
 }
 
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .bg-indigo-950\/40,
+  .bg-indigo-950\/25,
+  .bg-indigo-500\/10,
+  .bg-violet-950\/40,
+  .bg-violet-950\/20,
+  .bg-violet-500\/10
+),
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
+  .bg-indigo-950\/25,
+  .bg-indigo-500\/10,
+  .bg-violet-950\/20,
+  .bg-violet-500\/10
+) {
+  background-color: #eef2ff !important;
+}
+
 /* Inputs, textareas, and native selects on light themes */
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
-  input:not([type="checkbox"]):not([type="radio"]),
+  input:not([type="checkbox"]):not([type="radio"]):not(.vw-input),
   select,
   textarea
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
-  input:not([type="checkbox"]):not([type="radio"]),
+  input:not([type="checkbox"]):not([type="radio"]):not(.vw-input),
   select,
   textarea
 ) {
   background-color: var(--adm-input) !important;
   color: var(--adm-text) !important;
   border-color: var(--adm-border);
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] input.vw-input,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) input.vw-input {
+  background-color: transparent !important;
+  color: var(--adm-text) !important;
+  border-bottom-color: var(--adm-border) !important;
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] select option,
@@ -1152,9 +1224,10 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .text-white,
   .text-white\/90,
   .text-white\/80,
+  .text-white\/75,
   .text-slate-100
 ),
-html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(.text-white, .text-white\/90, .text-slate-100) {
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(.text-white, .text-white\/90, .text-white\/80, .text-white\/75, .text-slate-100) {
   color: var(--adm-text) !important;
 }
 
@@ -1170,11 +1243,13 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .text-slate-400,
   .text-slate-500,
   .text-slate-600,
-  .text-white\/40,
+  .text-white\/70,
   .text-white\/60,
-  .text-white\/70
+  .text-white\/50,
+  .text-white\/40,
+  .text-white\/30
 ),
-html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(.text-slate-400, .text-slate-500, .text-slate-600) {
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(.text-slate-400, .text-slate-500, .text-slate-600, .text-white\/70, .text-white\/60, .text-white\/50, .text-white\/40, .text-white\/30) {
   color: var(--adm-text-muted) !important;
 }
 
@@ -1184,7 +1259,7 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   opacity: 0.78;
 }
 
-/* Preserve white text on solid accent / status buttons and inside primary switches */
+/* Preserve white text ONLY on SOLID-fill accent/status buttons (never outline/tinted buttons) */
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
   .bg-emerald-600,
   .bg-emerald-500,
@@ -1203,41 +1278,78 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   background-color: var(--adm-accent-hover) !important;
 }
 
+/* Solid-fill colored buttons + outgoing admin chat bubble stay high-contrast white text */
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
-  button[class*="bg-rose-"],
-  button[class*="bg-red-"],
-  button[class*="bg-amber-"],
-  button[class*="bg-sky-"],
-  button[class*="bg-indigo-"],
-  button[class*="bg-emerald-"],
-  .bg-emerald-600 span
+  button.bg-emerald-600,
+  button.bg-emerald-500,
+  button.bg-emerald-700,
+  button.bg-rose-600,
+  button.bg-rose-500,
+  button.bg-red-600,
+  button.bg-red-500,
+  button.bg-amber-600,
+  button.bg-amber-600\/80,
+  button.bg-sky-600,
+  button.bg-sky-500,
+  button.bg-indigo-600,
+  button.bg-indigo-500,
+  button.bg-emerald-600 span,
+  button.bg-rose-600 span,
+  button.bg-sky-600 span,
+  button.bg-amber-600 span,
+  .bg-emerald-700\/90
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
-  button[class*="bg-rose-"],
-  button[class*="bg-red-"],
-  button[class*="bg-amber-"],
-  button[class*="bg-sky-"],
-  button[class*="bg-emerald-"],
-  .bg-emerald-600 span
+  button.bg-emerald-600,
+  button.bg-emerald-500,
+  button.bg-rose-600,
+  button.bg-red-600,
+  button.bg-amber-600,
+  button.bg-sky-600,
+  button.bg-indigo-600,
+  button.bg-emerald-600 span,
+  button.bg-rose-600 span,
+  button.bg-amber-600 span
 ) {
   color: #ffffff !important;
 }
 
-/* Accents & high-contrast status tones on light surfaces */
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-emerald-700\/90 {
+  background-color: #047857 !important;
+  border-color: #065f46 !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-emerald-700\/90 :is(.text-emerald-100\/80, .text-emerald-100\/75) {
+  color: #d1fae5 !important;
+}
+
+/* Preserve dark ink on bright bg-amber-500 buttons (e.g. Service & Mgmt Fees) */
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] button.bg-amber-500,
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .bg-amber-500.text-slate-950 {
+  background-color: #f59e0b !important;
+  color: #0f172a !important;
+}
+
+/* Multi-colored semantic typography on light themes */
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .text-emerald-100,
   .text-emerald-200,
   .text-emerald-300,
-  .text-emerald-400,
-  .text-primary
+  .text-emerald-400
 ),
-html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(.text-emerald-200, .text-emerald-300, .text-emerald-400, .text-primary) {
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(.text-emerald-100, .text-emerald-200, .text-emerald-300, .text-emerald-400) {
+  color: #047857 !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .text-primary,
+html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) .text-primary {
   color: var(--adm-accent-text) !important;
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .border-emerald-500,
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .border-emerald-500\/30,
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .border-emerald-500\/40 {
-  border-color: var(--adm-accent-border) !important;
+  border-color: rgba(4, 120, 87, 0.42) !important;
 }
 
 .admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
@@ -1301,14 +1413,16 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   .text-violet-300,
   .text-violet-400,
   .text-indigo-200,
-  .text-indigo-300
+  .text-indigo-300,
+  .text-indigo-400
 ),
 html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald"]) :is([role="dialog"], [role="alertdialog"]) :is(
   .text-violet-200,
   .text-violet-300,
   .text-violet-400,
   .text-indigo-200,
-  .text-indigo-300
+  .text-indigo-300,
+  .text-indigo-400
 ) {
   color: #4338ca !important;
 }
@@ -1324,8 +1438,31 @@ html:is([data-admin-portal-theme="classical"], [data-admin-portal-theme="emerald
   background-color: var(--adm-surface-alt) !important;
 }
 
-.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .hover\:text-white:hover {
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .hover\:text-white:hover,
+  .hover\:text-slate-100:hover,
+  .hover\:text-slate-200:hover
+) {
   color: var(--adm-text) !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] .hover\:text-emerald-300:hover {
+  color: #047857 !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .hover\:text-sky-200:hover,
+  .hover\:text-sky-300:hover
+) {
+  color: #0369a1 !important;
+}
+
+.admin-themed:is([data-admin-theme="classical"], [data-admin-theme="emerald"]) [data-admin-main="true"] :is(
+  .hover\:text-rose-200:hover,
+  .hover\:text-rose-300:hover,
+  .hover\:text-rose-400:hover
+) {
+  color: #9f1239 !important;
 }
 
 /* ── Client Portal Font Size Scaling (Admin default + optional client override) ── */

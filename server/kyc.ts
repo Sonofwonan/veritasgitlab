@@ -423,7 +423,7 @@ export function registerKycRoutes(
     const user = req.user as User;
     try {
       const controls = await getEffectiveClientControls(pool, user.id);
-      if (!controls.effective.canEditKyc) {
+      if (!controls.effective.canUploadKycDocuments) {
         return res.status(403).json({ message: "KYC document uploads are currently locked by your administrator." });
       }
       const input = kycDocumentUploadSchema.parse(req.body);
@@ -526,7 +526,7 @@ export function registerKycRoutes(
     const user = req.user as User;
     try {
       const controls = await getEffectiveClientControls(pool, user.id);
-      if (!controls.effective.canEditKyc) {
+      if (!controls.effective.canUploadKycDocuments) {
         return res.status(403).json({ message: "KYC document changes are currently locked by your administrator." });
       }
       if (!hasDatabaseConfig) {

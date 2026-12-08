@@ -352,6 +352,7 @@ export default function AccountDetailPage() {
         </Card>
         )}
 
+        {features.canViewFeeStatements && (
         <section className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg p-5 sm:p-6 shadow-xs" aria-labelledby="account-services-heading">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
@@ -375,6 +376,7 @@ export default function AccountDetailPage() {
             {servicesOpen && <ClientFees accountId={accountId} cashBalance={account.balance} />}
           </div>
         </section>
+        )}
       </div>
     </LayoutShell>
   );

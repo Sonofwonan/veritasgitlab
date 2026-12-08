@@ -21,7 +21,7 @@ import { db, hasDatabaseConfig } from "./db";
 import { digest } from "./security/crypto";
 import { isTrustedOrigin } from "./security/origins";
 import { audit, recordComplianceAudit } from "./security/store";
-import { getMemoryUsersForAdmin } from "./admin-controls";
+import { getEffectiveClientControls, getMemoryUsersForAdmin } from "./admin-controls";
 import {
   ChatAiUnavailableError,
   generateClientChatAiReply,
@@ -533,17 +533,22 @@ export function registerChatRoutes(
     res.set("Cache-Control", "no-store");
     const userId = (req.user as User).id;
     try {
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canUseLiveChat) {
+        return res.status(403).json({ message: "Live support chat is disabled for your profile." });
+      }
       const [messages, session] = await Promise.all([
         listMessagesForUser(pool, userId),
         getChatSession(pool, userId),
       ]);
+      const aiAllowed = Boolean(controls.effective.canUseAiAssistant && isChatAiConfigured());
       const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByClientAt).length;
       return res.json({
         messages,
         unreadCount,
-        mode: session.mode,
+        mode: controls.effective.canUseAiAssistant ? session.mode : "support",
         escalatedAt: session.escalatedAt,
-        aiAvailable: isChatAiConfigured(),
+        aiAvailable: aiAllowed,
       });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to load chat messages" });
@@ -553,14 +558,23 @@ export function registerChatRoutes(
   app.post("/api/chat/messages", requireAuth, async (req, res) => {
     try {
       const user = req.user as User;
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canUseLiveChat) {
+        return res.status(403).json({ message: "Live support chat is disabled for your profile." });
+      }
+      const aiAllowed = Boolean(controls.effective.canUseAiAssistant && isChatAiConfigured());
       const { message, mode: requestedMode } = sendChatMessageSchema.parse(req.body);
       let session = await getChatSession(pool, user.id);
 
-      const effectiveMode: ChatSessionMode = requestedMode ?? session.mode;
-      if (requestedMode && requestedMode !== session.mode && (requestedMode !== "ai" || isChatAiConfigured())) {
+      const safeRequestedMode: ChatSessionMode | undefined =
+        !controls.effective.canUseAiAssistant && requestedMode === "ai" ? "support" : requestedMode;
+      const effectiveMode: ChatSessionMode = controls.effective.canUseAiAssistant
+        ? (safeRequestedMode ?? session.mode)
+        : "support";
+      if (safeRequestedMode && safeRequestedMode !== session.mode && (safeRequestedMode !== "ai" || aiAllowed)) {
         const nextEscalatedAt =
-          requestedMode === "support" ? session.escalatedAt || new Date().toISOString() : null;
-        session = await setChatSessionMode(pool, user.id, requestedMode, nextEscalatedAt);
+          safeRequestedMode === "support" ? session.escalatedAt || new Date().toISOString() : null;
+        session = await setChatSessionMode(pool, user.id, safeRequestedMode, nextEscalatedAt);
         broadcastChatEvent(user.id, {
           type: "chat:mode",
           userId: user.id,
@@ -690,9 +704,9 @@ export function registerChatRoutes(
       return res.status(201).json({
         message: clientRecord,
         assistantMessage: null,
-        mode: session.mode,
+        mode: controls.effective.canUseAiAssistant ? session.mode : "support",
         escalatedAt: session.escalatedAt,
-        aiAvailable: isChatAiConfigured(),
+        aiAvailable: aiAllowed,
       });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
@@ -705,6 +719,12 @@ export function registerChatRoutes(
   app.post("/api/chat/retry-ai", requireAuth, async (req, res) => {
     const user = req.user as User;
     try {
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canUseLiveChat || !controls.effective.canUseAiAssistant) {
+        return res.status(403).json({
+          message: "AI assistant is disabled for your profile. Continue chatting directly with Veritas Support.",
+        });
+      }
       let session = await getChatSession(pool, user.id);
       if (session.mode !== "ai" && isChatAiConfigured()) {
         session = await setChatSessionMode(pool, user.id, "ai", null);
@@ -825,6 +845,10 @@ export function registerChatRoutes(
   app.post("/api/chat/escalate", requireAuth, async (req, res) => {
     try {
       const user = req.user as User;
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canUseLiveChat) {
+        return res.status(403).json({ message: "Live support chat is disabled for your profile." });
+      }
       const { note } = escalateChatSchema.parse(req.body ?? {});
       const nowIso = new Date().toISOString();
       const session = await setChatSessionMode(pool, user.id, "support", nowIso);
@@ -876,12 +900,18 @@ export function registerChatRoutes(
 
   app.post("/api/chat/ai-mode", requireAuth, async (req, res) => {
     const userId = (req.user as User).id;
-    if (!isChatAiConfigured()) {
-      return res.status(503).json({
-        message: "Veritas Bot is temporarily unavailable. Continue chatting directly with Veritas Support.",
-      });
-    }
     try {
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canUseLiveChat || !controls.effective.canUseAiAssistant) {
+        return res.status(403).json({
+          message: "Veritas Bot is disabled for your profile. Continue chatting directly with Veritas Support.",
+        });
+      }
+      if (!isChatAiConfigured()) {
+        return res.status(503).json({
+          message: "Veritas Bot is temporarily unavailable. Continue chatting directly with Veritas Support.",
+        });
+      }
       const session = await setChatSessionMode(pool, userId, "ai", null);
       broadcastChatEvent(userId, {
         type: "chat:mode",
@@ -898,6 +928,10 @@ export function registerChatRoutes(
   app.post("/api/chat/read", requireAuth, async (req, res) => {
     const userId = (req.user as User).id;
     try {
+      const controls = await getEffectiveClientControls(pool, userId);
+      if (!controls.effective.canUseLiveChat) {
+        return res.status(403).json({ message: "Live support chat is disabled for your profile." });
+      }
       const readAt = await markThreadRead(pool, userId, "client");
       broadcastChatEvent(userId, { type: "chat:read", userId, readerRole: "client", readAt });
       return res.json({ ok: true, readAt });
