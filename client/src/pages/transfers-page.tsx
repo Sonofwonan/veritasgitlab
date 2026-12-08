@@ -58,7 +58,7 @@ import {
 } from "@shared/balance-currency";
 import { destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel, ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
-import { getBeneficiaryFieldHints, validateBeneficiaryDetails, validateEntityName, validatePositiveAmount } from "@shared/banking-validation";
+import { formatBankingAmountOnBlur, getBeneficiaryFieldHints, validateBeneficiaryDetails, validateEntityName, validatePositiveAmount } from "@shared/banking-validation";
 
 type TransferTab = "wire" | "deposit" | "internal" | "institutional";
 
@@ -457,11 +457,12 @@ export default function TransfersPage() {
       });
       return;
     }
+    setWireAmount(amtCheck.formatted);
     try {
       const created = await paymentMutation.mutateAsync({
         fromAccountId: Number(wireSourceId),
         payeeId: Number(wirePayeeId),
-        amount: wireAmount.trim(),
+        amount: amtCheck.canonical,
         wireType,
         targetCurrency: wireType === "domestic" ? wireSourceCurrency : wireTargetCurrency,
         reference: wireReference.trim() || undefined,
@@ -515,11 +516,12 @@ export default function TransfersPage() {
       });
       return;
     }
+    setDepositAmount(amtCheck.formatted);
     try {
       await transferMutation.mutateAsync({
         fromAccountId: -1,
         toAccountId: Number(targetId),
-        amount: depositAmount.trim(),
+        amount: amtCheck.canonical,
         fundingMethod: depositMethod,
         senderBankName: bankCheck.normalized,
         senderReference: depositReference.trim() || undefined,
@@ -570,11 +572,12 @@ export default function TransfersPage() {
       });
       return;
     }
+    setInternalAmount(amtCheck.formatted);
     try {
       const created = await transferMutation.mutateAsync({
         fromAccountId: Number(internalFromId),
         toAccountId: Number(internalToId),
-        amount: internalAmount.trim(),
+        amount: amtCheck.canonical,
       });
       setInternalAmount("");
       toast({
@@ -845,6 +848,7 @@ export default function TransfersPage() {
                           inputMode="decimal"
                           value={wireAmount}
                           onChange={e => setWireAmount(e.target.value)}
+                          onBlur={() => setWireAmount(prev => formatBankingAmountOnBlur(prev))}
                           placeholder="0.00"
                           className="h-10 rounded-md border-slate-200 dark:border-border font-sans tabular-nums"
                           data-testid="input-wire-amount"
@@ -1243,6 +1247,7 @@ export default function TransfersPage() {
                           inputMode="decimal"
                           value={depositAmount}
                           onChange={e => setDepositAmount(e.target.value)}
+                          onBlur={() => setDepositAmount(prev => formatBankingAmountOnBlur(prev))}
                           placeholder="0.00"
                           className="h-10 rounded-md border-slate-200 dark:border-border font-sans tabular-nums"
                           data-testid="input-deposit-amount"
@@ -1390,6 +1395,7 @@ export default function TransfersPage() {
                           inputMode="decimal"
                           value={internalAmount}
                           onChange={e => setInternalAmount(e.target.value)}
+                          onBlur={() => setInternalAmount(prev => formatBankingAmountOnBlur(prev))}
                           placeholder="0.00"
                           className="h-10 rounded-md border-slate-200 dark:border-border font-sans tabular-nums"
                           data-testid="input-internal-amount"

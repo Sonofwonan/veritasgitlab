@@ -827,26 +827,93 @@ export function validateDateOfBirthAdult(
   return { valid: true, normalized: trimmed };
 }
 
+function stripBankingDecorations(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:(?:CA|US|AU|HK|NZ|SG)?\$|€|£|¥|(?:CAD|USD|EUR|GBP|CHF|AUD|JPY)\b)\s*/i, "")
+    .replace(/[\s_\u00A0]/g, "");
+}
+
+function normalizeDecimalCandidate(raw: string | number, opts?: { allowTrailingDot?: boolean }): string | null {
+  const initial = typeof raw === "number" ? (Number.isFinite(raw) ? String(raw) : "") : stripBankingDecorations(raw || "");
+  if (!initial) return null;
+
+  let candidate = initial;
+  if (opts?.allowTrailingDot && candidate.endsWith(".") && candidate.indexOf(".") === candidate.length - 1) {
+    candidate = candidate.slice(0, -1);
+  }
+
+  const dotCount = (candidate.match(/\./g) || []).length;
+  if (dotCount > 1) return null;
+
+  if (dotCount === 1) {
+    const [intRaw, fracRaw] = candidate.split(".");
+    if (fracRaw.includes(",")) return null;
+    if (intRaw.includes(",")) {
+      if (intRaw.startsWith(",") || intRaw.endsWith(",") || intRaw.includes(",,")) return null;
+    }
+    const cleanInt = intRaw.replace(/,/g, "");
+    const combined = `${cleanInt}.${fracRaw}`;
+    if (!/^(?:\d+\.\d{1,2}|\.\d{1,2})$/.test(combined)) return null;
+    const normalizedInt = (cleanInt.replace(/^0+(?=\d)/, "") || "0");
+    return `${normalizedInt}.${fracRaw.padEnd(2, "0")}`;
+  }
+
+  if (candidate.includes(",")) {
+    if (!/^\d{1,3}(?:,\d{3})+$/.test(candidate)) return null;
+  } else if (!/^\d+$/.test(candidate)) {
+    return null;
+  }
+
+  const normalizedInt = candidate.replace(/,/g, "").replace(/^0+(?=\d)/, "") || "0";
+  return `${normalizedInt}.00`;
+}
+
+export function formatBankingAmount(canonicalOrNumber: string | number): string {
+  const canonical = normalizeDecimalCandidate(canonicalOrNumber);
+  if (!canonical) return "";
+  const [intPart, fracPart] = canonical.split(".");
+  return `${intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fracPart}`;
+}
+
+export function formatBankingAmountOnBlur(
+  raw: string,
+  opts?: { min?: number; max?: number },
+): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  const canonical = normalizeDecimalCandidate(trimmed, { allowTrailingDot: true });
+  if (!canonical) return trimmed;
+  const value = Number(canonical);
+  const min = opts?.min ?? 0.01;
+  const max = opts?.max ?? 1_000_000_000;
+  if (!Number.isFinite(value) || value < min || value > max) {
+    return trimmed;
+  }
+  return formatBankingAmount(canonical);
+}
+
 export function validatePositiveAmount(
   raw: string | number,
   opts?: { min?: number; max?: number; label?: string },
-): { valid: true; value: number } | { valid: false; message: string } {
+): { valid: true; value: number; canonical: string; formatted: string } | { valid: false; message: string } {
   const label = opts?.label || "Amount";
   const min = opts?.min ?? 0.01;
   const max = opts?.max ?? 1_000_000_000;
-  const str = typeof raw === "number" ? String(raw) : (raw || "").trim();
-  if (!str) return { valid: false, message: `${label} is required.` };
-  if (!/^\d+(\.\d{1,2})?$/.test(str)) {
-    return { valid: false, message: `${label} must be a positive number with up to 2 decimal places.` };
+  const rawStr = typeof raw === "number" ? String(raw) : (raw || "").trim();
+  if (!rawStr) return { valid: false, message: `${label} is required.` };
+  const canonical = normalizeDecimalCandidate(rawStr);
+  if (!canonical) {
+    return { valid: false, message: `${label} must be a positive number with up to 2 decimal places (e.g. 1,200.00).` };
   }
-  const value = Number(str);
+  const value = Number(canonical);
   if (!Number.isFinite(value) || value < min) {
     return { valid: false, message: `${label} must be at least ${min.toFixed(2)}.` };
   }
   if (value > max) {
     return { valid: false, message: `${label} exceeds the maximum allowed limit.` };
   }
-  return { valid: true, value };
+  return { valid: true, value, canonical, formatted: formatBankingAmount(canonical) };
 }
 
 export function validateLast4Digits(raw: string): { valid: true; normalized: string } | { valid: false; message: string } {

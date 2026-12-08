@@ -23,7 +23,7 @@ import { cn } from "@/lib/utils";
 import { LiveMarketPanel } from "@/components/market/live-market-panel";
 import { formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
-import { validatePositiveAmount } from "@shared/banking-validation";
+import { formatBankingAmountOnBlur, validatePositiveAmount } from "@shared/banking-validation";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
 
 const STOCKS = [...DEFAULT_STOCK_SYMBOLS];
@@ -192,13 +192,14 @@ export default function InvestmentsPage() {
       toast({ title: "Invalid order amount", description: amtCheck.message, variant: "destructive" });
       return;
     }
+    setAmount(amtCheck.formatted);
     buyMutation.mutate({
       accountId: parseInt(selectedAccount),
       symbol: selectedSymbol,
-      amount: amount
+      amount: amtCheck.canonical
     }, {
       onSuccess: () => {
-        toast({ title: "Purchase Successful", description: `Bought ${formatVal(amount, stockAccCurrency)} of ${selectedSymbol}` });
+        toast({ title: "Purchase Successful", description: `Bought ${formatVal(amtCheck.canonical, stockAccCurrency)} of ${selectedSymbol}` });
         setAmount("");
       },
       onError: (err) => {
@@ -254,15 +255,16 @@ export default function InvestmentsPage() {
       toast({ title: "Invalid order amount", description: amtCheck.message, variant: "destructive" });
       return;
     }
+    setEtfAmount(amtCheck.formatted);
     buyMutation.mutate(
       {
         accountId: parseInt(etfAccount, 10),
         symbol: selectedETF,
-        amount: etfAmount,
+        amount: amtCheck.canonical,
       },
       {
         onSuccess: () => {
-          toast({ title: "Purchase Successful", description: `Bought ${formatVal(etfAmount, etfAccCurrency)} of ${selectedETF}` });
+          toast({ title: "Purchase Successful", description: `Bought ${formatVal(amtCheck.canonical, etfAccCurrency)} of ${selectedETF}` });
           setEtfAmount("");
         },
         onError: (err) => {
@@ -433,11 +435,13 @@ export default function InvestmentsPage() {
                           <div className="space-y-1.5">
                             <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Amount ({stockAccCurrency})</Label>
                             <Input
-                              type="number"
+                              type="text"
+                              inputMode="decimal"
                               placeholder="0.00"
                               className="h-10 rounded-md border-slate-200 dark:border-border tabular-nums"
                               value={amount}
                               onChange={e => setAmount(e.target.value)}
+                              onBlur={() => setAmount(prev => formatBankingAmountOnBlur(prev))}
                             />
                             {features.maxTradeAmount !== null && (
                               <p className="text-[11px] text-slate-600 dark:text-muted-foreground">
@@ -698,11 +702,13 @@ export default function InvestmentsPage() {
                       <div>
                         <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5 block">Invest Amount ({etfAccCurrency})</Label>
                         <Input
-                          type="number"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="0.00"
                           className="h-10 rounded-md border-slate-200 dark:border-border tabular-nums"
                           value={etfAmount}
                           onChange={e => setEtfAmount(e.target.value)}
+                          onBlur={() => setEtfAmount(prev => formatBankingAmountOnBlur(prev))}
                         />
                         {features.maxTradeAmount !== null && (
                           <p className="mt-1 text-[11px] text-slate-600 dark:text-muted-foreground">

@@ -66,6 +66,7 @@ import {
   validateDateOfBirthAdult,
   validatePersonName,
   validatePhoneForCountry,
+  validatePositiveAmount,
   validateStreetAddress,
   validateStrictEmail,
 } from "@shared/banking-validation";
@@ -843,13 +844,14 @@ export async function registerRoutes(
   // Transaction Routes
   app.post(api.transactions.transfer.path, requireAuth, requireFundsAccessOrDeposit, requireNoLiquidation, async (req, res) => {
     try {
-      const { fromAccountId, toAccountId, amount, fundingMethod, senderBankName, senderReference, notes } =
+      const { fromAccountId, toAccountId, amount: rawAmount, fundingMethod, senderBankName, senderReference, notes } =
         api.transactions.transfer.input.parse(req.body);
 
-      if (!/^\d+(\.\d{1,2})?$/.test(amount.trim()) || moneyToCents(amount.trim()) <= 0n) {
-        return res.status(400).json({ message: "Enter a valid positive amount with up to 2 decimal places" });
+      const amtCheck = validatePositiveAmount(rawAmount, { label: "Transfer amount" });
+      if (!amtCheck.valid) {
+        return res.status(400).json({ message: amtCheck.message });
       }
-      const cleanAmount = amount.trim();
+      const cleanAmount = amtCheck.canonical;
 
       // Handle special case for external / initial deposit (requires verified KYC first, then admin verification)
       if (fromAccountId === -1) {
@@ -958,7 +960,7 @@ export async function registerRoutes(
           [(req.user as User).id],
         );
         const usedTodayCents = moneyToCents(dailyInternalRow?.total || "0");
-        if (usedTodayCents + moneyToCents(amount) > limitCents) {
+        if (usedTodayCents + moneyToCents(cleanAmount) > limitCents) {
           return res.status(403).json({
             message: `This transfer exceeds your 24-hour internal transfer limit of ${transferControls.effective.dailyInternalTransferLimit.toLocaleString()}.`,
           });
@@ -983,7 +985,7 @@ export async function registerRoutes(
           }
           fxConversion = {
             rate: fxRate,
-            creditedAmount: (Number(amount) * fxRate).toFixed(2),
+            creditedAmount: (Number(cleanAmount) * fxRate).toFixed(2),
             fromCurrency: fromCurr,
             toCurrency: toCurr,
           };
@@ -1003,7 +1005,7 @@ export async function registerRoutes(
             .where(eq(accounts.id, fromAccountId))
             .for("update");
           if (!lockedFrom) throw new Error("Source account not found");
-          if (Number(lockedFrom.balance) < Number(amount)) {
+          if (Number(lockedFrom.balance) < Number(cleanAmount)) {
             throw new Error("Insufficient funds");
           }
           const [pendingTxn] = await tx
@@ -1011,7 +1013,7 @@ export async function registerRoutes(
             .values({
               fromAccountId,
               toAccountId,
-              amount,
+              amount: cleanAmount,
               description: notes?.trim()
                 ? `Internal transfer request — ${notes.trim()}`.slice(0, 250)
                 : "Internal transfer request (pending approval)",
@@ -1025,7 +1027,7 @@ export async function registerRoutes(
           return pendingTxn;
         });
       } else {
-        transaction = await storage.transferFunds(fromAccountId, toAccountId, amount, fxConversion);
+        transaction = await storage.transferFunds(fromAccountId, toAccountId, cleanAmount, fxConversion);
       }
 
       // Get destination account info and check if it's an external transfer
@@ -1042,7 +1044,7 @@ export async function registerRoutes(
         await sendTransferNotification(
           transaction.id,
           (req.user as User).name,
-          amount,
+          cleanAmount,
           `${fromAccount.accountType} (ID: ${fromAccount.id})`,
           toAccountInfo
         );
@@ -1067,7 +1069,7 @@ export async function registerRoutes(
         actorType: "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { amount, fromAccountId, toAccountId, internal: Boolean(isInternalTransfer), pendingApproval: requirePendingInternal },
+        metadata: { amount: cleanAmount, fromAccountId, toAccountId, internal: Boolean(isInternalTransfer), pendingApproval: requirePendingInternal },
       });
 
       res.status(201).json({
@@ -1124,7 +1126,12 @@ export async function registerRoutes(
 
   app.post(api.investments.buy.path, requireAuth, requireActivatedClient, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
-      const { accountId, symbol, amount } = api.investments.buy.input.parse(req.body);
+      const { accountId, symbol, amount: rawAmount } = api.investments.buy.input.parse(req.body);
+      const buyAmtCheck = validatePositiveAmount(rawAmount, { label: "Order amount" });
+      if (!buyAmtCheck.valid) {
+        return res.status(400).json({ message: buyAmtCheck.message });
+      }
+      const amount = buyAmtCheck.canonical;
       const user = req.user as User;
       const userId = user.id;
       // Verify ownership & account trading lock
@@ -1546,10 +1553,14 @@ export async function registerRoutes(
       const { fromAccountId, payeeId, amount, description, wireType, targetCurrency, reference } = z.object({
         fromAccountId: z.coerce.number().int().positive(),
         payeeId: z.coerce.number().int().positive(),
-        amount: z.string().trim().refine(
-          (val) => /^\d+(\.\d{1,2})?$/.test(val) && moneyToCents(val) > 0n,
-          "Enter a valid positive amount with up to 2 decimal places",
-        ),
+        amount: z.string().trim().transform((val, ctx) => {
+          const check = validatePositiveAmount(val, { label: "Wire amount" });
+          if (!check.valid) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: check.message });
+            return z.NEVER;
+          }
+          return check.canonical;
+        }),
         description: z.string().trim().max(240).optional(),
         wireType: z.enum(["domestic", "international"]).optional().default("international"),
         targetCurrency: z.enum(BALANCE_CURRENCIES).optional(),
