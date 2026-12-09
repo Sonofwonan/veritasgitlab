@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
-import { CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Headphones, Loader2, ShieldCheck } from "lucide-react";
 import { BALANCE_CURRENCIES, BALANCE_CURRENCY_INFO, isBalanceCurrency, type BalanceCurrency } from "@shared/balance-currency";
+import { openGuestSupportChat } from "@/hooks/use-guest-chat";
 
 const passwordChecks = [
   { label: "At least 12 characters", test: (value: string) => value.length >= 12 },
@@ -171,7 +172,18 @@ export default function AccountActivationPage() {
                   <p className="text-sm leading-relaxed text-destructive">
                     This link is missing or invalid. Ask the team to verify your identity and provide a new link.
                   </p>
-                  <Link href="/auth" className="label-caps text-primary hover:underline">Return to sign in</Link>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <Link href="/auth" className="label-caps text-primary hover:underline">Return to sign in</Link>
+                    <button
+                      type="button"
+                      onClick={() => openGuestSupportChat("password_reset")}
+                      data-testid="button-activation-support"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                    >
+                      <Headphones className="h-3.5 w-3.5" />
+                      Request a new link via Live Support
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <form onSubmit={submit} className="mt-8 space-y-6">
@@ -250,6 +262,18 @@ export default function AccountActivationPage() {
                     {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                     {isReset ? "Save new password" : "Activate account"}
                   </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-xs text-muted-foreground">
+                    <span>Having trouble activating or resetting your password?</span>
+                    <button
+                      type="button"
+                      onClick={() => openGuestSupportChat(isReset ? "password_reset" : "onboarding_application")}
+                      data-testid="button-activation-form-support"
+                      className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline"
+                    >
+                      <Headphones className="h-3.5 w-3.5" />
+                      Chat with Live Support
+                    </button>
+                  </div>
                 </form>
               )}
             </>

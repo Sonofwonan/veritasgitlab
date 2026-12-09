@@ -3,8 +3,12 @@ import { eq } from "drizzle-orm";
 import type { Pool } from "pg";
 import {
   ALLOWED_CLIENT_HELP_ROUTES,
+  ALLOWED_PUBLIC_HELP_ROUTES,
+  GUEST_SUPPORT_TOPIC_LABELS,
   type ChatMessageRecord,
   type ChatSuggestedAction,
+  type GuestChatMessageRecord,
+  type GuestSupportTopic,
 } from "@shared/chat";
 import { DEFAULT_CLIENT_FEATURE_FLAGS, type ClientFeatureFlags } from "@shared/client-controls";
 import { accounts, type User } from "@shared/schema";
@@ -451,5 +455,157 @@ export async function generateClientChatAiReply(input: {
   }
 
   console.error("[chat-ai] Gemini generation failed:", lastErr instanceof Error ? lastErr.message : lastErr);
+  throw classifyGeminiError(lastErr);
+}
+
+export function sanitizePublicSuggestedRoutes(rawRoutes: unknown): ChatSuggestedAction[] {
+  if (!Array.isArray(rawRoutes)) return [];
+  const seen = new Set<string>();
+  const out: ChatSuggestedAction[] = [];
+  for (const item of rawRoutes) {
+    if (!item || typeof item !== "object") continue;
+    const label = typeof (item as any).label === "string" ? (item as any).label.trim() : "";
+    const route = typeof (item as any).route === "string" ? (item as any).route.trim() : "";
+    if (!label || !route) continue;
+    if (!ALLOWED_PUBLIC_HELP_ROUTES.includes(route as (typeof ALLOWED_PUBLIC_HELP_ROUTES)[number])) continue;
+    if (seen.has(route)) continue;
+    seen.add(route);
+    out.push({ label: label.slice(0, 48), route });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+export async function generatePublicSupportAiReply(input: {
+  guestName: string;
+  topic: GuestSupportTopic;
+  userMessage: string;
+  history: GuestChatMessageRecord[];
+}): Promise<GeneratedChatAiReply> {
+  const ai = getAiClient();
+  const topicLabel = GUEST_SUPPORT_TOPIC_LABELS[input.topic] || "General Support";
+  const firstName = (input.guestName || "Guest").trim().split(/\s+/)[0] || "there";
+
+  const systemInstruction = [
+    "You are Veritas Bot, assisting an unauthenticated visitor or client BEFORE login at the Veritas Wealth public portal.",
+    "STRICT PRIVACY & SECURITY RULES:",
+    "- This visitor is NOT signed in yet. NEVER confirm whether any account, Client Reference, or email exists.",
+    "- NEVER quote account balances, KYC state, hold reasons, or reset tokens. NEVER ask for passwords or 2FA secrets in chat.",
+    "- Always refer to human staff as 'Veritas Support' or 'our Support team' — NEVER use the words 'admin' or 'administrator'.",
+    "- Only suggest public portal routes from this allow-list: /auth (Client Sign-In & Onboarding Application), /activate (One-Time Activation & Password Reset page), /company (About Veritas Wealth), / (Home).",
+    "",
+    "COMMON PRE-LOGIN HELP TOPICS:",
+    "- Password Reset: Explain that one-time reset links open on /activate and are issued by Veritas Support after identity confirmation. Invite them to share their name/email in Live Support so our Support team can verify and issue a link.",
+    "- Locked Out / Account Hold / Additional Verification: Explain that account holds, login lockouts, or clearance codes require live review by Veritas Support directly in this Support chat.",
+    "- 2FA / Login Verification: Explain that authenticator resets or email/SMS code delivery help are handled safely by Veritas Support once verified.",
+    "- KYC Verification: Explain that identity verification happens inside /auth → signed-in Settings → KYC Verification, and Veritas Support can assist if they cannot access their login first.",
+    "- Onboarding / Activation: Explain that prospective clients can submit an application on /auth ('Open an investment account'), and approved applicants complete setup on /activate.",
+    "",
+    "ESCALATION RULE:",
+    "- Set handoffRequested=true if they ask for a human, ask to reset a password, ask to unlock/unfreeze an account, or need manual verification/KYC review.",
+    "- Set offerSupport=true whenever connecting with Veritas Support directly is appropriate (which is most pre-login lockout/reset/KYC requests).",
+    `Visitor first name: ${firstName}. Selected topic: ${topicLabel}.`,
+  ].join("\n");
+
+  const recentHistory = input.history
+    .slice(-10)
+    .map((m) => {
+      const speaker =
+        m.senderRole === "guest"
+          ? "Visitor"
+          : m.senderRole === "admin"
+            ? "Veritas Support"
+            : "Veritas Bot";
+      return `${speaker}: ${m.body}`;
+    })
+    .join("\n");
+
+  const prompt = recentHistory
+    ? `Recent conversation:\n${recentHistory}\n\nLatest visitor message:\n${input.userMessage}`
+    : `Latest visitor message:\n${input.userMessage}`;
+
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      reply: { type: Type.STRING },
+      handoffRequested: { type: Type.BOOLEAN },
+      offerSupport: { type: Type.BOOLEAN },
+      suggestedRoutes: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            label: { type: Type.STRING },
+            route: { type: Type.STRING },
+          },
+          required: ["label", "route"],
+        },
+      },
+    },
+    required: ["reply", "handoffRequested", "offerSupport", "suggestedRoutes"],
+  };
+
+  let lastErr: unknown;
+  let structuredParseFailed = false;
+  const maxAttempts = 2;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const usePlainTextFallback = structuredParseFailed && attempt === maxAttempts - 1;
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: CHAT_AI_MODEL,
+          contents: prompt,
+          config: usePlainTextFallback
+            ? {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                systemInstruction: `${systemInstruction}\n\nRespond directly in plain conversational text (no JSON wrapper).`,
+              }
+            : {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema,
+              },
+        }),
+        18_000,
+        "Gemini public generateContent",
+      );
+
+      const rawText = (response.text || "").trim();
+      if (!rawText) {
+        structuredParseFailed = true;
+        throw new Error("Empty response from Gemini");
+      }
+
+      const parsed = parseStructuredAiResponse(rawText);
+      if (!parsed && !usePlainTextFallback) {
+        structuredParseFailed = true;
+        throw new Error("Invalid JSON response from Gemini");
+      }
+      if (!parsed) {
+        return {
+          reply: rawText,
+          handoffRequested: false,
+          offerSupport: true,
+          suggestedRoutes: [],
+        };
+      }
+      return {
+        reply: parsed.reply,
+        handoffRequested: parsed.handoffRequested,
+        offerSupport: Boolean(parsed.offerSupport || parsed.handoffRequested),
+        suggestedRoutes: sanitizePublicSuggestedRoutes(parsed.suggestedRoutes),
+      };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts - 1 && isRetryableGeminiError(err)) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+      break;
+    }
+  }
+
   throw classifyGeminiError(lastErr);
 }

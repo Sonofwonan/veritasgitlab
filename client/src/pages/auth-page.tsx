@@ -4,7 +4,7 @@ import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
 import { useEffect, useState } from "react";
-import { Loader2, Eye, EyeOff, ArrowLeft, ArrowRight, CheckCircle2, ShieldCheck, Mail, Smartphone, KeyRound, ShieldAlert } from "lucide-react";
+import { Loader2, Eye, EyeOff, ArrowLeft, ArrowRight, CheckCircle2, ShieldCheck, Mail, Smartphone, KeyRound, ShieldAlert, Headphones } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useMutation } from "@tanstack/react-query";
 import { BrandedLoader } from "@/components/branded-loader";
@@ -12,6 +12,7 @@ import { SessionLoadError } from "@/components/session-load-error";
 import { VeritasLogo } from "@/components/veritas-logo";
 import { InfoTip } from "@/components/ui/info-tip";
 import { AddressLookupInput } from "@/components/address-lookup";
+import { openGuestSupportChat } from "@/hooks/use-guest-chat";
 import type { ExtraVerificationChallenge, ExtraVerificationMethod } from "@shared/security";
 
 import {
@@ -873,15 +874,26 @@ export default function AuthPage() {
                       {verifyExtraChallenge.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
                       Complete security check &amp; continue
                     </button>
-                    <button
-                      type="button"
-                      onClick={cancelChallenge}
-                      disabled={logout.isPending}
-                      className="label-caps text-muted-foreground hover:text-foreground flex items-center gap-2 transition-colors disabled:opacity-60"
-                    >
-                      {logout.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowLeft className="h-3.5 w-3.5" />}
-                      Back to password
-                    </button>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={cancelChallenge}
+                        disabled={logout.isPending}
+                        className="label-caps text-muted-foreground hover:text-foreground flex items-center gap-2 transition-colors disabled:opacity-60"
+                      >
+                        {logout.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowLeft className="h-3.5 w-3.5" />}
+                        Back to password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openGuestSupportChat("two_factor_help")}
+                        data-testid="button-extra-verify-support"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                      >
+                        <Headphones className="h-3.5 w-3.5" />
+                        Chat with Live Support
+                      </button>
+                    </div>
                   </form>
                 </div>
               ) : mfaRequired ? (
@@ -920,11 +932,22 @@ export default function AuthPage() {
                       {verifyMfa.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
                       Verify and sign in
                     </button>
-                    <button type="button" onClick={cancelMfa} disabled={logout.isPending}
-                      className="label-caps text-muted-foreground hover:text-foreground flex items-center gap-2 transition-colors disabled:opacity-60">
-                      {logout.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowLeft className="h-3.5 w-3.5" />}
-                      Back to password
-                    </button>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <button type="button" onClick={cancelMfa} disabled={logout.isPending}
+                        className="label-caps text-muted-foreground hover:text-foreground flex items-center gap-2 transition-colors disabled:opacity-60">
+                        {logout.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowLeft className="h-3.5 w-3.5" />}
+                        Back to password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openGuestSupportChat("two_factor_help")}
+                        data-testid="button-mfa-support"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+                      >
+                        <Headphones className="h-3.5 w-3.5" />
+                        Locked out of 2FA? Chat with Support
+                      </button>
+                    </div>
                   </form>
                 </div>
               ) : (
@@ -949,8 +972,17 @@ export default function AuthPage() {
                     </Field>
 
                     {loginError && (
-                      <div role="alert" className="auth-error-copy border border-destructive/40 bg-destructive/5 rounded px-4 py-3 text-sm leading-relaxed">
-                        {loginError}
+                      <div role="alert" className="auth-error-copy border border-destructive/40 bg-destructive/5 rounded px-4 py-3 text-sm leading-relaxed space-y-2">
+                        <p>{loginError}</p>
+                        <button
+                          type="button"
+                          onClick={() => openGuestSupportChat("account_locked")}
+                          data-testid="button-error-live-support"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                        >
+                          <Headphones className="h-3.5 w-3.5" />
+                          Chat with Live Support now
+                        </button>
                       </div>
                     )}
 
@@ -963,6 +995,21 @@ export default function AuthPage() {
                       {login.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
                       Sign in to Veritas Wealth
                     </button>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                      <span className="text-muted-foreground">
+                        Need password reset, KYC, or lockout help?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openGuestSupportChat("password_reset")}
+                        data-testid="button-auth-live-support"
+                        className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
+                      >
+                        <Headphones className="h-3.5 w-3.5" />
+                        Live Support Chat
+                      </button>
+                    </div>
                   </form>
 
                   <div className="pt-2 border-t border-border space-y-4">

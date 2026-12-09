@@ -3,10 +3,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AdminChatThreadDetailResponse,
   AdminChatThreadsResponse,
+  AdminGuestChatThreadDetailResponse,
   ChatMessageRecord,
   ChatSenderRole,
   ChatWebSocketEvent,
   ClientChatInboxResponse,
+  GuestChatMessageRecord,
+  GuestChatSenderRole,
 } from "@shared/chat";
 import type { ClientNotificationRecord } from "@shared/notifications";
 import { apiRequest } from "@/lib/queryClient";
@@ -14,6 +17,11 @@ import { adminFetch } from "@/components/admin/admin-status";
 
 export type ChatTypingIndicator = {
   senderRole: ChatSenderRole;
+  senderName: string;
+};
+
+export type GuestChatTypingIndicator = {
+  senderRole: GuestChatSenderRole;
   senderName: string;
 };
 
@@ -51,6 +59,21 @@ export function getChatWsUrl(ticket?: string): string | null {
 }
 
 function mergeChatMessage(list: ChatMessageRecord[], nextMsg: ChatMessageRecord): ChatMessageRecord[] {
+  const idx = list.findIndex((m) => m.id === nextMsg.id);
+  if (idx >= 0) {
+    const copy = list.slice();
+    copy[idx] = nextMsg;
+    return copy;
+  }
+  return [...list, nextMsg].sort((a, b) =>
+    a.createdAt === b.createdAt ? a.id - b.id : a.createdAt.localeCompare(b.createdAt),
+  );
+}
+
+function mergeAdminGuestChatMessage(
+  list: GuestChatMessageRecord[],
+  nextMsg: GuestChatMessageRecord,
+): GuestChatMessageRecord[] {
   const idx = list.findIndex((m) => m.id === nextMsg.id);
   if (idx >= 0) {
     const copy = list.slice();
@@ -613,12 +636,36 @@ export function useAdminChatThreadDetail(adminKey: string, userId: number | null
   });
 }
 
-export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUserId: number | null) {
+export function useAdminGuestChatThreadDetail(
+  adminKey: string,
+  sessionId: number | null,
+  enabled: boolean,
+) {
+  return useQuery<AdminGuestChatThreadDetailResponse>({
+    queryKey: ["/api/admin/guest-chat", sessionId, "messages"],
+    queryFn: async () => {
+      const res = await adminFetch(`/api/admin/guest-chat/${sessionId}/messages`, adminKey);
+      if (!res.ok) throw new Error("Failed to load guest support conversation");
+      return res.json();
+    },
+    enabled: Boolean(adminKey && sessionId && enabled),
+    staleTime: 10_000,
+  });
+}
+
+export function useAdminChatSocket(
+  adminKey: string,
+  enabled: boolean,
+  activeUserId: number | null,
+  activeGuestSessionId: number | null = null,
+) {
   const queryClient = useQueryClient();
   const [wsConnected, setWsConnected] = useState(false);
   const [typingByUser, setTypingByUser] = useState<Record<number, ChatTypingIndicator>>({});
+  const [typingByGuest, setTypingByGuest] = useState<Record<number, GuestChatTypingIndicator>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const typingTimersRef = useRef<Record<number, number>>({});
+  const guestTypingTimersRef = useRef<Record<number, number>>({});
 
   const clearUserTyping = useCallback((userId: number) => {
     if (typeof window !== "undefined" && typingTimersRef.current[userId] !== undefined) {
@@ -633,6 +680,19 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
     });
   }, []);
 
+  const clearGuestTyping = useCallback((sessionId: number) => {
+    if (typeof window !== "undefined" && guestTypingTimersRef.current[sessionId] !== undefined) {
+      window.clearTimeout(guestTypingTimersRef.current[sessionId]);
+      delete guestTypingTimersRef.current[sessionId];
+    }
+    setTypingByGuest((prev) => {
+      if (!(sessionId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[sessionId];
+      return copy;
+    });
+  }, []);
+
   const sendAdminTyping = useCallback((userId: number, isTyping: boolean) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN || !userId) return;
@@ -643,10 +703,21 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
     }
   }, []);
 
+  const sendAdminGuestTyping = useCallback((sessionId: number, isTyping: boolean) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !sessionId) return;
+    try {
+      ws.send(JSON.stringify({ type: "guest-chat:typing", sessionId, isTyping }));
+    } catch {
+      // Ignore transient socket write failures
+    }
+  }, []);
+
   useEffect(() => {
     if (!enabled || !adminKey || typeof window === "undefined" || typeof WebSocket === "undefined") {
       setWsConnected(false);
       setTypingByUser({});
+      setTypingByGuest({});
       return;
     }
 
@@ -678,6 +749,11 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
               void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
               if (activeUserId) {
                 void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", activeUserId, "messages"] });
+              }
+              if (activeGuestSessionId) {
+                void queryClient.invalidateQueries({
+                  queryKey: ["/api/admin/guest-chat", activeGuestSessionId, "messages"],
+                });
               }
               return;
             }
@@ -755,6 +831,92 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
                 (prev) => (prev ? { ...prev, messages: [], unreadCount: 0, chatMode: "ai", escalatedAt: null } : prev),
               );
               void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
+
+            // Pre-login Guest Support Events
+            if (event.type === "guest-chat:typing") {
+              if (event.senderRole === "guest" || event.senderRole === "assistant") {
+                const sid = event.sessionId;
+                if (event.isTyping) {
+                  if (guestTypingTimersRef.current[sid] !== undefined) {
+                    window.clearTimeout(guestTypingTimersRef.current[sid]);
+                  }
+                  setTypingByGuest((prev) => ({
+                    ...prev,
+                    [sid]: { senderRole: event.senderRole, senderName: event.senderName },
+                  }));
+                  guestTypingTimersRef.current[sid] = window.setTimeout(() => {
+                    clearGuestTyping(sid);
+                  }, 6_000);
+                } else {
+                  clearGuestTyping(sid);
+                }
+              }
+              return;
+            }
+            if (event.type === "guest-chat:message") {
+              const sid = event.message.sessionId;
+              clearGuestTyping(sid);
+              queryClient.setQueryData<AdminGuestChatThreadDetailResponse>(
+                ["/api/admin/guest-chat", sid, "messages"],
+                (prev) => {
+                  if (!prev) return prev;
+                  const messages = mergeAdminGuestChatMessage(prev.messages, event.message);
+                  const unreadCount = messages.filter((m) => m.senderRole === "guest" && !m.readByAdminAt).length;
+                  return { ...prev, messages, unreadCount };
+                },
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
+            if (event.type === "guest-chat:mode") {
+              queryClient.setQueryData<AdminGuestChatThreadDetailResponse>(
+                ["/api/admin/guest-chat", event.sessionId, "messages"],
+                (prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        session: {
+                          ...prev.session,
+                          mode: event.mode,
+                          escalatedAt: event.escalatedAt ?? null,
+                        },
+                      }
+                    : prev,
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
+            if (event.type === "guest-chat:read") {
+              queryClient.setQueryData<AdminGuestChatThreadDetailResponse>(
+                ["/api/admin/guest-chat", event.sessionId, "messages"],
+                (prev) => {
+                  if (!prev) return prev;
+                  const messages = prev.messages.map((m) => {
+                    if (event.readerRole === "admin" && m.senderRole === "guest" && !m.readByAdminAt) {
+                      return { ...m, readByAdminAt: event.readAt };
+                    }
+                    if (
+                      event.readerRole === "guest" &&
+                      (m.senderRole === "admin" || m.senderRole === "assistant") &&
+                      !m.readByGuestAt
+                    ) {
+                      return { ...m, readByGuestAt: event.readAt };
+                    }
+                    return m;
+                  });
+                  const unreadCount = messages.filter((m) => m.senderRole === "guest" && !m.readByAdminAt).length;
+                  return { ...prev, messages, unreadCount };
+                },
+              );
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+              return;
+            }
+            if (event.type === "guest-chat:deleted") {
+              clearGuestTyping(event.sessionId);
+              queryClient.removeQueries({ queryKey: ["/api/admin/guest-chat", event.sessionId, "messages"] });
+              void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
             }
           } catch {
             // ignore malformed frame
@@ -790,8 +952,13 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
       for (const timer of Object.values(typingTimersRef.current)) {
         window.clearTimeout(timer);
       }
+      for (const timer of Object.values(guestTypingTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
       typingTimersRef.current = {};
+      guestTypingTimersRef.current = {};
       setTypingByUser({});
+      setTypingByGuest({});
       if (ws) {
         try {
           ws.close();
@@ -801,7 +968,7 @@ export function useAdminChatSocket(adminKey: string, enabled: boolean, activeUse
       }
       setWsConnected(false);
     };
-  }, [adminKey, enabled, activeUserId, queryClient, clearUserTyping]);
+  }, [adminKey, enabled, activeUserId, activeGuestSessionId, queryClient, clearUserTyping, clearGuestTyping]);
 
-  return { wsConnected, typingByUser, sendAdminTyping };
+  return { wsConnected, typingByUser, typingByGuest, sendAdminTyping, sendAdminGuestTyping };
 }

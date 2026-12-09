@@ -36,7 +36,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
-import { useAdminChatSocket, useAdminChatThreadDetail, useAdminChatThreads } from "@/hooks/use-chat";
+import { useAdminChatSocket, useAdminChatThreadDetail, useAdminChatThreads, useAdminGuestChatThreadDetail } from "@/hooks/use-chat";
+import { GUEST_SUPPORT_TOPIC_LABELS } from "@shared/chat";
 import { adminFetch, StatusLabel } from "./admin-status";
 import { validatePhoneForCountry, validateStrictEmail } from "@shared/banking-validation";
 
@@ -127,19 +128,31 @@ export function NotificationCenterPanel({
   const [lastDispatchReport, setLastDispatchReport] = useState<ClientNotificationRecord[] | null>(null);
 
   const [chatSearch, setChatSearch] = useState("");
-  const [chatUserId, setChatUserId] = useState<number | null>(defaultUserId ?? null);
+  const [chatAudienceFilter, setChatAudienceFilter] = useState<"all" | "guests" | "clients">("all");
+  const [chatTarget, setChatTarget] = useState<{ kind: "client" | "guest"; id: number } | null>(
+    defaultUserId ? { kind: "client", id: defaultUserId } : null,
+  );
   const [chatDraft, setChatDraft] = useState("");
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const adminTypingTimerRef = useRef<number | null>(null);
-  const adminTypingSentRef = useRef<{ userId: number; active: boolean }>({ userId: 0, active: false });
+  const adminTypingSentRef = useRef<{ kind: "client" | "guest"; id: number; active: boolean }>({
+    kind: "client",
+    id: 0,
+    active: false,
+  });
+
+  const activeClientId = chatTarget?.kind === "client" ? chatTarget.id : null;
+  const activeGuestSessionId = chatTarget?.kind === "guest" ? chatTarget.id : null;
 
   const threadsQuery = useAdminChatThreads(adminKey, true);
-  const chatDetailQuery = useAdminChatThreadDetail(adminKey, chatUserId, subTab === "chat");
-  const { wsConnected, typingByUser, sendAdminTyping } = useAdminChatSocket(
+  const chatDetailQuery = useAdminChatThreadDetail(adminKey, activeClientId, subTab === "chat" && chatTarget?.kind === "client");
+  const guestDetailQuery = useAdminGuestChatThreadDetail(adminKey, activeGuestSessionId, subTab === "chat" && chatTarget?.kind === "guest");
+  const { wsConnected, typingByUser, typingByGuest, sendAdminTyping, sendAdminGuestTyping } = useAdminChatSocket(
     adminKey,
     true,
-    subTab === "chat" ? chatUserId : null,
+    subTab === "chat" ? activeClientId : null,
+    subTab === "chat" ? activeGuestSessionId : null,
   );
 
   useEffect(() => {
@@ -152,7 +165,7 @@ export function NotificationCenterPanel({
     if (defaultUserId) {
       setTargetMode("single");
       setSelectedUserId(String(defaultUserId));
-      setChatUserId(defaultUserId);
+      setChatTarget({ kind: "client", id: defaultUserId });
     }
   }, [defaultUserId]);
 
@@ -160,10 +173,20 @@ export function NotificationCenterPanel({
     if (!selectedUserId && users.length > 0 && !defaultUserId) {
       setSelectedUserId(String(users[0].id));
     }
-    if (!chatUserId && users.length > 0 && !defaultUserId) {
-      setChatUserId(threadsQuery.data?.threads?.[0]?.userId ?? users[0].id);
+    if (!chatTarget && !defaultUserId) {
+      const firstGuest = threadsQuery.data?.guestThreads?.[0];
+      if (firstGuest && firstGuest.unreadCount > 0) {
+        setChatTarget({ kind: "guest", id: firstGuest.sessionId });
+        return;
+      }
+      const firstClientId = threadsQuery.data?.threads?.[0]?.userId ?? users[0]?.id;
+      if (firstClientId) {
+        setChatTarget({ kind: "client", id: firstClientId });
+      } else if (firstGuest) {
+        setChatTarget({ kind: "guest", id: firstGuest.sessionId });
+      }
     }
-  }, [users, selectedUserId, defaultUserId, chatUserId, threadsQuery.data?.threads]);
+  }, [users, selectedUserId, defaultUserId, chatTarget, threadsQuery.data?.threads, threadsQuery.data?.guestThreads]);
 
   const sendChatReplyMutation = useMutation({
     mutationFn: async ({ userId, message }: { userId: number; message: string }) => {
@@ -183,12 +206,40 @@ export function NotificationCenterPanel({
     onError: (err: any) => toast({ title: "Reply failed", description: err.message, variant: "destructive" }),
   });
 
+  const sendGuestReplyMutation = useMutation({
+    mutationFn: async ({ sessionId, message }: { sessionId: number; message: string }) => {
+      const res = await adminFetch(`/api/admin/guest-chat/${sessionId}/messages`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to send support reply");
+      return data;
+    },
+    onSuccess: (_data, vars) => {
+      setChatDraft("");
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/guest-chat", vars.sessionId, "messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+    },
+    onError: (err: any) => toast({ title: "Reply failed", description: err.message, variant: "destructive" }),
+  });
+
   const markChatReadMutation = useMutation({
     mutationFn: async (userId: number) => {
       await adminFetch(`/api/admin/chat/${userId}/read`, adminKey, { method: "POST" });
     },
     onSuccess: (_d, userId) => {
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", userId, "messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+    },
+  });
+
+  const markGuestReadMutation = useMutation({
+    mutationFn: async (sessionId: number) => {
+      await adminFetch(`/api/admin/guest-chat/${sessionId}/read`, adminKey, { method: "POST" });
+    },
+    onSuccess: (_d, sessionId) => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/guest-chat", sessionId, "messages"] });
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
     },
   });
@@ -214,22 +265,46 @@ export function NotificationCenterPanel({
     onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
 
-  const stopAdminTyping = (targetUserId?: number | null) => {
+  const deleteGuestConversationMutation = useMutation({
+    mutationFn: async (sessionId: number) => {
+      const res = await adminFetch(`/api/admin/guest-chat/${sessionId}`, adminKey, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to delete guest conversation");
+      return data as { ok: boolean; deletedCount: number };
+    },
+    onSuccess: (data, sessionId) => {
+      setConfirmDeleteChat(false);
+      queryClient.removeQueries({ queryKey: ["/api/admin/guest-chat", sessionId, "messages"] });
+      setChatTarget(null);
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+      toast({
+        title: "Guest Support Thread Deleted",
+        description: `Removed ${data.deletedCount} message${data.deletedCount === 1 ? "" : "s"} from this pre-login inquiry.`,
+      });
+    },
+    onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  const stopAdminTyping = (target?: { kind: "client" | "guest"; id: number } | null) => {
     if (typeof window !== "undefined" && adminTypingTimerRef.current !== null) {
       window.clearTimeout(adminTypingTimerRef.current);
       adminTypingTimerRef.current = null;
     }
-    const prevId = adminTypingSentRef.current.userId;
-    if (adminTypingSentRef.current.active && prevId > 0 && (!targetUserId || targetUserId === prevId)) {
-      adminTypingSentRef.current = { userId: 0, active: false };
-      sendAdminTyping(prevId, false);
+    const prev = adminTypingSentRef.current;
+    if (prev.active && prev.id > 0 && (!target || (target.kind === prev.kind && target.id === prev.id))) {
+      adminTypingSentRef.current = { kind: "client", id: 0, active: false };
+      if (prev.kind === "guest") {
+        sendAdminGuestTyping(prev.id, false);
+      } else {
+        sendAdminTyping(prev.id, false);
+      }
     }
   };
 
   useEffect(() => {
     setConfirmDeleteChat(false);
     stopAdminTyping();
-  }, [chatUserId]);
+  }, [chatTarget?.kind, chatTarget?.id]);
 
   useEffect(() => {
     return () => {
@@ -238,18 +313,40 @@ export function NotificationCenterPanel({
   }, []);
 
   useEffect(() => {
-    if (subTab === "chat" && chatUserId && (chatDetailQuery.data?.unreadCount ?? 0) > 0) {
-      markChatReadMutation.mutate(chatUserId);
+    if (subTab === "chat" && chatTarget?.kind === "client" && (chatDetailQuery.data?.unreadCount ?? 0) > 0) {
+      markChatReadMutation.mutate(chatTarget.id);
+    } else if (subTab === "chat" && chatTarget?.kind === "guest" && (guestDetailQuery.data?.unreadCount ?? 0) > 0) {
+      markGuestReadMutation.mutate(chatTarget.id);
     }
-  }, [subTab, chatUserId, chatDetailQuery.data?.unreadCount]);
+  }, [
+    subTab,
+    chatTarget?.kind,
+    chatTarget?.id,
+    chatDetailQuery.data?.unreadCount,
+    guestDetailQuery.data?.unreadCount,
+  ]);
 
-  const activeRemoteTyping = chatUserId ? typingByUser[chatUserId] : undefined;
+  const activeRemoteTyping =
+    chatTarget?.kind === "client"
+      ? typingByUser[chatTarget.id]
+      : chatTarget?.kind === "guest"
+        ? typingByGuest[chatTarget.id]
+        : undefined;
 
   useEffect(() => {
     if (subTab === "chat" && chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [subTab, chatDetailQuery.data?.messages?.length, chatUserId, Boolean(activeRemoteTyping), sendChatReplyMutation.isPending]);
+  }, [
+    subTab,
+    chatDetailQuery.data?.messages?.length,
+    guestDetailQuery.data?.messages?.length,
+    chatTarget?.kind,
+    chatTarget?.id,
+    Boolean(activeRemoteTyping),
+    sendChatReplyMutation.isPending,
+    sendGuestReplyMutation.isPending,
+  ]);
 
   // Config State
   const [configDraft, setConfigDraft] = useState<NotificationChannelConfig>(DEFAULT_NOTIFICATION_CHANNEL_CONFIG);
@@ -600,11 +697,23 @@ export function NotificationCenterPanel({
         })}
       </div>
 
-      {/* SUBTAB 0: LIVE CLIENT CHAT */}
+      {/* SUBTAB 0: LIVE CLIENT & PRE-LOGIN SUPPORT CHAT */}
       {subTab === "chat" && (() => {
-        const allThreads = threadsQuery.data?.threads ?? [];
+        const allClientThreads = threadsQuery.data?.threads ?? [];
+        const allGuestThreads = threadsQuery.data?.guestThreads ?? [];
         const needle = chatSearch.trim().toLowerCase();
-        const filteredThreads = allThreads.filter((t) => {
+
+        const filteredGuestThreads = allGuestThreads.filter((t) => {
+          if (!needle) return true;
+          return (
+            t.guestName.toLowerCase().includes(needle) ||
+            t.guestEmail.toLowerCase().includes(needle) ||
+            (t.clientRef || "").toLowerCase().includes(needle) ||
+            GUEST_SUPPORT_TOPIC_LABELS[t.topic].toLowerCase().includes(needle)
+          );
+        });
+
+        const filteredClientThreads = allClientThreads.filter((t) => {
           if (!needle) return true;
           return (
             t.userName.toLowerCase().includes(needle) ||
@@ -612,20 +721,39 @@ export function NotificationCenterPanel({
             (t.clientRef || "").toLowerCase().includes(needle)
           );
         });
-        const activeThread = allThreads.find((t) => t.userId === chatUserId) ?? null;
+
+        const visibleGuests = chatAudienceFilter === "clients" ? [] : filteredGuestThreads;
+        const visibleClients = chatAudienceFilter === "guests" ? [] : filteredClientThreads;
+
+        const isGuestSelected = chatTarget?.kind === "guest";
+        const activeClientThread =
+          !isGuestSelected && chatTarget ? allClientThreads.find((t) => t.userId === chatTarget.id) ?? null : null;
+        const activeGuestThread =
+          isGuestSelected && chatTarget ? allGuestThreads.find((t) => t.sessionId === chatTarget.id) ?? null : null;
+
         const activeClient = chatDetailQuery.data?.client;
-        const messages = chatDetailQuery.data?.messages ?? [];
+        const activeGuest = guestDetailQuery.data?.session;
+        const activeMessages = isGuestSelected
+          ? (guestDetailQuery.data?.messages ?? [])
+          : (chatDetailQuery.data?.messages ?? []);
+        const detailLoading = isGuestSelected ? guestDetailQuery.isLoading : chatDetailQuery.isLoading;
+        const isSendingReply = isGuestSelected ? sendGuestReplyMutation.isPending : sendChatReplyMutation.isPending;
+        const isDeletingChat = isGuestSelected
+          ? deleteGuestConversationMutation.isPending
+          : deleteConversationMutation.isPending;
+
+        const guestUnreadTotal = allGuestThreads.reduce((s, g) => s + g.unreadCount, 0);
 
         return (
           <div
             data-testid="admin-live-chat-panel"
-            className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)] text-xs"
+            className="grid gap-4 lg:grid-cols-[310px_minmax(0,1fr)] text-xs"
           >
             {/* Left Thread Selector */}
             <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] flex flex-col overflow-hidden max-h-[560px]">
               <div className="p-3 border-b border-[#1E293B] space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-white">Client Conversations</h3>
+                  <h3 className="text-xs font-semibold text-white">Support Conversations</h3>
                   <span className="text-[11px] text-slate-400">
                     {wsConnected ? "Live WebSocket" : "Syncing"}
                   </span>
@@ -635,85 +763,180 @@ export function NotificationCenterPanel({
                   <Input
                     value={chatSearch}
                     onChange={(e) => setChatSearch(e.target.value)}
-                    placeholder="Filter client name or ref…"
+                    placeholder="Filter name, email, ref, or topic…"
                     className="h-8 pl-8 bg-[#080D15] border-[#1E293B] text-white text-xs"
                   />
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { id: "all" as const, label: `All (${allGuestThreads.length + allClientThreads.length})` },
+                    {
+                      id: "guests" as const,
+                      label:
+                        guestUnreadTotal > 0
+                          ? `Pre-Login (${guestUnreadTotal})`
+                          : `Pre-Login (${allGuestThreads.length})`,
+                    },
+                    { id: "clients" as const, label: `Clients (${allClientThreads.length})` },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setChatAudienceFilter(f.id)}
+                      data-testid={`admin-chat-filter-${f.id}`}
+                      className={`rounded px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap truncate ${
+                        chatAudienceFilter === f.id
+                          ? "bg-emerald-600 text-white"
+                          : "bg-[#080D15] text-slate-400 hover:text-white border border-[#1E293B]"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="flex-1 overflow-y-auto divide-y divide-[#1E293B]">
                 {threadsQuery.isLoading ? (
-                  <p className="p-4 text-center text-slate-400">Loading client threads…</p>
-                ) : filteredThreads.length === 0 ? (
-                  <p className="p-4 text-center text-slate-400">No matching clients found.</p>
+                  <p className="p-4 text-center text-slate-400">Loading support threads…</p>
+                ) : visibleGuests.length === 0 && visibleClients.length === 0 ? (
+                  <p className="p-4 text-center text-slate-400">No matching conversations found.</p>
                 ) : (
-                  filteredThreads.map((thread) => {
-                    const selected = thread.userId === chatUserId;
-                    return (
-                      <button
-                        key={thread.userId}
-                        type="button"
-                        data-testid={`admin-chat-thread-${thread.userId}`}
-                        onClick={() => setChatUserId(thread.userId)}
-                        className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
-                          selected ? "bg-emerald-500/10 border-l-2 border-l-emerald-500" : "hover:bg-[#080D15]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-white truncate">{thread.userName}</span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {thread.chatMode === "support" && (
-                              <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                                Support
+                  <>
+                    {visibleGuests.length > 0 && (
+                      <div className="bg-[#080D15]/90 px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300 border-b border-[#1E293B]">
+                        Pre-Login Support ({visibleGuests.length})
+                      </div>
+                    )}
+                    {visibleGuests.map((thread) => {
+                      const selected = chatTarget?.kind === "guest" && chatTarget.id === thread.sessionId;
+                      return (
+                        <button
+                          key={`guest-${thread.sessionId}`}
+                          type="button"
+                          data-testid={`admin-guest-chat-thread-${thread.sessionId}`}
+                          onClick={() => setChatTarget({ kind: "guest", id: thread.sessionId })}
+                          className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
+                            selected ? "bg-amber-500/10 border-l-2 border-l-amber-400" : "hover:bg-[#080D15]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-white truncate">{thread.guestName}</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                                {GUEST_SUPPORT_TOPIC_LABELS[thread.topic]}
                               </span>
-                            )}
-                            {thread.unreadCount > 0 && (
-                              <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
-                                {thread.unreadCount}
+                              {thread.unreadCount > 0 && (
+                                <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                                  {thread.unreadCount}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <span className="truncate">
+                              {thread.clientRef ? `${thread.clientRef} · ` : ""}
+                              {thread.guestEmail}
+                            </span>
+                            {thread.lastMessageAt && (
+                              <span className="tabular-nums shrink-0">
+                                {new Date(thread.lastMessageAt).toLocaleDateString()}
                               </span>
                             )}
                           </div>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                          <span className="font-mono truncate">{thread.clientRef || `#${thread.userId}`}</span>
-                          {thread.lastMessageAt && (
-                            <span className="tabular-nums shrink-0">
-                              {new Date(thread.lastMessageAt).toLocaleDateString()}
-                            </span>
-                          )}
-                        </div>
-                        {typingByUser[thread.userId] ? (
-                          <p className="text-[11px] font-medium text-emerald-400 truncate animate-pulse">
-                            {typingByUser[thread.userId].senderRole === "assistant"
-                              ? "Veritas Bot is typing…"
-                              : `${typingByUser[thread.userId].senderName} is typing…`}
-                          </p>
-                        ) : (
-                          thread.lastMessage && (
-                            <p className="text-[11px] text-slate-400 truncate">
-                              {thread.lastSenderRole === "admin"
-                                ? "You: "
-                                : thread.lastSenderRole === "assistant"
-                                  ? "AI: "
-                                  : ""}
-                              {thread.lastMessage}
+                          {typingByGuest[thread.sessionId] ? (
+                            <p className="text-[11px] font-medium text-emerald-400 truncate animate-pulse">
+                              {`${typingByGuest[thread.sessionId].senderName} is typing…`}
                             </p>
-                          )
-                        )}
-                      </button>
-                    );
-                  })
+                          ) : (
+                            thread.lastMessage && (
+                              <p className="text-[11px] text-slate-400 truncate">
+                                {thread.lastSenderRole === "admin"
+                                  ? "You: "
+                                  : thread.lastSenderRole === "assistant"
+                                    ? "AI: "
+                                    : ""}
+                                {thread.lastMessage}
+                              </p>
+                            )
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {visibleClients.length > 0 && visibleGuests.length > 0 && (
+                      <div className="bg-[#080D15]/90 px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 border-b border-[#1E293B]">
+                        Signed-In Clients ({visibleClients.length})
+                      </div>
+                    )}
+                    {visibleClients.map((thread) => {
+                      const selected = chatTarget?.kind === "client" && chatTarget.id === thread.userId;
+                      return (
+                        <button
+                          key={`client-${thread.userId}`}
+                          type="button"
+                          data-testid={`admin-chat-thread-${thread.userId}`}
+                          onClick={() => setChatTarget({ kind: "client", id: thread.userId })}
+                          className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
+                            selected ? "bg-emerald-500/10 border-l-2 border-l-emerald-500" : "hover:bg-[#080D15]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-white truncate">{thread.userName}</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {thread.chatMode === "support" && (
+                                <span className="rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                  Support
+                                </span>
+                              )}
+                              {thread.unreadCount > 0 && (
+                                <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                                  {thread.unreadCount}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <span className="font-mono truncate">{thread.clientRef || `#${thread.userId}`}</span>
+                            {thread.lastMessageAt && (
+                              <span className="tabular-nums shrink-0">
+                                {new Date(thread.lastMessageAt).toLocaleDateString()}
+                              </span>
+                            )}
+                          </div>
+                          {typingByUser[thread.userId] ? (
+                            <p className="text-[11px] font-medium text-emerald-400 truncate animate-pulse">
+                              {typingByUser[thread.userId].senderRole === "assistant"
+                                ? "Veritas Bot is typing…"
+                                : `${typingByUser[thread.userId].senderName} is typing…`}
+                            </p>
+                          ) : (
+                            thread.lastMessage && (
+                              <p className="text-[11px] text-slate-400 truncate">
+                                {thread.lastSenderRole === "admin"
+                                  ? "You: "
+                                  : thread.lastSenderRole === "assistant"
+                                    ? "AI: "
+                                    : ""}
+                                {thread.lastMessage}
+                              </p>
+                            )
+                          )}
+                        </button>
+                      );
+                    })}
+                  </>
                 )}
               </div>
             </section>
 
             {/* Right Active Conversation */}
             <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] flex flex-col overflow-hidden h-[560px]">
-              {!chatUserId ? (
+              {!chatTarget ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-400">
                   <MessageSquare className="w-7 h-7 mb-2 text-slate-600" />
-                  <p className="text-sm font-medium text-white">Select a client to chat</p>
+                  <p className="text-sm font-medium text-white">Select a conversation to reply</p>
                   <p className="text-xs mt-1">
-                    Messages appear live inside the client’s portal Alert &amp; Inbox view without Twilio or SMS.
+                    Handle both signed-in client chats and pre-login visitors needing password reset, lockout, or KYC assistance.
                   </p>
                 </div>
               ) : (
@@ -722,31 +945,44 @@ export function NotificationCenterPanel({
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-semibold text-white">
-                          {activeClient?.name || activeThread?.userName || `Client #${chatUserId}`}
+                          {isGuestSelected
+                            ? activeGuest?.guestName || activeGuestThread?.guestName || `Guest #${chatTarget.id}`
+                            : activeClient?.name || activeClientThread?.userName || `Client #${chatTarget.id}`}
                         </p>
-                        <StatusLabel
-                          tone={(chatDetailQuery.data?.chatMode ?? activeThread?.chatMode) === "support" ? "amber" : "neutral"}
-                        >
-                          {(chatDetailQuery.data?.chatMode ?? activeThread?.chatMode) === "support"
-                            ? "Connected to Support"
-                            : "Veritas Bot Active"}
-                        </StatusLabel>
+                        {isGuestSelected ? (
+                          <StatusLabel tone="amber">
+                            Pre-Login · {GUEST_SUPPORT_TOPIC_LABELS[(activeGuest?.topic ?? activeGuestThread?.topic ?? "general")]}
+                          </StatusLabel>
+                        ) : (
+                          <StatusLabel
+                            tone={(chatDetailQuery.data?.chatMode ?? activeClientThread?.chatMode) === "support" ? "amber" : "neutral"}
+                          >
+                            {(chatDetailQuery.data?.chatMode ?? activeClientThread?.chatMode) === "support"
+                              ? "Connected to Support"
+                              : "Veritas Bot Active"}
+                          </StatusLabel>
+                        )}
                       </div>
                       <p className="text-[11px] text-slate-400 font-mono">
-                        {activeClient?.clientRef || activeThread?.clientRef || `#${chatUserId}`} ·{" "}
-                        {activeClient?.email || activeThread?.userEmail || ""}
+                        {isGuestSelected
+                          ? `${activeGuest?.clientRef || activeGuestThread?.clientRef || "No Client Ref"} · ${activeGuest?.guestEmail || activeGuestThread?.guestEmail || ""}`
+                          : `${activeClient?.clientRef || activeClientThread?.clientRef || `#${chatTarget.id}`} · ${activeClient?.email || activeClientThread?.userEmail || ""}`}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[11px] text-slate-400">
-                        Auto-deletes on session expiry
+                        {isGuestSelected ? "Auto-deletes after 3 days" : "Auto-deletes on session expiry"}
                       </span>
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
                         onClick={() => {
-                          void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", chatUserId, "messages"] });
+                          if (isGuestSelected) {
+                            void queryClient.invalidateQueries({ queryKey: ["/api/admin/guest-chat", chatTarget.id, "messages"] });
+                          } else {
+                            void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", chatTarget.id, "messages"] });
+                          }
                           void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
                         }}
                         className="h-7 px-2.5 border-[#1E293B] text-slate-300 text-[11px]"
@@ -757,7 +993,7 @@ export function NotificationCenterPanel({
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={messages.length === 0 || deleteConversationMutation.isPending}
+                        disabled={(!isGuestSelected && activeMessages.length === 0) || isDeletingChat}
                         onClick={() => setConfirmDeleteChat((v) => !v)}
                         data-testid="button-delete-chat-conversation"
                         className="h-7 px-2.5 border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-900/30 hover:text-rose-200 text-[11px]"
@@ -772,14 +1008,16 @@ export function NotificationCenterPanel({
                       className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-rose-900/50 bg-rose-950/35 text-xs"
                     >
                       <span className="text-rose-200">
-                        Permanently delete all messages in this conversation for both support and client?
+                        {isGuestSelected
+                          ? "Permanently close and delete this pre-login guest support conversation?"
+                          : "Permanently delete all messages in this conversation for both support and client?"}
                       </span>
                       <div className="flex items-center gap-2 shrink-0">
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={deleteConversationMutation.isPending}
+                          disabled={isDeletingChat}
                           onClick={() => setConfirmDeleteChat(false)}
                           className="h-7 px-2.5 border-[#1E293B] text-slate-200 text-[11px]"
                         >
@@ -788,12 +1026,18 @@ export function NotificationCenterPanel({
                         <Button
                           type="button"
                           size="sm"
-                          disabled={deleteConversationMutation.isPending}
-                          onClick={() => deleteConversationMutation.mutate(chatUserId)}
+                          disabled={isDeletingChat}
+                          onClick={() => {
+                            if (isGuestSelected) {
+                              deleteGuestConversationMutation.mutate(chatTarget.id);
+                            } else {
+                              deleteConversationMutation.mutate(chatTarget.id);
+                            }
+                          }}
                           data-testid="confirm-delete-chat-conversation"
                           className="h-7 px-2.5 bg-rose-600 hover:bg-rose-500 text-white text-[11px]"
                         >
-                          {deleteConversationMutation.isPending ? "Deleting…" : "Confirm Delete"}
+                          {isDeletingChat ? "Deleting…" : "Confirm Delete"}
                         </Button>
                       </div>
                     </div>
@@ -803,22 +1047,24 @@ export function NotificationCenterPanel({
                     ref={chatScrollRef}
                     className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#080D15]"
                   >
-                    {chatDetailQuery.isLoading ? (
+                    {detailLoading ? (
                       <p className="py-10 text-center text-slate-400">Loading conversation…</p>
-                    ) : messages.length === 0 && !activeRemoteTyping && !sendChatReplyMutation.isPending ? (
+                    ) : activeMessages.length === 0 && !activeRemoteTyping && !isSendingReply ? (
                       <div className="py-12 text-center text-slate-400 space-y-1">
-                        <p className="text-slate-200 font-medium">No messages with this client yet</p>
-                        <p>Send a message below to initiate a direct in-portal conversation.</p>
+                        <p className="text-slate-200 font-medium">No messages in this thread yet</p>
+                        <p>Send a message below to initiate a live support conversation.</p>
                       </div>
                     ) : (
                       <>
-                        {messages.map((msg) => {
+                        {activeMessages.map((msg) => {
                           const isAdmin = msg.senderRole === "admin";
                           const isAssistant = msg.senderRole === "assistant";
+                          const readByRecipient =
+                            "readByClientAt" in msg ? msg.readByClientAt : msg.readByGuestAt;
                           return (
                             <div
                               key={msg.id}
-                              data-testid={`admin-chat-msg-${msg.id}`}
+                              data-testid={isGuestSelected ? `admin-guest-chat-msg-${msg.id}` : `admin-chat-msg-${msg.id}`}
                               className={`flex flex-col ${isAdmin ? "items-end" : "items-start"}`}
                             >
                               <div
@@ -855,13 +1101,13 @@ export function NotificationCenterPanel({
                                 <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.body}</p>
                                 {isAdmin && (
                                   <div className="mt-1 flex justify-end text-[10px] text-emerald-100/75">
-                                    {msg.readByClientAt ? (
+                                    {readByRecipient ? (
                                       <span className="inline-flex items-center gap-0.5">
-                                        <CheckCheck className="h-3 w-3" /> Read by client
+                                        <CheckCheck className="h-3 w-3" /> {isGuestSelected ? "Read by visitor" : "Read by client"}
                                       </span>
                                     ) : (
                                       <span className="inline-flex items-center gap-0.5">
-                                        <Check className="h-3 w-3" /> Delivered to portal
+                                        <Check className="h-3 w-3" /> Delivered
                                       </span>
                                     )}
                                   </div>
@@ -902,7 +1148,7 @@ export function NotificationCenterPanel({
                           </div>
                         )}
 
-                        {sendChatReplyMutation.isPending && (
+                        {isSendingReply && (
                           <div
                             data-testid="admin-chat-sending-indicator"
                             role="status"
@@ -927,9 +1173,13 @@ export function NotificationCenterPanel({
                     onSubmit={(e) => {
                       e.preventDefault();
                       const text = chatDraft.trim();
-                      if (!text || sendChatReplyMutation.isPending) return;
-                      stopAdminTyping(chatUserId);
-                      sendChatReplyMutation.mutate({ userId: chatUserId, message: text });
+                      if (!text || isSendingReply || !chatTarget) return;
+                      stopAdminTyping(chatTarget);
+                      if (isGuestSelected) {
+                        sendGuestReplyMutation.mutate({ sessionId: chatTarget.id, message: text });
+                      } else {
+                        sendChatReplyMutation.mutate({ userId: chatTarget.id, message: text });
+                      }
                     }}
                     className="p-3 border-t border-[#1E293B] bg-[#0B121D] flex items-end gap-2"
                   >
@@ -938,11 +1188,19 @@ export function NotificationCenterPanel({
                       onChange={(e) => {
                         const val = e.target.value;
                         setChatDraft(val);
-                        if (typeof window === "undefined" || !chatUserId) return;
+                        if (typeof window === "undefined" || !chatTarget) return;
                         if (val.trim().length > 0) {
-                          if (!adminTypingSentRef.current.active || adminTypingSentRef.current.userId !== chatUserId) {
-                            adminTypingSentRef.current = { userId: chatUserId, active: true };
-                            sendAdminTyping(chatUserId, true);
+                          if (
+                            !adminTypingSentRef.current.active ||
+                            adminTypingSentRef.current.id !== chatTarget.id ||
+                            adminTypingSentRef.current.kind !== chatTarget.kind
+                          ) {
+                            adminTypingSentRef.current = { kind: chatTarget.kind, id: chatTarget.id, active: true };
+                            if (chatTarget.kind === "guest") {
+                              sendAdminGuestTyping(chatTarget.id, true);
+                            } else {
+                              sendAdminTyping(chatTarget.id, true);
+                            }
                           }
                           if (adminTypingTimerRef.current !== null) {
                             window.clearTimeout(adminTypingTimerRef.current);
@@ -950,41 +1208,52 @@ export function NotificationCenterPanel({
                           adminTypingTimerRef.current = window.setTimeout(() => {
                             adminTypingTimerRef.current = null;
                             if (adminTypingSentRef.current.active) {
-                              const target = adminTypingSentRef.current.userId;
-                              adminTypingSentRef.current = { userId: 0, active: false };
-                              if (target > 0) sendAdminTyping(target, false);
+                              const prev = adminTypingSentRef.current;
+                              adminTypingSentRef.current = { kind: "client", id: 0, active: false };
+                              if (prev.id > 0) {
+                                if (prev.kind === "guest") sendAdminGuestTyping(prev.id, false);
+                                else sendAdminTyping(prev.id, false);
+                              }
                             }
                           }, 2_500);
                         } else {
-                          stopAdminTyping(chatUserId);
+                          stopAdminTyping(chatTarget);
                         }
                       }}
-                      onBlur={() => stopAdminTyping(chatUserId)}
+                      onBlur={() => stopAdminTyping(chatTarget)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           const text = chatDraft.trim();
-                          if (text && !sendChatReplyMutation.isPending) {
-                            stopAdminTyping(chatUserId);
-                            sendChatReplyMutation.mutate({ userId: chatUserId, message: text });
+                          if (text && !isSendingReply && chatTarget) {
+                            stopAdminTyping(chatTarget);
+                            if (isGuestSelected) {
+                              sendGuestReplyMutation.mutate({ sessionId: chatTarget.id, message: text });
+                            } else {
+                              sendChatReplyMutation.mutate({ userId: chatTarget.id, message: text });
+                            }
                           }
                         }
                       }}
                       rows={2}
                       maxLength={4000}
-                      placeholder="Write a direct reply to this client…"
+                      placeholder={
+                        isGuestSelected
+                          ? "Reply to pre-login support visitor…"
+                          : "Write a direct reply to this client…"
+                      }
                       data-testid="admin-chat-input"
                       className="min-h-[54px] flex-1 resize-none bg-[#080D15] border-[#1E293B] text-white text-xs"
                     />
                     <Button
                       type="submit"
                       size="sm"
-                      disabled={!chatDraft.trim() || sendChatReplyMutation.isPending}
+                      disabled={!chatDraft.trim() || isSendingReply}
                       data-testid="admin-chat-send"
                       className="h-10 px-4 bg-emerald-600 hover:bg-emerald-500 text-white whitespace-nowrap shrink-0 gap-1.5"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      {sendChatReplyMutation.isPending ? "Sending…" : "Send"}
+                      {isSendingReply ? "Sending…" : "Send"}
                     </Button>
                   </form>
                 </>

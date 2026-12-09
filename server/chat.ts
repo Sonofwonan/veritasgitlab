@@ -6,27 +6,38 @@ import { WebSocketServer, WebSocket } from "ws";
 import { z } from "zod";
 import {
   CHAT_RETENTION_MS,
+  GUEST_SUPPORT_TOPICS,
   escalateChatSchema,
   sendChatMessageSchema,
+  sendGuestChatMessageSchema,
+  startGuestChatSchema,
   type AdminChatThreadSummary,
+  type AdminGuestChatThreadSummary,
   type ChatMessageMetadata,
   type ChatMessageRecord,
   type ChatSenderRole,
   type ChatSessionMode,
   type ChatWebSocketEvent,
+  type GuestChatMessageRecord,
+  type GuestChatSenderRole,
+  type GuestChatSessionInfo,
+  type GuestSupportTopic,
 } from "@shared/chat";
 import { users, type User } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { db, hasDatabaseConfig } from "./db";
 import { digest } from "./security/crypto";
 import { isTrustedOrigin } from "./security/origins";
-import { audit, recordComplianceAudit } from "./security/store";
+import { audit, rateLimit, recordComplianceAudit } from "./security/store";
 import { getEffectiveClientControls, getMemoryUsersForAdmin } from "./admin-controls";
 import {
   ChatAiUnavailableError,
   generateClientChatAiReply,
+  generatePublicSupportAiReply,
   isChatAiConfigured,
 } from "./chat-ai";
+
+const GUEST_CHAT_COOKIE = "vw_guest_chat";
 
 type AdminWsTicket = {
   staffId: number | null;
@@ -34,17 +45,33 @@ type AdminWsTicket = {
   expiresAt: number;
 };
 
+type GuestWsTicket = {
+  sessionId: number;
+  guestName: string;
+  expiresAt: number;
+};
+
 type WsClientMeta =
   | { role: "client"; userId: number; clientName: string }
+  | { role: "guest"; sessionId: number; guestName: string }
   | { role: "admin"; staffId: number | null; staffName: string };
 
 const wsTickets = new Map<string, AdminWsTicket>();
+const guestWsTickets = new Map<string, GuestWsTicket>();
 const clientSockets = new Map<number, Set<WebSocket>>();
+const guestSockets = new Map<number, Set<WebSocket>>();
 const adminSockets = new Set<WebSocket>();
 
 const memoryChatMessages: ChatMessageRecord[] = [];
 const memoryChatSessions = new Map<number, { mode: ChatSessionMode; escalatedAt: string | null }>();
 let memoryChatNextId = 1;
+
+type MemoryGuestSessionRow = GuestChatSessionInfo & { tokenDigest: string };
+const memoryGuestSessions = new Map<number, MemoryGuestSessionRow>();
+const memoryGuestMessages: GuestChatMessageRecord[] = [];
+let memoryGuestSessionNextId = 1;
+let memoryGuestMessageNextId = 1;
+const memoryPublicRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function defaultChatMode(): ChatSessionMode {
   return isChatAiConfigured() ? "ai" : "support";
@@ -114,6 +141,149 @@ export function broadcastNotificationToClient(
   }
 }
 
+export function broadcastGuestChatEvent(sessionId: number, event: ChatWebSocketEvent) {
+  const conns = guestSockets.get(sessionId);
+  if (conns) {
+    for (const ws of conns) sendWsPayload(ws, event);
+  }
+  for (const ws of adminSockets) sendWsPayload(ws, event);
+}
+
+function normalizeGuestSenderRole(raw: unknown): GuestChatSenderRole {
+  if (raw === "admin") return "admin";
+  if (raw === "assistant") return "assistant";
+  return "guest";
+}
+
+function normalizeGuestTopic(raw: unknown): GuestSupportTopic {
+  return GUEST_SUPPORT_TOPICS.includes(raw as GuestSupportTopic)
+    ? (raw as GuestSupportTopic)
+    : "general";
+}
+
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  if (!cookieHeader) return {};
+  const out: Record<string, string> = {};
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function extractGuestChatToken(req: Pick<Request, "headers">): string | null {
+  const auth = req.headers.authorization;
+  if (typeof auth === "string" && auth.toLowerCase().startsWith("bearer ")) {
+    const candidate = auth.slice(7).trim();
+    if (/^[a-f0-9]{64}$/i.test(candidate)) return candidate;
+  }
+  const headerToken = req.headers["x-guest-chat-token"];
+  if (typeof headerToken === "string" && /^[a-f0-9]{64}$/i.test(headerToken.trim())) {
+    return headerToken.trim();
+  }
+  const cookieHeader = typeof req.headers.cookie === "string" ? req.headers.cookie : undefined;
+  const cookies = parseCookieHeader(cookieHeader);
+  const cookieToken = cookies[GUEST_CHAT_COOKIE];
+  if (typeof cookieToken === "string" && /^[a-f0-9]{64}$/i.test(cookieToken.trim())) {
+    return cookieToken.trim();
+  }
+  return null;
+}
+
+function guestCookieOptions(req: Request, maxAge?: number) {
+  const isHttps = Boolean(
+    req.secure ||
+    req.get("x-forwarded-proto") === "https" ||
+    process.env.NODE_ENV === "production",
+  );
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isHttps ? "none" : "lax") as "none" | "lax",
+    path: "/",
+    ...(isHttps ? { partitioned: true } : {}),
+    ...(maxAge !== undefined ? { maxAge } : {}),
+  };
+}
+
+class PublicChatRateLimitError extends Error {
+  readonly status: number;
+  constructor(status = 429, message = "Too many support chat requests. Please wait a few minutes and try again.") {
+    super(message);
+    this.name = "PublicChatRateLimitError";
+    this.status = status;
+  }
+}
+
+function getGuestRequestIp(req: Request): string {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) {
+    return fwd.split(",")[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
+async function enforcePublicChatRateLimit(req: Request, scope: string, max: number) {
+  const ip = getGuestRequestIp(req);
+  const key = `${scope}:${ip}`;
+  if (hasDatabaseConfig) {
+    await rateLimit(key, max);
+    return;
+  }
+  const now = Date.now();
+  const existing = memoryPublicRateBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    memoryPublicRateBuckets.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return;
+  }
+  existing.count += 1;
+  if (existing.count > max) {
+    throw new PublicChatRateLimitError(429, "Too many support chat requests. Please wait a few minutes and try again.");
+  }
+}
+
+export async function purgeExpiredGuestChats(
+  pool: Pool,
+  nowMs: number = Date.now(),
+): Promise<number> {
+  if (!hasDatabaseConfig) {
+    const cutoffMs = nowMs - CHAT_RETENTION_MS;
+    const expiredSessionIds = new Set<number>();
+    for (const [id, sess] of memoryGuestSessions.entries()) {
+      const ts = new Date(sess.updatedAt).getTime();
+      if (!Number.isFinite(ts) || ts < cutoffMs) {
+        expiredSessionIds.add(id);
+        memoryGuestSessions.delete(id);
+      }
+    }
+    let removed = 0;
+    for (let i = memoryGuestMessages.length - 1; i >= 0; i--) {
+      const msg = memoryGuestMessages[i];
+      const ts = new Date(msg.createdAt).getTime();
+      if (expiredSessionIds.has(msg.sessionId) || !Number.isFinite(ts) || ts < cutoffMs) {
+        memoryGuestMessages.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed + expiredSessionIds.size;
+  }
+  const { rowCount: msgCount } = await pool.query(
+    `DELETE FROM guest_support_messages WHERE created_at < NOW() - INTERVAL '3 days'`,
+  );
+  const { rowCount: sessCount } = await pool.query(
+    `DELETE FROM guest_support_sessions WHERE updated_at < NOW() - INTERVAL '3 days'`,
+  );
+  return (msgCount ?? 0) + (sessCount ?? 0);
+}
+
 export async function purgeExpiredChatMessages(
   pool: Pool,
   nowMs: number = Date.now(),
@@ -128,12 +298,14 @@ export async function purgeExpiredChatMessages(
         removed++;
       }
     }
+    await purgeExpiredGuestChats(pool, nowMs);
     return removed;
   }
   const { rowCount } = await pool.query(
     `DELETE FROM client_advisor_messages
      WHERE created_at < NOW() - INTERVAL '3 days'`,
   );
+  await purgeExpiredGuestChats(pool, nowMs);
   return rowCount ?? 0;
 }
 
@@ -188,6 +360,37 @@ export async function ensureChatTables(pool: Pool): Promise<void> {
       WHERE sender_role = 'client' AND read_by_admin_at IS NULL;
     CREATE INDEX IF NOT EXISTS client_advisor_messages_created_idx
       ON client_advisor_messages(created_at);
+
+    CREATE TABLE IF NOT EXISTS guest_support_sessions (
+      id SERIAL PRIMARY KEY,
+      token_digest TEXT UNIQUE NOT NULL,
+      guest_name TEXT NOT NULL,
+      guest_email TEXT NOT NULL,
+      client_ref TEXT,
+      topic TEXT NOT NULL DEFAULT 'general',
+      mode TEXT NOT NULL DEFAULT 'support' CHECK (mode IN ('ai', 'support')),
+      escalated_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS guest_support_messages (
+      id SERIAL PRIMARY KEY,
+      session_id INTEGER NOT NULL REFERENCES guest_support_sessions(id) ON DELETE CASCADE,
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('guest', 'admin', 'assistant')),
+      sender_staff_id INTEGER,
+      sender_name TEXT NOT NULL,
+      body TEXT NOT NULL,
+      metadata JSONB,
+      read_by_guest_at TIMESTAMPTZ,
+      read_by_admin_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS guest_support_sessions_updated_idx
+      ON guest_support_sessions(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS guest_support_messages_session_idx
+      ON guest_support_messages(session_id, created_at ASC, id ASC);
   `);
   await purgeExpiredChatMessages(pool);
 }
@@ -504,6 +707,328 @@ async function findClientById(
     clientRef: u.clientRef ?? null,
     accountFrozen: Boolean(u.accountFrozen),
   };
+}
+
+function mapGuestSessionRow(r: any): GuestChatSessionInfo {
+  return {
+    id: Number(r.id),
+    guestName: String(r.guestName || "Guest"),
+    guestEmail: String(r.guestEmail || ""),
+    clientRef: r.clientRef ? String(r.clientRef) : null,
+    topic: normalizeGuestTopic(r.topic),
+    mode: r.mode === "ai" && isChatAiConfigured() ? "ai" : "support",
+    escalatedAt: r.escalatedAt ? new Date(r.escalatedAt).toISOString() : null,
+    createdAt: new Date(r.createdAt).toISOString(),
+    updatedAt: new Date(r.updatedAt).toISOString(),
+  };
+}
+
+function mapGuestMessageRow(r: any): GuestChatMessageRecord {
+  const senderRole = normalizeGuestSenderRole(r.senderRole);
+  return {
+    id: Number(r.id),
+    sessionId: Number(r.sessionId),
+    senderRole,
+    senderStaffId: r.senderStaffId != null ? Number(r.senderStaffId) : null,
+    senderName:
+      senderRole === "guest"
+        ? String(r.senderName || "Visitor")
+        : normalizeClientFacingStaffName(senderRole, r.senderName),
+    body: String(r.body || ""),
+    metadata: parseMetadata(r.metadata),
+    readByGuestAt: r.readByGuestAt ? new Date(r.readByGuestAt).toISOString() : null,
+    readByAdminAt: r.readByAdminAt ? new Date(r.readByAdminAt).toISOString() : null,
+    createdAt: new Date(r.createdAt).toISOString(),
+  };
+}
+
+async function resolveGuestSessionByToken(
+  pool: Pool,
+  rawToken: string | null,
+): Promise<GuestChatSessionInfo | null> {
+  if (!rawToken) return null;
+  await purgeExpiredGuestChats(pool);
+  const tokenDigest = digest(rawToken);
+  if (!hasDatabaseConfig) {
+    for (const s of memoryGuestSessions.values()) {
+      if (s.tokenDigest === tokenDigest) {
+        const { tokenDigest: _td, ...info } = s;
+        return info;
+      }
+    }
+    return null;
+  }
+  const { rows } = await pool.query(
+    `SELECT id, guest_name AS "guestName", guest_email AS "guestEmail",
+            client_ref AS "clientRef", topic, mode, escalated_at AS "escalatedAt",
+            created_at AS "createdAt", updated_at AS "updatedAt"
+     FROM guest_support_sessions
+     WHERE token_digest = $1 AND updated_at >= NOW() - INTERVAL '3 days'
+     LIMIT 1`,
+    [tokenDigest],
+  );
+  return rows[0] ? mapGuestSessionRow(rows[0]) : null;
+}
+
+async function findGuestSessionById(
+  pool: Pool,
+  sessionId: number,
+): Promise<GuestChatSessionInfo | null> {
+  await purgeExpiredGuestChats(pool);
+  if (!hasDatabaseConfig) {
+    const s = memoryGuestSessions.get(sessionId);
+    if (!s) return null;
+    const { tokenDigest: _td, ...info } = s;
+    return info;
+  }
+  const { rows } = await pool.query(
+    `SELECT id, guest_name AS "guestName", guest_email AS "guestEmail",
+            client_ref AS "clientRef", topic, mode, escalated_at AS "escalatedAt",
+            created_at AS "createdAt", updated_at AS "updatedAt"
+     FROM guest_support_sessions
+     WHERE id = $1
+     LIMIT 1`,
+    [sessionId],
+  );
+  return rows[0] ? mapGuestSessionRow(rows[0]) : null;
+}
+
+async function createGuestSession(
+  pool: Pool,
+  input: {
+    guestName: string;
+    guestEmail: string;
+    clientRef: string | null;
+    topic: GuestSupportTopic;
+  },
+): Promise<{ rawToken: string; session: GuestChatSessionInfo }> {
+  const rawToken = randomBytes(32).toString("hex");
+  const tokenDigest = digest(rawToken);
+  const nowIso = new Date().toISOString();
+
+  if (!hasDatabaseConfig) {
+    const row: MemoryGuestSessionRow = {
+      id: memoryGuestSessionNextId++,
+      tokenDigest,
+      guestName: input.guestName,
+      guestEmail: input.guestEmail,
+      clientRef: input.clientRef,
+      topic: input.topic,
+      mode: "support",
+      escalatedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    memoryGuestSessions.set(row.id, row);
+    const { tokenDigest: _td, ...info } = row;
+    return { rawToken, session: info };
+  }
+
+  const { rows: [row] } = await pool.query(
+    `INSERT INTO guest_support_sessions
+       (token_digest, guest_name, guest_email, client_ref, topic, mode, escalated_at, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, 'support', NOW(), NOW(), NOW())
+     RETURNING id, guest_name AS "guestName", guest_email AS "guestEmail",
+               client_ref AS "clientRef", topic, mode, escalated_at AS "escalatedAt",
+               created_at AS "createdAt", updated_at AS "updatedAt"`,
+    [tokenDigest, input.guestName, input.guestEmail, input.clientRef, input.topic],
+  );
+  return { rawToken, session: mapGuestSessionRow(row) };
+}
+
+async function setGuestSessionMode(
+  pool: Pool,
+  sessionId: number,
+  mode: ChatSessionMode,
+  escalatedAt: string | null,
+): Promise<{ mode: ChatSessionMode; escalatedAt: string | null }> {
+  if (!hasDatabaseConfig) {
+    const existing = memoryGuestSessions.get(sessionId);
+    if (existing) {
+      existing.mode = mode;
+      existing.escalatedAt = escalatedAt;
+      existing.updatedAt = new Date().toISOString();
+    }
+    return { mode, escalatedAt };
+  }
+  const { rows: [row] } = await pool.query(
+    `UPDATE guest_support_sessions
+     SET mode = $2, escalated_at = $3, updated_at = NOW()
+     WHERE id = $1
+     RETURNING mode, escalated_at AS "escalatedAt"`,
+    [sessionId, mode, escalatedAt],
+  );
+  return {
+    mode: row?.mode === "ai" && isChatAiConfigured() ? "ai" : "support",
+    escalatedAt: row?.escalatedAt ? new Date(row.escalatedAt).toISOString() : null,
+  };
+}
+
+async function listGuestMessages(
+  pool: Pool,
+  sessionId: number,
+  limit = 200,
+): Promise<GuestChatMessageRecord[]> {
+  await purgeExpiredGuestChats(pool);
+  if (!hasDatabaseConfig) {
+    return memoryGuestMessages
+      .filter((m) => m.sessionId === sessionId)
+      .sort((a, b) => (a.createdAt === b.createdAt ? a.id - b.id : a.createdAt.localeCompare(b.createdAt)))
+      .slice(-limit);
+  }
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT id, session_id AS "sessionId", sender_role AS "senderRole",
+              sender_staff_id AS "senderStaffId", sender_name AS "senderName",
+              body, metadata, read_by_guest_at AS "readByGuestAt",
+              read_by_admin_at AS "readByAdminAt", created_at AS "createdAt"
+       FROM guest_support_messages
+       WHERE session_id = $1 AND created_at >= NOW() - INTERVAL '3 days'
+       ORDER BY created_at DESC, id DESC
+       LIMIT $2
+     ) sub
+     ORDER BY "createdAt" ASC, id ASC`,
+    [sessionId, limit],
+  );
+  return rows.map(mapGuestMessageRow);
+}
+
+async function insertGuestMessage(
+  pool: Pool,
+  input: {
+    sessionId: number;
+    senderRole: GuestChatSenderRole;
+    senderStaffId: number | null;
+    senderName: string;
+    body: string;
+    metadata?: ChatMessageMetadata | null;
+    readByGuest?: boolean;
+    readByAdmin?: boolean;
+  },
+): Promise<GuestChatMessageRecord> {
+  const nowIso = new Date().toISOString();
+  const readByGuestAt =
+    input.senderRole === "guest" || (input.senderRole === "assistant" && input.readByGuest !== false)
+      ? nowIso
+      : null;
+  const readByAdminAt =
+    input.senderRole === "admin" || input.senderRole === "assistant" || input.readByAdmin
+      ? nowIso
+      : null;
+
+  if (!hasDatabaseConfig) {
+    const sess = memoryGuestSessions.get(input.sessionId);
+    if (sess) sess.updatedAt = nowIso;
+    const rec: GuestChatMessageRecord = {
+      id: memoryGuestMessageNextId++,
+      sessionId: input.sessionId,
+      senderRole: input.senderRole,
+      senderStaffId: input.senderStaffId,
+      senderName:
+        input.senderRole === "guest"
+          ? input.senderName
+          : normalizeClientFacingStaffName(input.senderRole, input.senderName),
+      body: input.body,
+      metadata: input.metadata ?? null,
+      readByGuestAt,
+      readByAdminAt,
+      createdAt: nowIso,
+    };
+    memoryGuestMessages.push(rec);
+    if (memoryGuestMessages.length > 5000) memoryGuestMessages.splice(0, memoryGuestMessages.length - 5000);
+    return rec;
+  }
+
+  await pool.query(`UPDATE guest_support_sessions SET updated_at = NOW() WHERE id = $1`, [input.sessionId]);
+  const { rows: [row] } = await pool.query(
+    `INSERT INTO guest_support_messages
+       (session_id, sender_role, sender_staff_id, sender_name, body, metadata, read_by_guest_at, read_by_admin_at)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+     RETURNING id, session_id AS "sessionId", sender_role AS "senderRole",
+               sender_staff_id AS "senderStaffId", sender_name AS "senderName",
+               body, metadata, read_by_guest_at AS "readByGuestAt",
+               read_by_admin_at AS "readByAdminAt", created_at AS "createdAt"`,
+    [
+      input.sessionId,
+      input.senderRole,
+      input.senderStaffId,
+      input.senderName,
+      input.body,
+      input.metadata ? JSON.stringify(input.metadata) : null,
+      readByGuestAt,
+      readByAdminAt,
+    ],
+  );
+  return mapGuestMessageRow(row);
+}
+
+async function markGuestThreadRead(
+  pool: Pool,
+  sessionId: number,
+  readerRole: "guest" | "admin",
+): Promise<string> {
+  const nowIso = new Date().toISOString();
+  if (!hasDatabaseConfig) {
+    for (const msg of memoryGuestMessages) {
+      if (msg.sessionId !== sessionId) continue;
+      if (readerRole === "guest" && (msg.senderRole === "admin" || msg.senderRole === "assistant") && !msg.readByGuestAt) {
+        msg.readByGuestAt = nowIso;
+      } else if (readerRole === "admin" && msg.senderRole === "guest" && !msg.readByAdminAt) {
+        msg.readByAdminAt = nowIso;
+      }
+    }
+    return nowIso;
+  }
+  if (readerRole === "guest") {
+    await pool.query(
+      `UPDATE guest_support_messages
+       SET read_by_guest_at = COALESCE(read_by_guest_at, NOW())
+       WHERE session_id = $1 AND sender_role IN ('admin', 'assistant') AND read_by_guest_at IS NULL`,
+      [sessionId],
+    );
+  } else {
+    await pool.query(
+      `UPDATE guest_support_messages
+       SET read_by_admin_at = COALESCE(read_by_admin_at, NOW())
+       WHERE session_id = $1 AND sender_role = 'guest' AND read_by_admin_at IS NULL`,
+      [sessionId],
+    );
+  }
+  return nowIso;
+}
+
+async function deleteGuestSession(pool: Pool, sessionId: number): Promise<number> {
+  let deletedMessages = 0;
+  if (!hasDatabaseConfig) {
+    for (let i = memoryGuestMessages.length - 1; i >= 0; i--) {
+      if (memoryGuestMessages[i].sessionId === sessionId) {
+        memoryGuestMessages.splice(i, 1);
+        deletedMessages++;
+      }
+    }
+    memoryGuestSessions.delete(sessionId);
+  } else {
+    const { rowCount: mCount } = await pool.query(
+      `DELETE FROM guest_support_messages WHERE session_id = $1`,
+      [sessionId],
+    );
+    deletedMessages = mCount ?? 0;
+    await pool.query(`DELETE FROM guest_support_sessions WHERE id = $1`, [sessionId]);
+  }
+  const deletedAt = new Date().toISOString();
+  broadcastGuestChatEvent(sessionId, { type: "guest-chat:deleted", sessionId, deletedAt });
+  const conns = guestSockets.get(sessionId);
+  if (conns) {
+    for (const ws of conns) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+    guestSockets.delete(sessionId);
+  }
+  return deletedMessages;
 }
 
 let chatRetentionTimer: ReturnType<typeof setInterval> | null = null;
@@ -940,6 +1465,388 @@ export function registerChatRoutes(
     }
   });
 
+  // ── Public Pre-Login Support Chat Routes (No login required) ───────────────
+  app.get("/api/public/chat/session", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const rawToken = extractGuestChatToken(req);
+      const session = await resolveGuestSessionByToken(pool, rawToken);
+      if (!session) {
+        return res.json({
+          active: false,
+          session: null,
+          messages: [],
+          unreadCount: 0,
+          mode: "support",
+          escalatedAt: null,
+          aiAvailable: isChatAiConfigured(),
+        });
+      }
+      const messages = await listGuestMessages(pool, session.id);
+      const unreadCount = messages.filter((m) => m.senderRole === "admin" && !m.readByGuestAt).length;
+      return res.json({
+        active: true,
+        session,
+        messages,
+        unreadCount,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+        aiAvailable: isChatAiConfigured(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to load support session" });
+    }
+  });
+
+  app.post("/api/public/chat/session", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      await enforcePublicChatRateLimit(req, "guest_chat_start", 15);
+      const parsed = startGuestChatSchema.parse(req.body ?? {});
+      const clientRef = parsed.clientRef?.trim() ? parsed.clientRef.trim() : null;
+      const { rawToken, session } = await createGuestSession(pool, {
+        guestName: parsed.name,
+        guestEmail: parsed.email.toLowerCase(),
+        clientRef,
+        topic: parsed.topic,
+      });
+
+      const messages: GuestChatMessageRecord[] = [];
+      if (parsed.initialMessage) {
+        const firstMsg = await insertGuestMessage(pool, {
+          sessionId: session.id,
+          senderRole: "guest",
+          senderStaffId: null,
+          senderName: session.guestName,
+          body: parsed.initialMessage,
+          readByAdmin: false,
+        });
+        messages.push(firstMsg);
+        broadcastGuestChatEvent(session.id, { type: "guest-chat:message", message: firstMsg });
+      }
+
+      broadcastGuestChatEvent(session.id, {
+        type: "guest-chat:mode",
+        sessionId: session.id,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+      });
+
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "guest_support_chat_started",
+        severity: "info",
+        actorType: "client",
+        actorLabel: clientRef || session.guestName,
+        targetClientRef: clientRef,
+        metadata: { sessionId: session.id, topic: session.topic, hasInitialMessage: Boolean(parsed.initialMessage) },
+      });
+
+      res.cookie(GUEST_CHAT_COOKIE, rawToken, guestCookieOptions(req, CHAT_RETENTION_MS));
+      return res.status(201).json({
+        active: true,
+        session,
+        messages,
+        unreadCount: 0,
+        mode: session.mode,
+        escalatedAt: session.escalatedAt,
+        aiAvailable: isChatAiConfigured(),
+        token: rawToken,
+      });
+    } catch (err: any) {
+      if (err instanceof PublicChatRateLimitError || (typeof err?.status === "number" && err.status >= 400 && err.status < 500)) {
+        return res.status(err.status).json({ message: err.message });
+      }
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid support chat details" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to start support chat" });
+    }
+  });
+
+  app.post("/api/public/chat/ws-ticket", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      const session = await resolveGuestSessionByToken(pool, extractGuestChatToken(req));
+      if (!session) {
+        return res.status(401).json({ message: "Start a support chat first." });
+      }
+      const now = Date.now();
+      for (const [k, ticket] of guestWsTickets.entries()) {
+        if (ticket.expiresAt <= now) guestWsTickets.delete(k);
+      }
+      const rawTicket = randomBytes(32).toString("hex");
+      guestWsTickets.set(digest(rawTicket), {
+        sessionId: session.id,
+        guestName: session.guestName,
+        expiresAt: now + 30_000,
+      });
+      return res.json({ ticket: rawTicket, expiresInMs: 30_000 });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to issue live chat ticket" });
+    }
+  });
+
+  app.post("/api/public/chat/messages", async (req, res) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      await enforcePublicChatRateLimit(req, "guest_chat_msg", 40);
+      const session = await resolveGuestSessionByToken(pool, extractGuestChatToken(req));
+      if (!session) {
+        return res.status(401).json({ message: "Your support session has expired. Start a new chat." });
+      }
+
+      const { message, mode: requestedMode } = sendGuestChatMessageSchema.parse(req.body);
+      const aiAllowed = isChatAiConfigured();
+      let effectiveMode: ChatSessionMode = session.mode;
+      let escalatedAt = session.escalatedAt;
+
+      if (requestedMode && requestedMode !== session.mode && (requestedMode !== "ai" || aiAllowed)) {
+        const nextEscalatedAt = requestedMode === "support" ? escalatedAt || new Date().toISOString() : null;
+        const updated = await setGuestSessionMode(pool, session.id, requestedMode, nextEscalatedAt);
+        effectiveMode = updated.mode;
+        escalatedAt = updated.escalatedAt;
+        broadcastGuestChatEvent(session.id, {
+          type: "guest-chat:mode",
+          sessionId: session.id,
+          mode: effectiveMode,
+          escalatedAt,
+        });
+      }
+
+      const historyBefore = await listGuestMessages(pool, session.id, 25);
+      const guestRecord = await insertGuestMessage(pool, {
+        sessionId: session.id,
+        senderRole: "guest",
+        senderStaffId: null,
+        senderName: session.guestName,
+        body: message,
+        readByAdmin: false,
+      });
+      broadcastGuestChatEvent(session.id, { type: "guest-chat:message", message: guestRecord });
+
+      if (effectiveMode === "ai" && aiAllowed) {
+        broadcastGuestChatEvent(session.id, {
+          type: "guest-chat:typing",
+          sessionId: session.id,
+          senderRole: "assistant",
+          senderName: "Veritas Bot",
+          isTyping: true,
+        });
+        try {
+          const aiResult = await generatePublicSupportAiReply({
+            guestName: session.guestName,
+            topic: session.topic,
+            userMessage: message,
+            history: historyBefore,
+          });
+
+          if (!aiResult.handoffRequested) {
+            if (!hasDatabaseConfig) {
+              const memMsg = memoryGuestMessages.find((m) => m.id === guestRecord.id);
+              if (memMsg) memMsg.readByAdminAt = new Date().toISOString();
+            } else {
+              await pool.query(
+                `UPDATE guest_support_messages
+                 SET read_by_admin_at = COALESCE(read_by_admin_at, NOW())
+                 WHERE id = $1`,
+                [guestRecord.id],
+              );
+            }
+          }
+
+          const assistantRecord = await insertGuestMessage(pool, {
+            sessionId: session.id,
+            senderRole: "assistant",
+            senderStaffId: null,
+            senderName: "Veritas Bot",
+            body: aiResult.reply,
+            metadata: {
+              suggestedRoutes: aiResult.suggestedRoutes,
+              offerSupport: aiResult.offerSupport,
+              escalatedToSupport: aiResult.handoffRequested,
+            },
+            readByGuest: true,
+          });
+          broadcastGuestChatEvent(session.id, { type: "guest-chat:message", message: assistantRecord });
+
+          if (aiResult.handoffRequested) {
+            const escalated = await setGuestSessionMode(pool, session.id, "support", new Date().toISOString());
+            effectiveMode = escalated.mode;
+            escalatedAt = escalated.escalatedAt;
+            broadcastGuestChatEvent(session.id, {
+              type: "guest-chat:mode",
+              sessionId: session.id,
+              mode: effectiveMode,
+              escalatedAt,
+            });
+          }
+
+          return res.status(201).json({
+            message: guestRecord,
+            assistantMessage: assistantRecord,
+            mode: effectiveMode,
+            escalatedAt,
+            aiAvailable: aiAllowed,
+          });
+        } catch (aiErr) {
+          if (aiErr instanceof ChatAiUnavailableError) {
+            return res.status(503).json({
+              message: aiErr.message,
+              code: aiErr.code,
+              guestMessage: guestRecord,
+              mode: effectiveMode,
+              escalatedAt,
+              aiAvailable: aiAllowed,
+            });
+          }
+          throw aiErr;
+        } finally {
+          broadcastGuestChatEvent(session.id, {
+            type: "guest-chat:typing",
+            sessionId: session.id,
+            senderRole: "assistant",
+            senderName: "Veritas Bot",
+            isTyping: false,
+          });
+        }
+      }
+
+      return res.status(201).json({
+        message: guestRecord,
+        assistantMessage: null,
+        mode: effectiveMode,
+        escalatedAt,
+        aiAvailable: aiAllowed,
+      });
+    } catch (err: any) {
+      if (err instanceof PublicChatRateLimitError || (typeof err?.status === "number" && err.status >= 400 && err.status < 500)) {
+        return res.status(err.status).json({ message: err.message });
+      }
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid support message" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to send support message" });
+    }
+  });
+
+  app.post("/api/public/chat/escalate", async (req, res) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      const session = await resolveGuestSessionByToken(pool, extractGuestChatToken(req));
+      if (!session) {
+        return res.status(401).json({ message: "Start a support chat first." });
+      }
+      const { note } = escalateChatSchema.parse(req.body ?? {});
+      const updated = await setGuestSessionMode(pool, session.id, "support", new Date().toISOString());
+      const handoffBody = note
+        ? `Connected to Veritas Support (${note}). Our Support team can see your request and will reply here shortly.`
+        : "You are connected with Veritas Support. Our Support team can see your details and will reply here shortly.";
+      const handoffMessage = await insertGuestMessage(pool, {
+        sessionId: session.id,
+        senderRole: "assistant",
+        senderStaffId: null,
+        senderName: "Veritas Support Desk",
+        body: handoffBody,
+        metadata: { escalatedToSupport: true },
+        readByGuest: true,
+      });
+      broadcastGuestChatEvent(session.id, {
+        type: "guest-chat:mode",
+        sessionId: session.id,
+        mode: updated.mode,
+        escalatedAt: updated.escalatedAt,
+      });
+      broadcastGuestChatEvent(session.id, { type: "guest-chat:message", message: handoffMessage });
+      return res.json({ ok: true, mode: updated.mode, escalatedAt: updated.escalatedAt, message: handoffMessage });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to connect to Support" });
+    }
+  });
+
+  app.post("/api/public/chat/ai-mode", async (req, res) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      const session = await resolveGuestSessionByToken(pool, extractGuestChatToken(req));
+      if (!session) {
+        return res.status(401).json({ message: "Start a support chat first." });
+      }
+      if (!isChatAiConfigured()) {
+        return res.status(503).json({
+          message: "Veritas Bot is temporarily unavailable. Continue chatting directly with Veritas Support.",
+        });
+      }
+      const updated = await setGuestSessionMode(pool, session.id, "ai", null);
+      broadcastGuestChatEvent(session.id, {
+        type: "guest-chat:mode",
+        sessionId: session.id,
+        mode: updated.mode,
+        escalatedAt: null,
+      });
+      return res.json({ ok: true, mode: updated.mode, escalatedAt: null });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to switch to Veritas Bot" });
+    }
+  });
+
+  app.post("/api/public/chat/read", async (req, res) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      const session = await resolveGuestSessionByToken(pool, extractGuestChatToken(req));
+      if (!session) {
+        return res.status(401).json({ message: "No active support session." });
+      }
+      const readAt = await markGuestThreadRead(pool, session.id, "guest");
+      broadcastGuestChatEvent(session.id, {
+        type: "guest-chat:read",
+        sessionId: session.id,
+        readerRole: "guest",
+        readAt,
+      });
+      return res.json({ ok: true, readAt });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to mark messages read" });
+    }
+  });
+
+  app.post("/api/public/chat/close", async (req, res) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (!isTrustedOrigin(origin, req)) {
+      return res.status(403).json({ message: "Origin not permitted" });
+    }
+    try {
+      const session = await resolveGuestSessionByToken(pool, extractGuestChatToken(req));
+      if (session) {
+        await deleteGuestSession(pool, session.id);
+      }
+      res.clearCookie(GUEST_CHAT_COOKIE, guestCookieOptions(req));
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to close support chat" });
+    }
+  });
+
   // ── Admin / Support Live Chat Routes ────────────────────────────────────────
   app.post("/api/admin/chat/ws-ticket", requireAdmin, async (req, res) => {
     res.set("Cache-Control", "no-store");
@@ -1038,6 +1945,94 @@ export function registerChatRoutes(
         }));
       }
 
+      let guestThreads: AdminGuestChatThreadSummary[] = [];
+      if (!hasDatabaseConfig) {
+        guestThreads = Array.from(memoryGuestSessions.values()).map((s) => {
+          const msgs = memoryGuestMessages
+            .filter((m) => m.sessionId === s.id)
+            .sort((a, b) => (a.createdAt === b.createdAt ? a.id - b.id : a.createdAt.localeCompare(b.createdAt)));
+          const unreadCount = msgs.filter((m) => m.senderRole === "guest" && !m.readByAdminAt).length;
+          const last = msgs[msgs.length - 1] ?? null;
+          return {
+            sessionId: s.id,
+            guestName: s.guestName,
+            guestEmail: s.guestEmail,
+            clientRef: s.clientRef,
+            topic: s.topic,
+            unreadCount,
+            totalMessages: msgs.length,
+            lastMessage: last ? last.body : null,
+            lastSenderRole: last ? last.senderRole : null,
+            lastMessageAt: last ? last.createdAt : s.updatedAt,
+            chatMode: s.mode,
+            escalatedAt: s.escalatedAt,
+            createdAt: s.createdAt,
+          };
+        });
+      } else {
+        const { rows: guestRows } = await pool.query(
+          `SELECT s.id AS "sessionId",
+                  s.guest_name AS "guestName",
+                  s.guest_email AS "guestEmail",
+                  s.client_ref AS "clientRef",
+                  s.topic,
+                  s.mode AS "chatMode",
+                  s.escalated_at AS "escalatedAt",
+                  s.created_at AS "createdAt",
+                  s.updated_at AS "updatedAt",
+                  COALESCE(agg.unread_count, 0)::int AS "unreadCount",
+                  COALESCE(agg.total_messages, 0)::int AS "totalMessages",
+                  last_msg.body AS "lastMessage",
+                  last_msg.sender_role AS "lastSenderRole",
+                  last_msg.created_at AS "lastMessageAt"
+           FROM guest_support_sessions s
+           LEFT JOIN (
+             SELECT session_id,
+                    COUNT(*)::int AS total_messages,
+                    COUNT(*) FILTER (WHERE sender_role = 'guest' AND read_by_admin_at IS NULL)::int AS unread_count
+             FROM guest_support_messages
+             GROUP BY session_id
+           ) agg ON agg.session_id = s.id
+           LEFT JOIN LATERAL (
+             SELECT body, sender_role, created_at
+             FROM guest_support_messages m
+             WHERE m.session_id = s.id
+             ORDER BY m.created_at DESC, m.id DESC
+             LIMIT 1
+           ) last_msg ON TRUE`,
+        );
+        guestThreads = guestRows.map((r: any) => ({
+          sessionId: Number(r.sessionId),
+          guestName: String(r.guestName || "Guest"),
+          guestEmail: String(r.guestEmail || ""),
+          clientRef: r.clientRef ?? null,
+          topic: normalizeGuestTopic(r.topic),
+          unreadCount: Number(r.unreadCount || 0),
+          totalMessages: Number(r.totalMessages || 0),
+          lastMessage: r.lastMessage ?? null,
+          lastSenderRole:
+            r.lastSenderRole === "admin" || r.lastSenderRole === "guest" || r.lastSenderRole === "assistant"
+              ? r.lastSenderRole
+              : null,
+          lastMessageAt: r.lastMessageAt
+            ? new Date(r.lastMessageAt).toISOString()
+            : r.updatedAt
+              ? new Date(r.updatedAt).toISOString()
+              : null,
+          chatMode: r.chatMode === "ai" && isChatAiConfigured() ? "ai" : "support",
+          escalatedAt: r.escalatedAt ? new Date(r.escalatedAt).toISOString() : null,
+          createdAt: new Date(r.createdAt).toISOString(),
+        }));
+      }
+
+      guestThreads.sort((a, b) => {
+        if (b.unreadCount !== a.unreadCount) return b.unreadCount - a.unreadCount;
+        const aTime = a.lastMessageAt || a.createdAt;
+        const bTime = b.lastMessageAt || b.createdAt;
+        if (aTime !== bTime) return bTime.localeCompare(aTime);
+        return b.sessionId - a.sessionId;
+      });
+
       threads.sort((a, b) => {
         if (b.unreadCount !== a.unreadCount) return b.unreadCount - a.unreadCount;
         const aEsc = a.chatMode === "support" ? 1 : 0;
@@ -1049,8 +2044,10 @@ export function registerChatRoutes(
         return a.userId - b.userId;
       });
 
-      const totalUnread = threads.reduce((sum, t) => sum + t.unreadCount, 0);
-      return res.json({ threads, totalUnread });
+      const totalUnread =
+        threads.reduce((sum, t) => sum + t.unreadCount, 0) +
+        guestThreads.reduce((sum, t) => sum + t.unreadCount, 0);
+      return res.json({ threads, guestThreads, totalUnread });
     } catch (err: any) {
       return res.status(500).json({ message: err?.message || "Failed to load client chat threads" });
     }
@@ -1187,6 +2184,124 @@ export function registerChatRoutes(
       return res.status(500).json({ message: err?.message || "Failed to delete conversation" });
     }
   });
+
+  // ── Admin / Support Pre-Login Guest Chat Routes ─────────────────────────────
+  app.get("/api/admin/guest-chat/:sessionId/messages", requireAdmin, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.sessionId);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid support session ID" });
+
+    try {
+      const session = await findGuestSessionById(pool, parsedId.data);
+      if (!session) return res.status(404).json({ message: "Guest support thread not found" });
+      const messages = await listGuestMessages(pool, session.id);
+      const unreadCount = messages.filter((m) => m.senderRole === "guest" && !m.readByAdminAt).length;
+      return res.json({ session, messages, unreadCount });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to load guest support thread" });
+    }
+  });
+
+  app.post("/api/admin/guest-chat/:sessionId/messages", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.sessionId);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid support session ID" });
+
+    try {
+      const session = await findGuestSessionById(pool, parsedId.data);
+      if (!session) return res.status(404).json({ message: "Guest support thread not found" });
+
+      const { message } = sendGuestChatMessageSchema.parse(req.body);
+      const staffName = staffLabel(req);
+      if (session.mode !== "support") {
+        const updated = await setGuestSessionMode(
+          pool,
+          session.id,
+          "support",
+          session.escalatedAt || new Date().toISOString(),
+        );
+        broadcastGuestChatEvent(session.id, {
+          type: "guest-chat:mode",
+          sessionId: session.id,
+          mode: updated.mode,
+          escalatedAt: updated.escalatedAt,
+        });
+      }
+
+      const record = await insertGuestMessage(pool, {
+        sessionId: session.id,
+        senderRole: "admin",
+        senderStaffId: req.adminStaff?.id ?? null,
+        senderName: staffName,
+        body: message,
+      });
+
+      broadcastGuestChatEvent(session.id, { type: "guest-chat:message", message: record });
+
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_guest_chat_message_sent",
+        severity: "info",
+        actorType: "admin",
+        actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+        actorLabel: staffName,
+        targetClientRef: session.clientRef,
+        metadata: { sessionId: session.id, messageId: record.id, length: message.length },
+      });
+
+      return res.status(201).json({ message: record });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.errors[0]?.message || "Invalid support reply" });
+      }
+      return res.status(500).json({ message: err?.message || "Failed to send support reply" });
+    }
+  });
+
+  app.post("/api/admin/guest-chat/:sessionId/read", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.sessionId);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid support session ID" });
+    try {
+      const readAt = await markGuestThreadRead(pool, parsedId.data, "admin");
+      broadcastGuestChatEvent(parsedId.data, {
+        type: "guest-chat:read",
+        sessionId: parsedId.data,
+        readerRole: "admin",
+        readAt,
+      });
+      return res.json({ ok: true, readAt });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to mark guest messages read" });
+    }
+  });
+
+  app.delete("/api/admin/guest-chat/:sessionId", requireAdmin, async (req, res) => {
+    const parsedId = z.coerce.number().int().positive().safeParse(req.params.sessionId);
+    if (!parsedId.success) return res.status(400).json({ message: "Invalid support session ID" });
+    try {
+      const session = await findGuestSessionById(pool, parsedId.data);
+      if (!session) return res.status(404).json({ message: "Guest support thread not found" });
+      const deletedCount = await deleteGuestSession(pool, session.id);
+      const deletedAt = new Date().toISOString();
+
+      const staffName = staffLabel(req);
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_guest_chat_conversation_deleted",
+        severity: "warning",
+        actorType: "admin",
+        actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+        actorLabel: staffName,
+        targetClientRef: session.clientRef,
+        metadata: { sessionId: session.id, deletedCount },
+      });
+
+      return res.json({ ok: true, deletedCount, deletedAt });
+    } catch (err: any) {
+      return res.status(500).json({ message: err?.message || "Failed to delete guest conversation" });
+    }
+  });
 }
 
 export function setupChatWebSocket(
@@ -1226,10 +2341,16 @@ export function setupChatWebSocket(
 
     if (ticketParam) {
       const ticketDigest = digest(ticketParam);
-      const entry = wsTickets.get(ticketDigest);
+      const adminEntry = wsTickets.get(ticketDigest);
       wsTickets.delete(ticketDigest);
-      if (entry && entry.expiresAt > Date.now()) {
-        meta = { role: "admin", staffId: entry.staffId, staffName: entry.staffName };
+      if (adminEntry && adminEntry.expiresAt > Date.now()) {
+        meta = { role: "admin", staffId: adminEntry.staffId, staffName: adminEntry.staffName };
+      } else {
+        const guestEntry = guestWsTickets.get(ticketDigest);
+        guestWsTickets.delete(ticketDigest);
+        if (guestEntry && guestEntry.expiresAt > Date.now()) {
+          meta = { role: "guest", sessionId: guestEntry.sessionId, guestName: guestEntry.guestName };
+        }
       }
     } else {
       const clientUser = await authenticateWsClient(req as unknown as Request);
@@ -1269,6 +2390,14 @@ export function setupChatWebSocket(
     if (meta.role === "admin") {
       adminSockets.add(ws);
       sendWsPayload(ws, { type: "chat:connected", role: "admin" });
+    } else if (meta.role === "guest") {
+      let set = guestSockets.get(meta.sessionId);
+      if (!set) {
+        set = new Set<WebSocket>();
+        guestSockets.set(meta.sessionId, set);
+      }
+      set.add(ws);
+      sendWsPayload(ws, { type: "chat:connected", role: "guest", sessionId: meta.sessionId });
     } else {
       let set = clientSockets.get(meta.userId);
       if (!set) {
@@ -1284,7 +2413,7 @@ export function setupChatWebSocket(
         const text = typeof rawData === "string" ? rawData : rawData.toString("utf8");
         if (text.length > 1024) return;
         const parsed = JSON.parse(text);
-        if (!parsed || parsed.type !== "chat:typing") return;
+        if (!parsed || (parsed.type !== "chat:typing" && parsed.type !== "guest-chat:typing")) return;
         const isTyping = Boolean(parsed.isTyping);
         if (meta.role === "client") {
           for (const adminWs of adminSockets) {
@@ -1295,6 +2424,31 @@ export function setupChatWebSocket(
               senderName: meta.clientName,
               isTyping,
             });
+          }
+        } else if (meta.role === "guest") {
+          for (const adminWs of adminSockets) {
+            sendWsPayload(adminWs, {
+              type: "guest-chat:typing",
+              sessionId: meta.sessionId,
+              senderRole: "guest",
+              senderName: meta.guestName,
+              isTyping,
+            });
+          }
+        } else if (parsed.type === "guest-chat:typing") {
+          const targetSessionId = Number(parsed.sessionId);
+          if (!Number.isInteger(targetSessionId) || targetSessionId <= 0) return;
+          const guestConns = guestSockets.get(targetSessionId);
+          if (guestConns) {
+            for (const gWs of guestConns) {
+              sendWsPayload(gWs, {
+                type: "guest-chat:typing",
+                sessionId: targetSessionId,
+                senderRole: "admin",
+                senderName: normalizeClientFacingStaffName("admin", meta.staffName),
+                isTyping,
+              });
+            }
           }
         } else {
           const targetUserId = Number(parsed.userId);
@@ -1320,6 +2474,21 @@ export function setupChatWebSocket(
     ws.on("close", () => {
       if (meta.role === "admin") {
         adminSockets.delete(ws);
+      } else if (meta.role === "guest") {
+        for (const adminWs of adminSockets) {
+          sendWsPayload(adminWs, {
+            type: "guest-chat:typing",
+            sessionId: meta.sessionId,
+            senderRole: "guest",
+            senderName: meta.guestName,
+            isTyping: false,
+          });
+        }
+        const set = guestSockets.get(meta.sessionId);
+        if (set) {
+          set.delete(ws);
+          if (set.size === 0) guestSockets.delete(meta.sessionId);
+        }
       } else {
         for (const adminWs of adminSockets) {
           sendWsPayload(adminWs, {

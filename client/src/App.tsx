@@ -10,6 +10,7 @@ import { SessionLoadError } from "@/components/session-load-error";
 import { applyThemeMode, normalizeThemeMode, readStoredThemeMode } from "@/lib/theme";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { applySiteTheme, normalizeSiteThemeId } from "@/lib/site-theme";
+import { FloatingGuestSupport } from "@/components/floating-guest-support";
 
 import NotFound from "@/pages/not-found";
 import HomePage from "@/pages/home";
@@ -134,6 +135,14 @@ function ThemeSync() {
   return null;
 }
 
+function PublicGuestSupport() {
+  const { user, isLoading } = useAuth();
+  const [location] = useLocation();
+  const isAdminRoute = location === "/admin" || location.startsWith("/admin/");
+  const enabled = !isLoading && !user && !isAdminRoute;
+  return <FloatingGuestSupport enabled={enabled} />;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -141,6 +150,7 @@ function App() {
         <ThemeSync />
         <Toaster />
         <Router />
+        <PublicGuestSupport />
       </TooltipProvider>
     </QueryClientProvider>
   );

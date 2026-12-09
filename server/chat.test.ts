@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import express from "express";
 import type { Pool } from "pg";
 import { DEFAULT_CLIENT_FEATURE_FLAGS } from "@shared/client-controls";
-import { isRoutePermittedForClient, sanitizeSuggestedRoutes } from "./chat-ai";
+import { isRoutePermittedForClient, sanitizePublicSuggestedRoutes, sanitizeSuggestedRoutes } from "./chat-ai";
 import { registerChatRoutes } from "./chat";
 import { hasDatabaseConfig } from "./db";
 import {
@@ -410,6 +410,154 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
       const serialized = JSON.stringify(clientInboxAfter);
       assert.ok(!serialized.includes(secretRef), "Client inbox leaked literal clientRef");
       assert.ok(!serialized.includes("{{clientRef}}"), "Client inbox leaked clientRef placeholder");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("enforces public AI route allowlist and supports isolated pre-login guest chat with admin reply flow", async () => {
+    const safePublic = sanitizePublicSuggestedRoutes([
+      { label: "Sign In", route: "/auth" },
+      { label: "Password Reset", route: "/activate" },
+      { label: "Dashboard (Blocked)", route: "/dashboard" },
+      { label: "Admin (Blocked)", route: "/admin" },
+      { label: "External", route: "https://evil.example" },
+    ]);
+    assert.deepEqual(safePublic, [
+      { label: "Sign In", route: "/auth" },
+      { label: "Password Reset", route: "/activate" },
+    ]);
+
+    if (hasDatabaseConfig) {
+      return;
+    }
+
+    const app = express();
+    app.use(express.json());
+    const requireAuth: express.RequestHandler = (_req, res) => {
+      res.status(401).json({ message: "Not logged in" });
+    };
+    const requireAdmin: express.RequestHandler = (req, _res, next) => {
+      (req as any).adminStaff = { id: 7, displayName: "Elena Vance" };
+      next();
+    };
+    const fakePool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as Pool;
+
+    registerChatRoutes(app, fakePool, requireAdmin, requireAuth);
+    const server = app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Unauthenticated visitor starts with inactive session
+      const initial = await (await fetch(`${baseUrl}/api/public/chat/session`)).json();
+      assert.equal(initial.active, false);
+      assert.deepEqual(initial.messages, []);
+
+      // Reject message before starting session
+      const unauthedMsgRes = await fetch(`${baseUrl}/api/public/chat/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Locked out" }),
+      });
+      assert.equal(unauthedMsgRes.status, 401);
+
+      // Guest A starts a pre-login password reset chat
+      const startARes = await fetch(`${baseUrl}/api/public/chat/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Jordan Mercer",
+          email: "Jordan.Mercer@Example.com",
+          clientRef: "VW-440FR",
+          topic: "password_reset",
+          initialMessage: "I need a password reset link before I can log in.",
+        }),
+      });
+      assert.equal(startARes.status, 201);
+      const cookieA = startARes.headers.get("set-cookie");
+      assert.ok(cookieA?.includes("vw_guest_chat="));
+      assert.ok(cookieA?.includes("HttpOnly"));
+      const startAJson = await startARes.json();
+      assert.equal(startAJson.active, true);
+      assert.equal(startAJson.session.topic, "password_reset");
+      assert.equal(startAJson.session.guestEmail, "jordan.mercer@example.com");
+      assert.equal(startAJson.messages.length, 1);
+      const tokenA = startAJson.token as string;
+      const sessionAId = startAJson.session.id as number;
+
+      // Guest B starts a separate session (must never see Guest A's messages)
+      const startBRes = await fetch(`${baseUrl}/api/public/chat/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Taylor Chen",
+          email: "taylor@example.com",
+          topic: "kyc_verification",
+          initialMessage: "Need help checking KYC steps.",
+        }),
+      });
+      assert.equal(startBRes.status, 201);
+      const startBJson = await startBRes.json();
+      const tokenB = startBJson.token as string;
+      assert.notEqual(startBJson.session.id, sessionAId);
+
+      const getB = await (
+        await fetch(`${baseUrl}/api/public/chat/session`, {
+          headers: { Authorization: `Bearer ${tokenB}` },
+        })
+      ).json();
+      assert.equal(getB.messages.length, 1);
+      assert.equal(getB.messages[0].body, "Need help checking KYC steps.");
+
+      // Admin sees guestThreads and unread counts
+      const threadsJson = await (await fetch(`${baseUrl}/api/admin/chat/threads`)).json();
+      const guestThreadA = threadsJson.guestThreads.find((g: any) => g.sessionId === sessionAId);
+      assert.ok(guestThreadA);
+      assert.equal(guestThreadA.unreadCount, 1);
+      assert.equal(guestThreadA.topic, "password_reset");
+
+      // Admin reads & replies to Guest A
+      await fetch(`${baseUrl}/api/admin/guest-chat/${sessionAId}/read`, { method: "POST" });
+      const adminReplyRes = await fetch(`${baseUrl}/api/admin/guest-chat/${sessionAId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "We have verified your request and sent a new link." }),
+      });
+      assert.equal(adminReplyRes.status, 201);
+
+      const getA = await (
+        await fetch(`${baseUrl}/api/public/chat/session`, {
+          headers: { Authorization: `Bearer ${tokenA}` },
+        })
+      ).json();
+      assert.equal(getA.messages.length, 2);
+      assert.equal(getA.unreadCount, 1);
+      assert.equal(getA.messages[1].senderName, "Elena Vance");
+
+      // Guest A marks reply read -> unreadCount becomes 0
+      await fetch(`${baseUrl}/api/public/chat/read`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      const getAAfterRead = await (
+        await fetch(`${baseUrl}/api/public/chat/session`, {
+          headers: { Authorization: `Bearer ${tokenA}` },
+        })
+      ).json();
+      assert.equal(getAAfterRead.unreadCount, 0);
+
+      // Admin deletes Guest A conversation -> Guest A session becomes inactive
+      const delRes = await fetch(`${baseUrl}/api/admin/guest-chat/${sessionAId}`, {
+        method: "DELETE",
+      });
+      assert.equal(delRes.status, 200);
+      const getAAfterDelete = await (
+        await fetch(`${baseUrl}/api/public/chat/session`, {
+          headers: { Authorization: `Bearer ${tokenA}` },
+        })
+      ).json();
+      assert.equal(getAAfterDelete.active, false);
     } finally {
       server.close();
     }
