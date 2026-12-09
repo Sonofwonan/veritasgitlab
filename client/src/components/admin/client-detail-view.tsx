@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Ban,
+  Bell,
   Building2,
   Check,
   CheckCircle2,
@@ -38,6 +39,7 @@ import {
   Unlock,
   UserCheck,
   Wallet,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -101,6 +103,7 @@ import {
   type NoticeSeverity,
 } from "@shared/client-controls";
 import { DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/client-settings";
+import { type NotificationChannel } from "@shared/notifications";
 import type { ClientKycBundle } from "@shared/kyc";
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
@@ -336,6 +339,20 @@ const CARD_KIND_LABELS: Record<CardKind, string> = {
   business_platinum: "Business Platinum",
 };
 
+const CLIENT_DECLINE_REASON_PRESETS = [
+  "Funds were not received by settlement cutoff",
+  "Originating bank trace could not be verified",
+  "Beneficiary details require verification or update",
+  "Compliance documentation required before funds release",
+] as const;
+
+const CLIENT_DECLINE_CHANNEL_OPTIONS: Array<{ value: NotificationChannel; label: string }> = [
+  { value: "in_app", label: "Portal Inbox" },
+  { value: "email", label: "Email" },
+  { value: "sms", label: "SMS" },
+  { value: "whatsapp", label: "WhatsApp" },
+];
+
 function formatAddressLines(addr: Record<string, any> | null | undefined): string[] {
   if (!addr || typeof addr !== "object") return [];
   const lines: string[] = [];
@@ -382,6 +399,8 @@ export function ClientDetailView({
     setCopiedReset(false);
     setSelectedTxnIds([]);
     setDeleteTxnTarget(null);
+    setRejectTxnTarget(null);
+    setNotifyDeclineTxnTarget(null);
     setBulkDeleteTxnsOpen(false);
     setAdjustBalanceAccount(null);
     setEditingTxn(null);
@@ -1389,7 +1408,7 @@ export function ClientDetailView({
     onError: (err: any) => toast({ title: "Failed", description: err.message, variant: "destructive" }),
   });
 
-  // ── Client Transactions Delete CRUD ─────────────────────────────────────────
+  // ── Client Transactions Reject, Notify & Delete CRUD ────────────────────────
   const [deleteTxnTarget, setDeleteTxnTarget] = useState<{
     id: number;
     description: string;
@@ -1401,6 +1420,136 @@ export function ClientDetailView({
   const [selectedTxnIds, setSelectedTxnIds] = useState<number[]>([]);
   const [bulkDeleteTxnsOpen, setBulkDeleteTxnsOpen] = useState(false);
   const [bulkReverseTxnBalance, setBulkReverseTxnBalance] = useState(true);
+
+  const [rejectTxnTarget, setRejectTxnTarget] = useState<any | null>(null);
+  const [rejectTxnReason, setRejectTxnReason] = useState("");
+  const [rejectTxnNotifyClient, setRejectTxnNotifyClient] = useState(true);
+  const [rejectTxnChannels, setRejectTxnChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
+  const [rejectTxnClientMsg, setRejectTxnClientMsg] = useState("");
+  const [rejectTxnSubject, setRejectTxnSubject] = useState("");
+
+  const [notifyDeclineTxnTarget, setNotifyDeclineTxnTarget] = useState<any | null>(null);
+  const [notifyDeclineReason, setNotifyDeclineReason] = useState("");
+  const [notifyDeclineChannels, setNotifyDeclineChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
+  const [notifyDeclineSubject, setNotifyDeclineSubject] = useState("");
+
+  const toggleDeclineChannel = (
+    setter: React.Dispatch<React.SetStateAction<NotificationChannel[]>>,
+    channel: NotificationChannel,
+  ) => {
+    setter((prev) =>
+      prev.includes(channel) ? prev.filter((c) => c !== channel) : [...prev, channel],
+    );
+  };
+
+  const openRejectTxnDialog = (txn: any) => {
+    setRejectTxnReason("");
+    setRejectTxnNotifyClient(true);
+    setRejectTxnChannels(["in_app", "email"]);
+    setRejectTxnClientMsg("");
+    setRejectTxnSubject("");
+    setRejectTxnTarget(txn);
+  };
+
+  const openNotifyDeclineTxnDialog = (txn: any) => {
+    setNotifyDeclineReason(String(txn?.auditReason || txn?.adminNotes || ""));
+    setNotifyDeclineChannels(["in_app", "email"]);
+    setNotifyDeclineSubject("");
+    setNotifyDeclineTxnTarget(txn);
+  };
+
+  const rejectTransactionMutation = useMutation({
+    mutationFn: async ({
+      id,
+      reason,
+      notifyClient,
+      clientMessage,
+      notificationSubject,
+      channels,
+    }: {
+      id: number;
+      reason: string;
+      notifyClient: boolean;
+      clientMessage?: string;
+      notificationSubject?: string;
+      channels?: NotificationChannel[];
+    }) => {
+      const res = await adminFetch(`/api/admin/transactions/${id}/reject`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          reason,
+          notifyClient,
+          ...(notifyClient && clientMessage ? { clientMessage } : {}),
+          ...(notifyClient && notificationSubject ? { notificationSubject } : {}),
+          ...(notifyClient && channels && channels.length > 0 ? { channels } : {}),
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to reject transaction");
+      return body;
+    },
+    onSuccess: (body) => {
+      toast({
+        title: body?.clientNotified ? "Rejected & Client Notified" : "Transaction Rejected",
+        description: body?.message || "Transaction updated.",
+      });
+      setRejectTxnTarget(null);
+      setRejectTxnReason("");
+      setRejectTxnClientMsg("");
+      setRejectTxnSubject("");
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Rejection failed",
+        description: err?.message || "Could not reject transaction.",
+        variant: "destructive",
+      }),
+  });
+
+  const notifyDeclineMutation = useMutation({
+    mutationFn: async ({
+      id,
+      reason,
+      notificationSubject,
+      channels,
+    }: {
+      id: number;
+      reason: string;
+      notificationSubject?: string;
+      channels: NotificationChannel[];
+    }) => {
+      const res = await adminFetch(`/api/admin/transactions/${id}/notify-decline`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          reason,
+          ...(notificationSubject ? { notificationSubject } : {}),
+          channels,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || "Failed to send decline notification");
+      return body;
+    },
+    onSuccess: (body) => {
+      toast({
+        title: "Decline Notification Sent",
+        description: body?.message || "Client notified.",
+      });
+      setNotifyDeclineTxnTarget(null);
+      setNotifyDeclineReason("");
+      setNotifyDeclineSubject("");
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Notification failed",
+        description: err?.message || "Could not notify client.",
+        variant: "destructive",
+      }),
+  });
 
   const deleteTransactionMutation = useMutation({
     mutationFn: async (target: NonNullable<typeof deleteTxnTarget>) => {
@@ -4090,7 +4239,7 @@ export function ClientDetailView({
                               </p>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                             <span className="font-mono tabular-nums font-semibold text-white">
                               {formatBalance(
                                 t.amount,
@@ -4100,9 +4249,37 @@ export function ClientDetailView({
                                 ),
                               )}
                             </span>
-                            <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" ? "red" : "amber"}>
+                            <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" || t.status === "rejected" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
+                            {t.status === "pending" && t.entryOrigin !== "staff" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openRejectTxnDialog(t)}
+                                data-testid={`button-reject-client-txn-${t.id}`}
+                                aria-label={`Reject and notify transaction #${t.id}`}
+                                className="h-7 px-2 text-[11px] border-rose-500/40 text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                Reject &amp; Notify
+                              </Button>
+                            )}
+                            {(t.status === "failed" || t.status === "rejected") && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openNotifyDeclineTxnDialog(t)}
+                                data-testid={`button-notify-decline-client-txn-${t.id}`}
+                                aria-label={`Notify decline reason for transaction #${t.id}`}
+                                className="h-7 px-2 text-[11px] border-amber-500/40 text-amber-300 hover:bg-amber-500/10 gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <Bell className="w-3 h-3" />
+                                Notify Decline
+                              </Button>
+                            )}
                             {t.postingRequestStatus !== "pending_second_admin" && (
                               <Button
                                 type="button"
@@ -5390,6 +5567,343 @@ export function ClientDetailView({
               </div>
             );
           })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Reject Pending Client Transaction & Notify Client */}
+      <Dialog
+        open={Boolean(rejectTxnTarget)}
+        onOpenChange={(open) => {
+          if (!open && !rejectTransactionMutation.isPending) setRejectTxnTarget(null);
+        }}
+      >
+        <DialogContent
+          className="bg-[#0E1623] border-slate-800 text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto"
+          data-testid="dialog-reject-client-txn"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+              <XCircle className="w-4 h-4 text-rose-400" />
+              Reject Transaction #{rejectTxnTarget?.id}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              Decline this pending request for {user?.name} and optionally notify them immediately of the reason.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            {rejectTxnTarget && (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-1">
+                <p className="text-slate-400">
+                  Amount:{" "}
+                  <span className="font-mono tabular-nums font-semibold text-white">
+                    {formatBalance(
+                      rejectTxnTarget.amount,
+                      accountCurrency(
+                        { currency: rejectTxnTarget.fromAccountCurrency ?? rejectTxnTarget.toAccountCurrency },
+                        user,
+                      ),
+                    )}
+                  </span>
+                </p>
+                <p className="text-slate-400">
+                  Type: <span className="text-slate-200">{rejectTxnTarget.transactionType}</span>
+                </p>
+                {rejectTxnTarget.description && (
+                  <p className="text-slate-400">
+                    Description: <span className="text-slate-300">{rejectTxnTarget.description}</span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Quick Reason Presets
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {CLIENT_DECLINE_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setRejectTxnReason(preset)}
+                    className="text-[11px] px-2.5 py-1 rounded border border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Decline Reason (min 5 chars)
+              </label>
+              <Textarea
+                value={rejectTxnReason}
+                onChange={(e) => setRejectTxnReason(e.target.value)}
+                placeholder="e.g. Originating bank trace could not be verified before settlement cutoff."
+                className="bg-slate-900 border-slate-700 text-white min-h-[84px]"
+                data-testid="input-reject-client-txn-reason"
+              />
+            </div>
+
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-3">
+              <label
+                htmlFor="client-detail-reject-notify-toggle"
+                className="flex items-start gap-2.5 cursor-pointer text-slate-100"
+              >
+                <input
+                  id="client-detail-reject-notify-toggle"
+                  type="checkbox"
+                  checked={rejectTxnNotifyClient}
+                  onChange={(e) => setRejectTxnNotifyClient(e.target.checked)}
+                  className="mt-0.5"
+                  data-testid="checkbox-client-detail-notify-on-reject"
+                />
+                <span>
+                  <span className="font-semibold text-amber-200 flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5" />
+                    Notify Client of Decline Reason
+                  </span>
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    Send an automated decline notice with this reason to {user?.name}.
+                  </span>
+                </span>
+              </label>
+
+              {rejectTxnNotifyClient && (
+                <div className="space-y-3 pt-2 border-t border-amber-500/20">
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Delivery Channels
+                    </span>
+                    <div className="flex flex-wrap gap-3">
+                      {CLIENT_DECLINE_CHANNEL_OPTIONS.map((ch) => (
+                        <label key={ch.value} className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={rejectTxnChannels.includes(ch.value)}
+                            onChange={() => toggleDeclineChannel(setRejectTxnChannels, ch.value)}
+                          />
+                          <span>{ch.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {rejectTxnChannels.length === 0 && (
+                      <p className="text-[11px] text-rose-400">Select at least one delivery channel.</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+                    </label>
+                    <Input
+                      value={rejectTxnSubject}
+                      onChange={(e) => setRejectTxnSubject(e.target.value)}
+                      placeholder="Default: Transaction Declined — [Amount]"
+                      className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Client-Facing Message <span className="text-slate-400 font-normal">(optional · defaults to reason above)</span>
+                    </label>
+                    <Textarea
+                      value={rejectTxnClientMsg}
+                      onChange={(e) => setRejectTxnClientMsg(e.target.value)}
+                      placeholder="Leave blank to send the decline reason above, or enter tailored instructions..."
+                      className="bg-slate-900 border-slate-700 text-white min-h-[70px] text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={rejectTransactionMutation.isPending}
+              onClick={() => setRejectTxnTarget(null)}
+              className="border-slate-700 text-slate-300"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                rejectTxnReason.trim().length < 5 ||
+                (rejectTxnNotifyClient && rejectTxnChannels.length === 0) ||
+                rejectTransactionMutation.isPending
+              }
+              onClick={() =>
+                rejectTxnTarget &&
+                rejectTransactionMutation.mutate({
+                  id: rejectTxnTarget.id,
+                  reason: rejectTxnReason.trim(),
+                  notifyClient: rejectTxnNotifyClient,
+                  clientMessage: rejectTxnClientMsg.trim() || undefined,
+                  notificationSubject: rejectTxnSubject.trim() || undefined,
+                  channels: rejectTxnChannels,
+                })
+              }
+              data-testid="button-confirm-reject-client-txn"
+              className="bg-rose-600 hover:bg-rose-500 text-white"
+            >
+              {rejectTransactionMutation.isPending
+                ? "Processing…"
+                : rejectTxnNotifyClient
+                  ? "Confirm Rejection & Notify Client"
+                  : "Confirm Rejection"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Notify Client of Declined Transaction */}
+      <Dialog
+        open={Boolean(notifyDeclineTxnTarget)}
+        onOpenChange={(open) => {
+          if (!open && !notifyDeclineMutation.isPending) setNotifyDeclineTxnTarget(null);
+        }}
+      >
+        <DialogContent
+          className="bg-[#0E1623] border-slate-800 text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto"
+          data-testid="dialog-notify-decline-client-txn"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+              <Bell className="w-4 h-4 text-amber-400" />
+              Notify Client of Decline — #{notifyDeclineTxnTarget?.id}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              Send the decline explanation for this transaction to {user?.name}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            {notifyDeclineTxnTarget && (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-1">
+                <p className="text-slate-400">
+                  Amount:{" "}
+                  <span className="font-mono tabular-nums font-semibold text-white">
+                    {formatBalance(
+                      notifyDeclineTxnTarget.amount,
+                      accountCurrency(
+                        { currency: notifyDeclineTxnTarget.fromAccountCurrency ?? notifyDeclineTxnTarget.toAccountCurrency },
+                        user,
+                      ),
+                    )}
+                  </span>
+                </p>
+                <p className="text-slate-400">
+                  Status: <span className="text-rose-300 uppercase font-semibold">{notifyDeclineTxnTarget.status}</span>
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Quick Reason Presets
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {CLIENT_DECLINE_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setNotifyDeclineReason(preset)}
+                    className="text-[11px] px-2.5 py-1 rounded border border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Decline Explanation for Client (min 5 chars)
+              </label>
+              <Textarea
+                value={notifyDeclineReason}
+                onChange={(e) => setNotifyDeclineReason(e.target.value)}
+                placeholder="Explain why this transaction was declined and any next steps required..."
+                className="bg-slate-900 border-slate-700 text-white min-h-[90px]"
+                data-testid="input-notify-decline-client-txn-reason"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                Delivery Channels
+              </span>
+              <div className="flex flex-wrap gap-3">
+                {CLIENT_DECLINE_CHANNEL_OPTIONS.map((ch) => (
+                  <label key={ch.value} className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifyDeclineChannels.includes(ch.value)}
+                      onChange={() => toggleDeclineChannel(setNotifyDeclineChannels, ch.value)}
+                    />
+                    <span>{ch.label}</span>
+                  </label>
+                ))}
+              </div>
+              {notifyDeclineChannels.length === 0 && (
+                <p className="text-[11px] text-rose-400">Select at least one delivery channel.</p>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+              </label>
+              <Input
+                value={notifyDeclineSubject}
+                onChange={(e) => setNotifyDeclineSubject(e.target.value)}
+                placeholder="Default: Transaction Declined — [Amount]"
+                className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={notifyDeclineMutation.isPending}
+              onClick={() => setNotifyDeclineTxnTarget(null)}
+              className="border-slate-700 text-slate-300"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                notifyDeclineReason.trim().length < 5 ||
+                notifyDeclineChannels.length === 0 ||
+                notifyDeclineMutation.isPending
+              }
+              onClick={() =>
+                notifyDeclineTxnTarget &&
+                notifyDeclineMutation.mutate({
+                  id: notifyDeclineTxnTarget.id,
+                  reason: notifyDeclineReason.trim(),
+                  notificationSubject: notifyDeclineSubject.trim() || undefined,
+                  channels: notifyDeclineChannels,
+                })
+              }
+              data-testid="button-confirm-notify-decline-client-txn"
+              className="bg-amber-600 hover:bg-amber-500 text-white gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {notifyDeclineMutation.isPending ? "Sending…" : "Send Decline Notification"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

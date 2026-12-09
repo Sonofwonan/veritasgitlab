@@ -21,6 +21,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Bell,
   CheckCircle2,
   Clock,
   FileCheck2,
@@ -29,6 +30,7 @@ import {
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -39,6 +41,21 @@ import { formatCAD } from "@shared/fees";
 import { accountCurrency, formatBalance } from "@shared/balance-currency";
 import { accountLabel, ADMIN_TRANSACTION_TYPES, transactionTypeLabel, type AdminTransactionType } from "@shared/account-display";
 import { validatePositiveAmount } from "@shared/banking-validation";
+import { type NotificationChannel } from "@shared/notifications";
+
+const DECLINE_REASON_PRESETS = [
+  "Funds were not received by settlement cutoff",
+  "Originating bank trace could not be verified",
+  "Beneficiary details require verification or update",
+  "Compliance documentation required before funds release",
+] as const;
+
+const DECLINE_CHANNEL_OPTIONS: Array<{ value: NotificationChannel; label: string }> = [
+  { value: "in_app", label: "Portal Inbox" },
+  { value: "email", label: "Email" },
+  { value: "sms", label: "SMS" },
+  { value: "whatsapp", label: "WhatsApp" },
+];
 
 export type AdminStaff = {
   id: number;
@@ -192,6 +209,40 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
 
   const [rejectClientDialog, setRejectClientDialog] = useState<any | null>(null);
   const [rejectClientReason, setRejectClientReason] = useState("");
+  const [notifyClientOnReject, setNotifyClientOnReject] = useState(true);
+  const [rejectClientChannels, setRejectClientChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
+  const [rejectClientMessage, setRejectClientMessage] = useState("");
+  const [rejectClientSubject, setRejectClientSubject] = useState("");
+
+  const [notifyDeclineDialog, setNotifyDeclineDialog] = useState<any | null>(null);
+  const [notifyDeclineReason, setNotifyDeclineReason] = useState("");
+  const [notifyDeclineSubject, setNotifyDeclineSubject] = useState("");
+  const [notifyDeclineChannels, setNotifyDeclineChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
+
+  const openRejectClientDialog = (txn: any) => {
+    setRejectClientReason("");
+    setNotifyClientOnReject(true);
+    setRejectClientChannels(["in_app", "email"]);
+    setRejectClientMessage("");
+    setRejectClientSubject("");
+    setRejectClientDialog(txn);
+  };
+
+  const openNotifyDeclineDialog = (txn: any) => {
+    setNotifyDeclineReason(String(txn?.auditReason || txn?.adminNotes || ""));
+    setNotifyDeclineSubject("");
+    setNotifyDeclineChannels(["in_app", "email"]);
+    setNotifyDeclineDialog(txn);
+  };
+
+  const toggleChannel = (
+    setter: React.Dispatch<React.SetStateAction<NotificationChannel[]>>,
+    channel: NotificationChannel,
+  ) => {
+    setter((prev) =>
+      prev.includes(channel) ? prev.filter((c) => c !== channel) : [...prev, channel],
+    );
+  };
 
   const approveClientMutation = useMutation({
     mutationFn: async ({ id, note }: { id: number; note: string }) => {
@@ -214,22 +265,83 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
   });
 
   const rejectClientMutation = useMutation({
-    mutationFn: async ({ id, reason }: { id: number; reason: string }) => {
+    mutationFn: async ({
+      id,
+      reason,
+      notifyClient,
+      clientMessage,
+      notificationSubject,
+      channels,
+    }: {
+      id: number;
+      reason: string;
+      notifyClient: boolean;
+      clientMessage?: string;
+      notificationSubject?: string;
+      channels?: NotificationChannel[];
+    }) => {
       const r = await adminFetch(`/api/admin/transactions/${id}/reject`, adminKey, {
         method: "POST",
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({
+          reason,
+          notifyClient,
+          ...(notifyClient && clientMessage ? { clientMessage } : {}),
+          ...(notifyClient && notificationSubject ? { notificationSubject } : {}),
+          ...(notifyClient && channels && channels.length > 0 ? { channels } : {}),
+        }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data?.message || "Failed to reject transaction");
       return data;
     },
     onSuccess: (data) => {
-      toast({ title: "Client Request Rejected", description: data.message });
+      toast({
+        title: data?.clientNotified ? "Rejected & Client Notified" : "Client Request Rejected",
+        description: data?.message,
+      });
       setRejectClientDialog(null);
       setRejectClientReason("");
+      setRejectClientMessage("");
+      setRejectClientSubject("");
       invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
     onError: (err: any) => toast({ title: "Rejection Failed", description: err.message, variant: "destructive" }),
+  });
+
+  const notifyDeclineMutation = useMutation({
+    mutationFn: async ({
+      id,
+      reason,
+      notificationSubject,
+      channels,
+    }: {
+      id: number;
+      reason: string;
+      notificationSubject?: string;
+      channels: NotificationChannel[];
+    }) => {
+      const r = await adminFetch(`/api/admin/transactions/${id}/notify-decline`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          reason,
+          ...(notificationSubject ? { notificationSubject } : {}),
+          channels,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data?.message || "Failed to send decline notification");
+      return data;
+    },
+    onSuccess: (data) => {
+      toast({ title: "Decline Notification Sent", description: data?.message || "Client notified." });
+      setNotifyDeclineDialog(null);
+      setNotifyDeclineReason("");
+      setNotifyDeclineSubject("");
+      invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
+    },
+    onError: (err: any) => toast({ title: "Notification Failed", description: err.message, variant: "destructive" }),
   });
 
   // ── Second-Admin Posting Approve / Reject Dialogs ────────────────────────────
@@ -774,15 +886,12 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                             size="sm"
                             variant="outline"
                             disabled={!currentStaff}
-                            onClick={() => {
-                              setRejectClientReason("");
-                              setRejectClientDialog(txn);
-                            }}
-                            className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1"
+                            onClick={() => openRejectClientDialog(txn)}
+                            className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap shrink-0"
                             data-testid={`button-reject-${txn.id}`}
                           >
                             <XCircle className="w-3.5 h-3.5" />
-                            Reject
+                            Reject &amp; Notify
                           </Button>
                           <Button
                             size="sm"
@@ -1627,6 +1736,18 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                   Edit
                                 </Button>
                               )}
+                              {(txn.status === "failed" || txn.status === "rejected") && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs border-amber-500/40 text-amber-300 hover:bg-amber-500/10 whitespace-nowrap"
+                                  onClick={() => openNotifyDeclineDialog(txn)}
+                                  data-testid={`button-notify-decline-${txn.id}`}
+                                >
+                                  <Bell className="w-3 h-3 mr-1" />
+                                  Notify Decline
+                                </Button>
+                              )}
                               {canReverse && (
                                 <Button
                                   size="sm"
@@ -1830,33 +1951,336 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
         </DialogContent>
       </Dialog>
 
-      {/* Reject Client Request (Reason Required) */}
-      <Dialog open={!!rejectClientDialog} onOpenChange={(o) => { if (!o) setRejectClientDialog(null); }}>
-        <DialogContent className="bg-slate-800 border-slate-700 text-white max-w-md">
+      {/* Reject Client Request & Optionally Notify Client */}
+      <Dialog
+        open={!!rejectClientDialog}
+        onOpenChange={(o) => {
+          if (!o && !rejectClientMutation.isPending) setRejectClientDialog(null);
+        }}
+      >
+        <DialogContent className="bg-slate-800 border-slate-700 text-white max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Reject Client Request TXN-{rejectClientDialog?.id}</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <XCircle className="w-4 h-4 text-red-400" />
+              Reject Client Request TXN-{rejectClientDialog?.id}
+            </DialogTitle>
           </DialogHeader>
-          <div className="space-y-3 py-2">
-            <p className="text-xs text-slate-400">
-              Rejection requires an explicit audit reason (minimum 5 characters). Any deferred or held debit will be handled safely.
-            </p>
-            <Textarea
-              value={rejectClientReason}
-              onChange={(e) => setRejectClientReason(e.target.value)}
-              placeholder="e.g. Funds were not received by settlement cutoff / bank trace unverified."
-              className="bg-slate-700 border-slate-600 text-white min-h-[90px]"
-              data-testid="input-reject-client-reason"
-            />
+          <div className="space-y-4 py-2 text-xs">
+            {rejectClientDialog && (
+              <div className="rounded-lg bg-slate-900/60 border border-slate-700 p-3 space-y-1">
+                <p className="text-slate-400">
+                  Client: <span className="text-white font-medium">{rejectClientDialog.userName}</span>
+                </p>
+                <p className="text-slate-400">
+                  Amount:{" "}
+                  <span className="text-white font-semibold tabular-nums">
+                    {formatBalance(
+                      rejectClientDialog.amount,
+                      accountCurrency(
+                        { currency: rejectClientDialog.fromAccountCurrency ?? rejectClientDialog.toAccountCurrency },
+                        { displayCurrency: rejectClientDialog.fromUserDisplayCurrency ?? rejectClientDialog.toUserDisplayCurrency },
+                      ),
+                    )}
+                  </span>
+                </p>
+                <p className="text-slate-400">
+                  Direction:{" "}
+                  <span className="text-slate-200 capitalize">
+                    {String(rejectClientDialog.direction || rejectClientDialog.transactionType || "").replace(/_/g, " ")}
+                  </span>
+                </p>
+                {rejectClientDialog.description && (
+                  <p className="text-slate-400">
+                    Description: <span className="text-slate-300">{rejectClientDialog.description}</span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Quick Reason Presets
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {DECLINE_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setRejectClientReason(preset)}
+                    className="text-[11px] px-2.5 py-1 rounded border border-slate-600 bg-slate-900/70 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Decline Reason (Audit Required · min 5 chars)
+              </label>
+              <Textarea
+                value={rejectClientReason}
+                onChange={(e) => setRejectClientReason(e.target.value)}
+                placeholder="e.g. Funds were not received by settlement cutoff / bank trace unverified."
+                className="bg-slate-700 border-slate-600 text-white min-h-[84px]"
+                data-testid="input-reject-client-reason"
+              />
+            </div>
+
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-3">
+              <label
+                htmlFor="reject-notify-client-toggle"
+                className="flex items-start gap-2.5 cursor-pointer text-slate-100"
+              >
+                <input
+                  id="reject-notify-client-toggle"
+                  type="checkbox"
+                  checked={notifyClientOnReject}
+                  onChange={(e) => setNotifyClientOnReject(e.target.checked)}
+                  className="mt-0.5"
+                  data-testid="checkbox-notify-client-on-reject"
+                />
+                <span>
+                  <span className="font-semibold text-amber-200 flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5" />
+                    Notify Client of Decline Reason
+                  </span>
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    Immediately deliver the decline explanation to the client via their selected alert channels.
+                  </span>
+                </span>
+              </label>
+
+              {notifyClientOnReject && (
+                <div className="space-y-3 pt-2 border-t border-amber-500/20">
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Delivery Channels
+                    </span>
+                    <div className="flex flex-wrap gap-3">
+                      {DECLINE_CHANNEL_OPTIONS.map((ch) => (
+                        <label
+                          key={ch.value}
+                          className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={rejectClientChannels.includes(ch.value)}
+                            onChange={() => toggleChannel(setRejectClientChannels, ch.value)}
+                            data-testid={`checkbox-reject-channel-${ch.value}`}
+                          />
+                          <span>{ch.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {rejectClientChannels.length === 0 && (
+                      <p className="text-[11px] text-red-400">Select at least one delivery channel.</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+                    </label>
+                    <Input
+                      value={rejectClientSubject}
+                      onChange={(e) => setRejectClientSubject(e.target.value)}
+                      placeholder="Default: Transaction Declined — [Amount]"
+                      className="h-8 bg-slate-900 border-slate-600 text-white text-xs"
+                      data-testid="input-reject-client-subject"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Client-Facing Message <span className="text-slate-400 font-normal">(optional · defaults to reason above)</span>
+                    </label>
+                    <Textarea
+                      value={rejectClientMessage}
+                      onChange={(e) => setRejectClientMessage(e.target.value)}
+                      placeholder="Leave blank to send the decline reason above, or write tailored instructions for the client..."
+                      className="bg-slate-900 border-slate-600 text-white min-h-[70px] text-xs"
+                      data-testid="input-reject-client-message"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setRejectClientDialog(null)}>Cancel</Button>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="ghost"
+              disabled={rejectClientMutation.isPending}
+              onClick={() => setRejectClientDialog(null)}
+            >
+              Cancel
+            </Button>
             <Button
               variant="destructive"
-              disabled={rejectClientReason.trim().length < 5 || rejectClientMutation.isPending}
-              onClick={() => rejectClientMutation.mutate({ id: rejectClientDialog.id, reason: rejectClientReason.trim() })}
+              disabled={
+                rejectClientReason.trim().length < 5 ||
+                (notifyClientOnReject && rejectClientChannels.length === 0) ||
+                rejectClientMutation.isPending
+              }
+              onClick={() =>
+                rejectClientDialog &&
+                rejectClientMutation.mutate({
+                  id: rejectClientDialog.id,
+                  reason: rejectClientReason.trim(),
+                  notifyClient: notifyClientOnReject,
+                  clientMessage: rejectClientMessage.trim() || undefined,
+                  notificationSubject: rejectClientSubject.trim() || undefined,
+                  channels: rejectClientChannels,
+                })
+              }
               data-testid="button-confirm-reject-client"
             >
-              Confirm Rejection
+              {rejectClientMutation.isPending
+                ? "Processing…"
+                : notifyClientOnReject
+                  ? "Confirm Rejection & Notify Client"
+                  : "Confirm Rejection"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Notify Client of Already-Declined Transaction */}
+      <Dialog
+        open={!!notifyDeclineDialog}
+        onOpenChange={(o) => {
+          if (!o && !notifyDeclineMutation.isPending) setNotifyDeclineDialog(null);
+        }}
+      >
+        <DialogContent className="bg-slate-800 border-slate-700 text-white max-w-lg max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-amber-400" />
+              Notify Client of Decline — TXN-{notifyDeclineDialog?.id}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            {notifyDeclineDialog && (
+              <div className="rounded-lg bg-slate-900/60 border border-slate-700 p-3 space-y-1">
+                <p className="text-slate-400">
+                  Client: <span className="text-white font-medium">{notifyDeclineDialog.userName}</span>
+                </p>
+                <p className="text-slate-400">
+                  Amount:{" "}
+                  <span className="text-white font-semibold tabular-nums">
+                    {formatBalance(
+                      notifyDeclineDialog.amount,
+                      accountCurrency(
+                        { currency: notifyDeclineDialog.fromAccountCurrency ?? notifyDeclineDialog.toAccountCurrency },
+                        { displayCurrency: notifyDeclineDialog.fromUserDisplayCurrency ?? notifyDeclineDialog.toUserDisplayCurrency },
+                      ),
+                    )}
+                  </span>
+                </p>
+                <p className="text-slate-400">
+                  Status: <span className="text-red-300 uppercase font-semibold">{notifyDeclineDialog.status}</span>
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Quick Reason Presets
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {DECLINE_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setNotifyDeclineReason(preset)}
+                    className="text-[11px] px-2.5 py-1 rounded border border-slate-600 bg-slate-900/70 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-300 font-semibold uppercase tracking-wide block">
+                Decline Explanation for Client (min 5 chars)
+              </label>
+              <Textarea
+                value={notifyDeclineReason}
+                onChange={(e) => setNotifyDeclineReason(e.target.value)}
+                placeholder="Explain why this transaction was declined and any next steps required from the client..."
+                className="bg-slate-700 border-slate-600 text-white min-h-[90px]"
+                data-testid="input-notify-decline-reason"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                Delivery Channels
+              </span>
+              <div className="flex flex-wrap gap-3">
+                {DECLINE_CHANNEL_OPTIONS.map((ch) => (
+                  <label
+                    key={ch.value}
+                    className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={notifyDeclineChannels.includes(ch.value)}
+                      onChange={() => toggleChannel(setNotifyDeclineChannels, ch.value)}
+                      data-testid={`checkbox-notify-decline-channel-${ch.value}`}
+                    />
+                    <span>{ch.label}</span>
+                  </label>
+                ))}
+              </div>
+              {notifyDeclineChannels.length === 0 && (
+                <p className="text-[11px] text-red-400">Select at least one delivery channel.</p>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+              </label>
+              <Input
+                value={notifyDeclineSubject}
+                onChange={(e) => setNotifyDeclineSubject(e.target.value)}
+                placeholder="Default: Transaction Declined — [Amount]"
+                className="h-8 bg-slate-900 border-slate-600 text-white text-xs"
+                data-testid="input-notify-decline-subject"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="ghost"
+              disabled={notifyDeclineMutation.isPending}
+              onClick={() => setNotifyDeclineDialog(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="bg-amber-600 hover:bg-amber-700 text-white gap-1.5"
+              disabled={
+                notifyDeclineReason.trim().length < 5 ||
+                notifyDeclineChannels.length === 0 ||
+                notifyDeclineMutation.isPending
+              }
+              onClick={() =>
+                notifyDeclineDialog &&
+                notifyDeclineMutation.mutate({
+                  id: notifyDeclineDialog.id,
+                  reason: notifyDeclineReason.trim(),
+                  notificationSubject: notifyDeclineSubject.trim() || undefined,
+                  channels: notifyDeclineChannels,
+                })
+              }
+              data-testid="button-confirm-notify-decline"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {notifyDeclineMutation.isPending ? "Sending…" : "Send Decline Notification"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -15,7 +15,7 @@ import { moneyToCents } from "@shared/fees";
 import { approvePayment, FundsAccessError, fundsAccess, fundsAccessGuard, registerDebtRestrictionNoticeRoutes } from "./funds-access";
 import { accountLabel } from "@shared/account-display";
 import { registerDisplayCurrencyRoutes } from "./display-currency";
-import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency, isBalanceCurrency } from "@shared/balance-currency";
+import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency, formatBalance, isBalanceCurrency } from "@shared/balance-currency";
 import { MARKET_UNAVAILABLE } from "@shared/market";
 import {
   fetchLiveChart,
@@ -82,7 +82,8 @@ import {
   REFERENCE_MARKET_QUOTES,
   registerAdminControlRoutes,
 } from "./admin-controls";
-import { ensureNotificationTables, getTransportStatus, registerNotificationRoutes } from "./notifications";
+import { ensureNotificationTables, getTransportStatus, registerNotificationRoutes, sendTransactionDeclinedNotification } from "./notifications";
+import { notificationChannelSchema } from "@shared/notifications";
 import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
 import { ensureChatTables, registerChatRoutes, setupChatWebSocket } from "./chat";
 import { clearUserSessionArtifacts, purgeAllExpiredSessionArtifacts } from "./session-cleanup";
@@ -2985,23 +2986,34 @@ export async function registerRoutes(
     }
   });
 
-  // Reject a pending client transaction (requires rejection reason for staff reviews)
+  // Reject a pending client transaction (requires rejection reason for staff reviews; optionally notifies client)
   app.post("/api/admin/transactions/:id/reject", requireAdmin, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
-      let reason = "Rejected by administrator";
-      if (req.adminStaff) {
-        const parsed = reviewRejectSchema.parse(req.body);
-        reason = parsed.reason;
-      } else if (req.body && typeof req.body.reason === "string" && req.body.reason.trim()) {
-        reason = req.body.reason.trim().slice(0, 500);
+      if (!Number.isFinite(id) || id <= 0) {
+        return res.status(400).json({ message: "Invalid transaction ID" });
       }
+      const rejectPayloadSchema = z
+        .object({
+          reason: req.adminStaff
+            ? z.string().trim().min(5, "Rejection reason must be at least 5 characters").max(500)
+            : z.string().trim().max(500).optional(),
+          notifyClient: z.boolean().optional().default(false),
+          clientMessage: z.string().trim().max(2000).optional(),
+          notificationSubject: z.string().trim().max(180).optional(),
+          channels: z.array(notificationChannelSchema).min(1).optional(),
+        })
+        .strict();
+      const parsed = rejectPayloadSchema.parse(req.body ?? {});
+      const reason = parsed.reason?.trim() || "Rejected by administrator";
+      const notifyClient = Boolean(parsed.notifyClient);
+      const clientMessage = parsed.clientMessage?.trim() || reason;
 
       const staffName = req.adminStaff
         ? `${req.adminStaff.displayName} (@${req.adminStaff.username})`
         : "Configured administrator";
 
-      await db.transaction(async (tx) => {
+      const rejectedInfo = await db.transaction(async (tx) => {
         const [txn] = await tx.select().from(transactions).where(eq(transactions.id, id)).for("update");
         if (!txn) throw new FundsAccessError("Transaction not found",404);
         if ((txn as any).entryOrigin === "staff") {
@@ -3025,6 +3037,26 @@ export async function registerRoutes(
           } as any)
           .where(eq(transactions.id, id));
 
+        let ownerUserId: number | null = null;
+        let primaryAccountName: string | null = null;
+        let currencyAccount: any = null;
+        if (txn.fromAccountId) {
+          const [srcAcc] = await tx.select().from(accounts).where(eq(accounts.id, txn.fromAccountId));
+          if (srcAcc) {
+            ownerUserId = srcAcc.userId;
+            primaryAccountName = accountLabel(srcAcc);
+            currencyAccount = srcAcc;
+          }
+        }
+        if (!ownerUserId && txn.toAccountId) {
+          const [destAcc] = await tx.select().from(accounts).where(eq(accounts.id, txn.toAccountId));
+          if (destAcc) {
+            ownerUserId = destAcc.userId;
+            primaryAccountName = accountLabel(destAcc);
+            currencyAccount = destAcc;
+          }
+        }
+
         if (!txn.fromAccountId && txn.toAccountId) {
           const [destAcc] = await tx.select({ userId: accounts.userId }).from(accounts).where(eq(accounts.id, txn.toAccountId));
           if (destAcc?.userId) {
@@ -3047,6 +3079,13 @@ export async function registerRoutes(
             }
           }
         }
+
+        return {
+          amount: txn.amount,
+          ownerUserId,
+          primaryAccountName,
+          currencyAccount,
+        };
       });
 
       await recordTransactionAudit(pool, {
@@ -3059,12 +3098,151 @@ export async function registerRoutes(
         reason,
       });
 
-      res.json({ ok: true, message: "Transaction rejected" });
+      let clientNotified = false;
+      let notificationError: string | null = null;
+      if (notifyClient && rejectedInfo.ownerUserId) {
+        try {
+          const [ownerUser] = await db
+            .select({ id: users.id, displayCurrency: users.displayCurrency, clientRef: users.clientRef })
+            .from(users)
+            .where(eq(users.id, rejectedInfo.ownerUserId));
+          const resolvedCurrency = accountCurrency(rejectedInfo.currencyAccount, ownerUser);
+          const formattedAmount = formatBalance(rejectedInfo.amount, resolvedCurrency);
+          const notifRecord = await sendTransactionDeclinedNotification(pool, rejectedInfo.ownerUserId, {
+            transactionId: id,
+            formattedAmount,
+            accountName: rejectedInfo.primaryAccountName,
+            reason: clientMessage,
+            customSubject: parsed.notificationSubject,
+            channels: parsed.channels,
+            sentByStaffName: staffName,
+          });
+          clientNotified = Boolean(notifRecord);
+          if (notifRecord) {
+            await audit(pool, rejectedInfo.ownerUserId, "transaction_decline_notified", {
+              req,
+              category: "money_movement",
+              outcome: "success",
+              actorType: "admin",
+              actorLabel: staffName,
+              targetClientRef: ownerUser?.clientRef ?? null,
+              metadata: {
+                transactionId: id,
+                channels: notifRecord.channelsRequested,
+                notificationId: notifRecord.id,
+              },
+            });
+          }
+        } catch (notifErr: any) {
+          notificationError = notifErr?.message || "Failed to send decline notification";
+        }
+      }
+
+      res.json({
+        ok: true,
+        message: clientNotified
+          ? "Transaction rejected and decline notification sent to client"
+          : notificationError
+            ? `Transaction rejected (notification failed: ${notificationError})`
+            : "Transaction rejected",
+        clientNotified,
+        notificationError,
+      });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.issues[0]?.message || "Rejection reason is required" });
       }
       res.status(err instanceof FundsAccessError ? err.status : 500).json({ message: err.message });
+    }
+  });
+
+  // Notify or re-notify client with decline reason for an already-declined transaction
+  app.post("/api/admin/transactions/:id/notify-decline", requireAdmin, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        return res.status(400).json({ message: "Invalid transaction ID" });
+      }
+      const parsed = z
+        .object({
+          reason: z.string().trim().min(5, "Decline reason must be at least 5 characters").max(2000),
+          notificationSubject: z.string().trim().max(180).optional(),
+          channels: z.array(notificationChannelSchema).min(1).default(["in_app", "email"]),
+        })
+        .strict()
+        .parse(req.body ?? {});
+
+      const [txn] = await db.select().from(transactions).where(eq(transactions.id, id));
+      if (!txn) return res.status(404).json({ message: "Transaction not found" });
+      if (txn.status !== "failed" && String(txn.status) !== "rejected") {
+        return res.status(400).json({ message: "Decline notifications can only be sent for declined or failed transactions" });
+      }
+
+      let ownerUserId: number | null = null;
+      let accountName: string | null = null;
+      let currencyAccount: any = null;
+      if (txn.fromAccountId) {
+        const [srcAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.fromAccountId));
+        if (srcAcc) {
+          ownerUserId = srcAcc.userId;
+          accountName = accountLabel(srcAcc);
+          currencyAccount = srcAcc;
+        }
+      }
+      if (!ownerUserId && txn.toAccountId) {
+        const [destAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.toAccountId));
+        if (destAcc) {
+          ownerUserId = destAcc.userId;
+          accountName = accountLabel(destAcc);
+          currencyAccount = destAcc;
+        }
+      }
+      if (!ownerUserId) {
+        return res.status(404).json({ message: "Could not locate owning client for this transaction" });
+      }
+
+      const [ownerUser] = await db
+        .select({ id: users.id, displayCurrency: users.displayCurrency, clientRef: users.clientRef })
+        .from(users)
+        .where(eq(users.id, ownerUserId));
+      const staffName = req.adminStaff
+        ? `${req.adminStaff.displayName} (@${req.adminStaff.username})`
+        : "Configured administrator";
+      const formattedAmount = formatBalance(txn.amount, accountCurrency(currencyAccount, ownerUser));
+
+      const notifRecord = await sendTransactionDeclinedNotification(pool, ownerUserId, {
+        transactionId: id,
+        formattedAmount,
+        accountName,
+        reason: parsed.reason,
+        customSubject: parsed.notificationSubject,
+        channels: parsed.channels,
+        sentByStaffName: staffName,
+      });
+      if (!notifRecord) {
+        return res.status(500).json({ message: "Failed to dispatch decline notification" });
+      }
+
+      await audit(pool, ownerUserId, "transaction_decline_notified", {
+        req,
+        category: "money_movement",
+        outcome: "success",
+        actorType: "admin",
+        actorLabel: staffName,
+        targetClientRef: ownerUser?.clientRef ?? null,
+        metadata: {
+          transactionId: id,
+          channels: notifRecord.channelsRequested,
+          notificationId: notifRecord.id,
+        },
+      });
+
+      res.json({ ok: true, message: "Decline notification sent to client", notification: notifRecord });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid notification payload" });
+      }
+      res.status(500).json({ message: err?.message || "Failed to notify client" });
     }
   });
 

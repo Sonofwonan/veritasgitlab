@@ -133,6 +133,15 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     defaultChannels: ["in_app"],
     enabled: true,
   },
+  {
+    key: "transfer_declined",
+    name: "Transaction / Transfer Declined",
+    category: "transfer",
+    subject: "Transaction Declined — {{amount}}",
+    body: "Hello {{clientName}},\n\nYour recent transaction request ({{reference}}) for {{amount}} could not be completed and has been declined.\n\nReason: {{details}}\n\nIf you have questions or would like to submit an updated request, please message Veritas Support or contact your advisor.",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
 ];
 
 export const ADMIN_UPDATE_TEMPLATE_KEYS = new Set<string>([
@@ -709,7 +718,8 @@ export async function sendTemplatedNotification(
       priority:
         tpl.category === "security" ||
         tpl.key === "transfer_incoming_pending" ||
-        tpl.key === "transfer_posted_available"
+        tpl.key === "transfer_posted_available" ||
+        tpl.key === "transfer_declined"
           ? "high"
           : "normal",
       templateKey: tpl.key,
@@ -721,6 +731,75 @@ export async function sendTemplatedNotification(
   } catch {
     return null;
   }
+}
+
+export async function sendTransactionDeclinedNotification(
+  pool: Pool,
+  userId: number,
+  params: {
+    transactionId: number;
+    formattedAmount: string;
+    accountName?: string | null;
+    reason: string;
+    customSubject?: string;
+    channels?: NotificationChannel[];
+    sentByStaffName?: string | null;
+  },
+): Promise<ClientNotificationRecord | null> {
+  let tpl: NotificationTemplateRecord | undefined;
+  if (!hasDatabaseConfig) {
+    tpl = memoryTemplates.get("transfer_declined");
+  } else {
+    const { rows } = await pool.query(
+      `SELECT key, name, category, subject, body, default_channels AS "defaultChannels", enabled, updated_at AS "updatedAt"
+       FROM notification_templates WHERE key = $1`,
+      ["transfer_declined"],
+    );
+    if (rows[0]) {
+      tpl = { ...rows[0], updatedAt: new Date(rows[0].updatedAt).toISOString() };
+    }
+  }
+  const fallbackTpl = DEFAULT_TEMPLATES.find((t) => t.key === "transfer_declined")!;
+  const activeTpl = tpl || { ...fallbackTpl, updatedAt: new Date().toISOString() };
+
+  let target: { id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null } | undefined;
+  if (!hasDatabaseConfig) {
+    target = getMemoryUsersForAdmin().find((u) => u.id === userId);
+  } else {
+    const [u] = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        phoneNumber: users.phoneNumber,
+        clientRef: users.clientRef,
+      })
+      .from(users)
+      .where(eq(users.id, userId));
+    target = u;
+  }
+  if (!target) return null;
+
+  const requestedChannels: NotificationChannel[] =
+    params.channels && params.channels.length > 0
+      ? params.channels
+      : activeTpl.defaultChannels.length > 0
+        ? activeTpl.defaultChannels
+        : ["in_app", "email"];
+
+  return await dispatchNotificationToClient(pool, target, {
+    channels: requestedChannels,
+    category: "transfer",
+    priority: "high",
+    templateKey: "transfer_declined",
+    subject: params.customSubject?.trim() || activeTpl.subject,
+    body: activeTpl.body,
+    details: params.reason.trim(),
+    amount: params.formattedAmount,
+    accountName: params.accountName?.trim() || "your account",
+    reference: `TXN-${params.transactionId}`,
+    sentByStaffName: params.sentByStaffName ?? "Veritas Support",
+  });
 }
 
 export async function dispatchSecurityVerificationOtp(
