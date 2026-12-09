@@ -82,8 +82,25 @@ import {
   REFERENCE_MARKET_QUOTES,
   registerAdminControlRoutes,
 } from "./admin-controls";
-import { ensureNotificationTables, getTransportStatus, registerNotificationRoutes, sendTransactionDeclinedNotification } from "./notifications";
-import { notificationChannelSchema } from "@shared/notifications";
+import {
+  dispatchNotificationToClient,
+  ensureNotificationTables,
+  getTransportStatus,
+  registerNotificationRoutes,
+  sendTransactionApprovedNotification,
+  sendTransactionDeclinedNotification,
+} from "./notifications";
+import {
+  buildTransferApprovedMessage,
+  buildTransferApprovedSubject,
+  buildTransferDeclineMessage,
+  buildTransferDeclineSubject,
+  formatTransferDetailsBlock,
+  isInsufficientBalanceReason,
+  notificationChannelSchema,
+  type NotificationChannel,
+  type TransferNotificationDetails,
+} from "@shared/notifications";
 import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKycRoutes } from "./kyc";
 import { ensureChatTables, registerChatRoutes, setupChatWebSocket } from "./chat";
 import { clearUserSessionArtifacts, purgeAllExpiredSessionArtifacts } from "./session-cleanup";
@@ -1325,9 +1342,13 @@ export async function registerRoutes(
         .orderBy(desc(transactions.createdAt));
       const enriched = await Promise.all(all.map(async (t) => {
         let userName = "Unknown", userEmail = "", userClientRef: string | null = null, displayCurrency = "CAD";
+        let fromAccountLabel: string | null = null;
+        let fromAccountNumber: string | null = null;
         if (t.fromAccountId) {
           const [acc] = await db.select().from(accounts).where(eq(accounts.id, t.fromAccountId));
           if (acc) {
+            fromAccountLabel = accountLabel(acc);
+            fromAccountNumber = acc.accountNumber ?? null;
             const [u] = await db.select({
               name: users.name,
               email: users.email,
@@ -1363,7 +1384,19 @@ export async function registerRoutes(
             payeeRoutingNumber = p.routingNumber ?? null;
           }
         }
-        return { ...t, userName, userEmail, userClientRef, displayCurrency, payeeName, payeeCountry, payeeCurrency, payeeRoutingNumber };
+        return {
+          ...t,
+          userName,
+          userEmail,
+          userClientRef,
+          displayCurrency,
+          fromAccountLabel,
+          fromAccountNumber,
+          payeeName,
+          payeeCountry,
+          payeeCurrency,
+          payeeRoutingNumber,
+        };
       }));
       res.json(enriched);
     } catch (err: any) { res.status(500).json({ message: err.message }); }
@@ -1376,7 +1409,21 @@ export async function registerRoutes(
       if (!Number.isInteger(id) || id <= 0) {
         return res.status(400).json({ message: "Invalid wire transfer ID" });
       }
-      const { status, adminNotes } = req.body as { status?: string; adminNotes?: string };
+      const {
+        status,
+        adminNotes,
+        notifyClient,
+        channels,
+        clientMessage,
+        notificationSubject,
+      } = req.body as {
+        status?: string;
+        adminNotes?: string;
+        notifyClient?: boolean;
+        channels?: NotificationChannel[];
+        clientMessage?: string;
+        notificationSubject?: string;
+      };
       const [existing] = await db.select().from(transactions).where(eq(transactions.id, id));
       if (!existing) return res.status(404).json({ message: "Wire transfer not found" });
       if ((existing as any).entryOrigin === "staff") {
@@ -1405,6 +1452,7 @@ export async function registerRoutes(
       } else {
         [updated] = await db.select().from(transactions).where(eq(transactions.id, id));
       }
+      const staffName = req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Veritas Support";
       await recordComplianceAudit({
         req,
         category: "money_movement",
@@ -1412,10 +1460,88 @@ export async function registerRoutes(
         severity: "warning",
         actorType: "admin",
         actorId: req.adminStaff ? String(req.adminStaff.id) : null,
-        actorLabel: req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Admin Key",
+        actorLabel: req.adminStaff ? staffName : "Admin Key",
         metadata: { transactionId: id, status: updated?.status, amount: updated?.amount },
       });
-      res.json({ ok: true, transaction: updated });
+
+      let clientNotified = false;
+      const shouldNotify =
+        notifyClient !== false &&
+        (status === "completed" || status === "failed") &&
+        (status !== existing.status || notifyClient === true);
+      if (shouldNotify && updated) {
+        try {
+          let ownerUserId: number | null = null;
+          let fromAccountName: string | null = null;
+          let currencyAccount: any = null;
+          if (updated.fromAccountId) {
+            const [acc] = await db.select().from(accounts).where(eq(accounts.id, updated.fromAccountId));
+            if (acc) {
+              ownerUserId = acc.userId;
+              fromAccountName = acc.accountNumber
+                ? `${accountLabel(acc)} (${acc.accountNumber})`
+                : accountLabel(acc);
+              currencyAccount = acc;
+            }
+          }
+          let payeeName: string | null = null;
+          if (updated.payeeId) {
+            const [p] = await db.select().from(payees).where(eq(payees.id, updated.payeeId));
+            if (p) {
+              payeeName = p.bankName ? `${p.name} (${p.bankName})` : p.name;
+            }
+          }
+          if (ownerUserId) {
+            const [ownerUser] = await db
+              .select({ id: users.id, displayCurrency: users.displayCurrency })
+              .from(users)
+              .where(eq(users.id, ownerUserId));
+            const formattedAmount = formatBalance(updated.amount, accountCurrency(currencyAccount, ownerUser));
+            const validChannels = Array.isArray(channels)
+              ? channels.filter((c): c is NotificationChannel => notificationChannelSchema.safeParse(c).success)
+              : undefined;
+            const transferDetails: Omit<TransferNotificationDetails, "reference" | "amount"> = {
+              transactionType: updated.transactionType,
+              fromAccountName,
+              payeeName,
+              description: updated.description ?? null,
+              evidenceRef: (updated as any).evidenceRef ?? null,
+            };
+            if (status === "completed") {
+              const rec = await sendTransactionApprovedNotification(pool, ownerUserId, {
+                transactionId: id,
+                formattedAmount,
+                accountName: fromAccountName,
+                confirmationNote: adminNotes?.trim() || undefined,
+                clientMessage: clientMessage?.trim() || undefined,
+                customSubject: notificationSubject?.trim() || undefined,
+                channels: validChannels && validChannels.length > 0 ? validChannels : ["in_app", "email"],
+                sentByStaffName: staffName,
+                transferDetails,
+              });
+              clientNotified = Boolean(rec);
+            } else if (status === "failed") {
+              const reasonText = adminNotes?.trim() || "Wire transfer declined during processing review.";
+              const rec = await sendTransactionDeclinedNotification(pool, ownerUserId, {
+                transactionId: id,
+                formattedAmount,
+                accountName: fromAccountName,
+                reason: reasonText,
+                clientMessage: clientMessage?.trim() || undefined,
+                customSubject: notificationSubject?.trim() || undefined,
+                channels: validChannels && validChannels.length > 0 ? validChannels : ["in_app", "email"],
+                sentByStaffName: staffName,
+                transferDetails,
+              });
+              clientNotified = Boolean(rec);
+            }
+          }
+        } catch (notifErr) {
+          console.error("[routes] Wire transfer client notification failed:", notifErr);
+        }
+      }
+
+      res.json({ ok: true, transaction: updated, clientNotified });
     } catch (err: any) {
       res.status(err instanceof FundsAccessError ? err.status : 500).json({ message: err.message });
     }
@@ -2930,11 +3056,36 @@ export async function registerRoutes(
       }
 
       let verificationNote: string | undefined;
+      let notifyClient = true;
+      let approveChannels: NotificationChannel[] | undefined;
+      let approveClientMessage: string | undefined;
+      let approveSubject: string | undefined;
       if (req.adminStaff) {
         const parsed = reviewApproveClientRequestSchema.parse(req.body);
         verificationNote = parsed.verificationNote?.trim() || undefined;
-      } else if (req.body && typeof req.body.verificationNote === "string") {
-        verificationNote = req.body.verificationNote.trim() || undefined;
+        notifyClient = parsed.notifyClient !== false;
+        approveChannels = parsed.channels;
+        approveClientMessage = parsed.clientMessage?.trim() || undefined;
+        approveSubject = parsed.notificationSubject?.trim() || undefined;
+      } else if (req.body && typeof req.body === "object") {
+        if (typeof req.body.verificationNote === "string") {
+          verificationNote = req.body.verificationNote.trim() || undefined;
+        }
+        if (typeof req.body.notifyClient === "boolean") {
+          notifyClient = req.body.notifyClient;
+        }
+        if (Array.isArray(req.body.channels)) {
+          const valid = req.body.channels.filter((c: unknown): c is NotificationChannel =>
+            notificationChannelSchema.safeParse(c).success,
+          );
+          if (valid.length > 0) approveChannels = valid;
+        }
+        if (typeof req.body.clientMessage === "string") {
+          approveClientMessage = req.body.clientMessage.trim() || undefined;
+        }
+        if (typeof req.body.notificationSubject === "string") {
+          approveSubject = req.body.notificationSubject.trim() || undefined;
+        }
       }
 
       await approvePayment(pool, id);
@@ -2977,7 +3128,101 @@ export async function registerRoutes(
         reason: reasonText,
       });
 
-      res.json({ ok: true, message: "Transaction approved" });
+      let clientNotified = false;
+      let notificationError: string | null = null;
+      if (notifyClient) {
+        try {
+          const [txn] = await db.select().from(transactions).where(eq(transactions.id, id));
+          if (txn) {
+            let ownerUserId: number | null = null;
+            let fromAccountName: string | null = null;
+            let toAccountName: string | null = null;
+            let payeeName: string | null = null;
+            let currencyAccount: any = null;
+            if (txn.fromAccountId) {
+              const [srcAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.fromAccountId));
+              if (srcAcc) {
+                ownerUserId = srcAcc.userId;
+                fromAccountName = srcAcc.accountNumber
+                  ? `${accountLabel(srcAcc)} (${srcAcc.accountNumber})`
+                  : accountLabel(srcAcc);
+                currencyAccount = srcAcc;
+              }
+            }
+            if (txn.toAccountId) {
+              const [destAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.toAccountId));
+              if (destAcc) {
+                if (!ownerUserId) ownerUserId = destAcc.userId;
+                toAccountName = destAcc.accountNumber
+                  ? `${accountLabel(destAcc)} (${destAcc.accountNumber})`
+                  : accountLabel(destAcc);
+                if (!currencyAccount) currencyAccount = destAcc;
+              }
+            }
+            if (txn.payeeId) {
+              const [p] = await db.select().from(payees).where(eq(payees.id, txn.payeeId));
+              if (p) {
+                payeeName = p.bankName ? `${p.name} (${p.bankName})` : p.name;
+              }
+            }
+            if (ownerUserId) {
+              const [ownerUser] = await db
+                .select({ id: users.id, displayCurrency: users.displayCurrency, clientRef: users.clientRef })
+                .from(users)
+                .where(eq(users.id, ownerUserId));
+              const resolvedCurrency = accountCurrency(currencyAccount, ownerUser);
+              const formattedAmount = formatBalance(txn.amount, resolvedCurrency);
+              const notifRecord = await sendTransactionApprovedNotification(pool, ownerUserId, {
+                transactionId: id,
+                formattedAmount,
+                accountName: toAccountName ?? fromAccountName,
+                confirmationNote: verificationNote,
+                clientMessage: approveClientMessage,
+                customSubject: approveSubject,
+                channels: approveChannels,
+                sentByStaffName: staffName,
+                transferDetails: {
+                  transactionType: txn.transactionType,
+                  fromAccountName,
+                  toAccountName,
+                  payeeName,
+                  description: txn.description ?? null,
+                  evidenceRef: (txn as any).evidenceRef ?? null,
+                },
+              });
+              clientNotified = Boolean(notifRecord);
+              if (notifRecord) {
+                await audit(pool, ownerUserId, "transaction_approved_notified", {
+                  req,
+                  category: "money_movement",
+                  outcome: "success",
+                  actorType: "admin",
+                  actorLabel: staffName,
+                  targetClientRef: ownerUser?.clientRef ?? null,
+                  metadata: {
+                    transactionId: id,
+                    channels: notifRecord.channelsRequested,
+                    notificationId: notifRecord.id,
+                  },
+                });
+              }
+            }
+          }
+        } catch (notifErr: any) {
+          notificationError = notifErr?.message || "Failed to send approval notification";
+        }
+      }
+
+      res.json({
+        ok: true,
+        message: clientNotified
+          ? "Transaction approved and client notified"
+          : notificationError
+            ? `Transaction approved (notification failed: ${notificationError})`
+            : "Transaction approved",
+        clientNotified,
+        notificationError,
+      });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.issues[0]?.message || "Verification confirmation is required" });
@@ -3007,7 +3252,7 @@ export async function registerRoutes(
       const parsed = rejectPayloadSchema.parse(req.body ?? {});
       const reason = parsed.reason?.trim() || "Rejected by administrator";
       const notifyClient = Boolean(parsed.notifyClient);
-      const clientMessage = parsed.clientMessage?.trim() || reason;
+      const customClientMessage = parsed.clientMessage?.trim() || undefined;
 
       const staffName = req.adminStaff
         ? `${req.adminStaff.displayName} (@${req.adminStaff.username})`
@@ -3039,21 +3284,36 @@ export async function registerRoutes(
 
         let ownerUserId: number | null = null;
         let primaryAccountName: string | null = null;
+        let fromAccountName: string | null = null;
+        let toAccountName: string | null = null;
+        let payeeName: string | null = null;
         let currencyAccount: any = null;
         if (txn.fromAccountId) {
           const [srcAcc] = await tx.select().from(accounts).where(eq(accounts.id, txn.fromAccountId));
           if (srcAcc) {
             ownerUserId = srcAcc.userId;
-            primaryAccountName = accountLabel(srcAcc);
+            fromAccountName = srcAcc.accountNumber
+              ? `${accountLabel(srcAcc)} (${srcAcc.accountNumber})`
+              : accountLabel(srcAcc);
+            primaryAccountName = fromAccountName;
             currencyAccount = srcAcc;
           }
         }
-        if (!ownerUserId && txn.toAccountId) {
+        if (txn.toAccountId) {
           const [destAcc] = await tx.select().from(accounts).where(eq(accounts.id, txn.toAccountId));
           if (destAcc) {
-            ownerUserId = destAcc.userId;
-            primaryAccountName = accountLabel(destAcc);
-            currencyAccount = destAcc;
+            if (!ownerUserId) ownerUserId = destAcc.userId;
+            toAccountName = destAcc.accountNumber
+              ? `${accountLabel(destAcc)} (${destAcc.accountNumber})`
+              : accountLabel(destAcc);
+            if (!primaryAccountName) primaryAccountName = toAccountName;
+            if (!currencyAccount) currencyAccount = destAcc;
+          }
+        }
+        if (txn.payeeId) {
+          const [p] = await tx.select().from(payees).where(eq(payees.id, txn.payeeId));
+          if (p) {
+            payeeName = p.bankName ? `${p.name} (${p.bankName})` : p.name;
           }
         }
 
@@ -3082,8 +3342,14 @@ export async function registerRoutes(
 
         return {
           amount: txn.amount,
+          transactionType: txn.transactionType,
+          description: txn.description ?? null,
+          evidenceRef: (txn as any).evidenceRef ?? null,
           ownerUserId,
           primaryAccountName,
+          fromAccountName,
+          toAccountName,
+          payeeName,
           currencyAccount,
         };
       });
@@ -3112,10 +3378,19 @@ export async function registerRoutes(
             transactionId: id,
             formattedAmount,
             accountName: rejectedInfo.primaryAccountName,
-            reason: clientMessage,
+            reason,
+            clientMessage: customClientMessage,
             customSubject: parsed.notificationSubject,
             channels: parsed.channels,
             sentByStaffName: staffName,
+            transferDetails: {
+              transactionType: rejectedInfo.transactionType,
+              fromAccountName: rejectedInfo.fromAccountName,
+              toAccountName: rejectedInfo.toAccountName,
+              payeeName: rejectedInfo.payeeName,
+              description: rejectedInfo.description,
+              evidenceRef: rejectedInfo.evidenceRef,
+            },
           });
           clientNotified = Boolean(notifRecord);
           if (notifRecord) {
@@ -3166,6 +3441,7 @@ export async function registerRoutes(
       const parsed = z
         .object({
           reason: z.string().trim().min(5, "Decline reason must be at least 5 characters").max(2000),
+          clientMessage: z.string().trim().max(2000).optional(),
           notificationSubject: z.string().trim().max(180).optional(),
           channels: z.array(notificationChannelSchema).min(1).default(["in_app", "email"]),
         })
@@ -3180,21 +3456,36 @@ export async function registerRoutes(
 
       let ownerUserId: number | null = null;
       let accountName: string | null = null;
+      let fromAccountName: string | null = null;
+      let toAccountName: string | null = null;
+      let payeeName: string | null = null;
       let currencyAccount: any = null;
       if (txn.fromAccountId) {
         const [srcAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.fromAccountId));
         if (srcAcc) {
           ownerUserId = srcAcc.userId;
-          accountName = accountLabel(srcAcc);
+          fromAccountName = srcAcc.accountNumber
+            ? `${accountLabel(srcAcc)} (${srcAcc.accountNumber})`
+            : accountLabel(srcAcc);
+          accountName = fromAccountName;
           currencyAccount = srcAcc;
         }
       }
-      if (!ownerUserId && txn.toAccountId) {
+      if (txn.toAccountId) {
         const [destAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.toAccountId));
         if (destAcc) {
-          ownerUserId = destAcc.userId;
-          accountName = accountLabel(destAcc);
-          currencyAccount = destAcc;
+          if (!ownerUserId) ownerUserId = destAcc.userId;
+          toAccountName = destAcc.accountNumber
+            ? `${accountLabel(destAcc)} (${destAcc.accountNumber})`
+            : accountLabel(destAcc);
+          if (!accountName) accountName = toAccountName;
+          if (!currencyAccount) currencyAccount = destAcc;
+        }
+      }
+      if (txn.payeeId) {
+        const [p] = await db.select().from(payees).where(eq(payees.id, txn.payeeId));
+        if (p) {
+          payeeName = p.bankName ? `${p.name} (${p.bankName})` : p.name;
         }
       }
       if (!ownerUserId) {
@@ -3215,9 +3506,18 @@ export async function registerRoutes(
         formattedAmount,
         accountName,
         reason: parsed.reason,
+        clientMessage: parsed.clientMessage,
         customSubject: parsed.notificationSubject,
         channels: parsed.channels,
         sentByStaffName: staffName,
+        transferDetails: {
+          transactionType: txn.transactionType,
+          fromAccountName,
+          toAccountName,
+          payeeName,
+          description: txn.description ?? null,
+          evidenceRef: (txn as any).evidenceRef ?? null,
+        },
       });
       if (!notifRecord) {
         return res.status(500).json({ message: "Failed to dispatch decline notification" });
@@ -3326,6 +3626,112 @@ export async function registerRoutes(
     }
   });
 
+  const dispatchInstitutionalStatusNotification = async (
+    record: typeof institutionalTransfers.$inferSelect,
+    nextStatus: string,
+    notesText: string,
+    staffName: string,
+    options?: {
+      channels?: NotificationChannel[];
+      clientMessage?: string;
+      notificationSubject?: string;
+    },
+  ): Promise<boolean> => {
+    if (!["approved", "completed", "rejected"].includes(nextStatus)) return false;
+    try {
+      const [owner] = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          phoneNumber: users.phoneNumber,
+          clientRef: users.clientRef,
+          displayCurrency: users.displayCurrency,
+        })
+        .from(users)
+        .where(eq(users.id, record.userId));
+      if (!owner) return false;
+      let sourceAccountLabel: string | null = null;
+      let currency = owner.displayCurrency || "CAD";
+      if (record.accountId) {
+        const [srcAcc] = await db.select().from(accounts).where(eq(accounts.id, record.accountId));
+        if (srcAcc) {
+          sourceAccountLabel = srcAcc.accountNumber
+            ? `${accountLabel(srcAcc)} (${srcAcc.accountNumber})`
+            : accountLabel(srcAcc);
+          currency = accountCurrency(srcAcc, owner);
+        }
+      }
+      const refTag = `IT-${record.id}`;
+      const formattedAmt =
+        record.transferScope === "partial" && record.partialAmount
+          ? formatBalance(record.partialAmount, currency)
+          : record.transferScope === "full-portfolio"
+            ? "Full Portfolio"
+            : "Full Account Balance";
+      const toAccountLabel = record.institutionAccountNumber
+        ? `${record.institutionName} (${record.institutionAccountNumber})`
+        : record.institutionName;
+      const details: TransferNotificationDetails = {
+        reference: refTag,
+        amount: formattedAmt,
+        transactionType: record.transferType === "in-kind" ? "in_kind" : record.transferType,
+        fromAccountName: sourceAccountLabel || record.accountType || "Portfolio Account",
+        toAccountName: toAccountLabel,
+        description: record.destinationDetails ?? null,
+      };
+      const block = formatTransferDetailsBlock(details);
+      const isDeclined = nextStatus === "rejected";
+      const cleanNote = notesText.trim();
+      const insufficientBal = isDeclined && isInsufficientBalanceReason(cleanNote);
+      const templateKey = isDeclined
+        ? insufficientBal
+          ? "transfer_declined_insufficient_balance"
+          : "transfer_declined"
+        : "transfer_posted_available";
+
+      const autoSubject = isDeclined
+        ? buildTransferDeclineSubject({ reason: cleanNote, details })
+        : buildTransferApprovedSubject({ details });
+      const customBody = options?.clientMessage?.trim();
+      let finalBody: string;
+      if (customBody) {
+        finalBody = customBody.includes(refTag) ? customBody : `${customBody}\n\n${block}`;
+      } else if (isDeclined) {
+        finalBody = buildTransferDeclineMessage({
+          reason: cleanNote || "Institutional transfer request declined during processing review.",
+          details,
+        });
+      } else {
+        finalBody = buildTransferApprovedMessage({
+          details,
+          confirmationNote: cleanNote || undefined,
+        });
+      }
+
+      const validChannels = Array.isArray(options?.channels)
+        ? options!.channels.filter((c): c is NotificationChannel => notificationChannelSchema.safeParse(c).success)
+        : [];
+      await dispatchNotificationToClient(pool, owner, {
+        channels: validChannels.length > 0 ? validChannels : ["in_app", "email"],
+        category: "transfer",
+        priority: "high",
+        templateKey,
+        subject: options?.notificationSubject?.trim() || autoSubject,
+        body: finalBody,
+        details: cleanNote,
+        amount: formattedAmt,
+        accountName: toAccountLabel,
+        reference: refTag,
+        sentByStaffName: staffName,
+      });
+      return true;
+    } catch (err) {
+      console.error("[routes] Failed to dispatch institutional transfer notification:", err);
+      return false;
+    }
+  };
+
   // Admin: approve an institutional transfer (legacy, kept for compatibility)
   app.post("/api/admin/institutional-transfers/:id/approve", requireAdmin, async (req, res) => {
     try {
@@ -3336,8 +3742,11 @@ export async function registerRoutes(
       const now = new Date();
       const weeksToAdd = record.transferType === "cash" ? 15 : 12;
       const completionDate = new Date(now.getTime() + weeksToAdd * 7 * 24 * 60 * 60 * 1000);
-      const updated = await storage.updateInstitutionalTransferStatus(id, "approved", completionDate, req.body.notes || "");
-      res.json({ ok: true, message: `Transfer approved.`, transfer: updated });
+      const notes = String(req.body.notes || "");
+      const updated = await storage.updateInstitutionalTransferStatus(id, "approved", completionDate, notes);
+      const staffName = req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Veritas Support";
+      const clientNotified = await dispatchInstitutionalStatusNotification(record, "approved", notes, staffName);
+      res.json({ ok: true, message: `Transfer approved.`, transfer: updated, clientNotified });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
     }
@@ -3349,8 +3758,11 @@ export async function registerRoutes(
       const id = parseInt(req.params.id);
       const [record] = await db.select().from(institutionalTransfers).where(eq(institutionalTransfers.id, id));
       if (!record) return res.status(404).json({ message: "Transfer not found" });
-      const updated = await storage.updateInstitutionalTransferStatus(id, "rejected", undefined, req.body.notes || "");
-      res.json({ ok: true, message: "Transfer rejected", transfer: updated });
+      const notes = String(req.body.notes || "");
+      const updated = await storage.updateInstitutionalTransferStatus(id, "rejected", undefined, notes);
+      const staffName = req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Veritas Support";
+      const clientNotified = await dispatchInstitutionalStatusNotification(record, "rejected", notes, staffName);
+      res.json({ ok: true, message: "Transfer rejected", transfer: updated, clientNotified });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
     }
@@ -3365,10 +3777,22 @@ export async function registerRoutes(
       if (req.body.status && !["pending","under_review","rejected"].includes(req.body.status) &&
           (await fundsAccess(pool,record.userId)).locked) return res.status(423).json({ message: "DEBT_PAYMENT_REQUIRED" });
 
-      const { status, estimatedCompletionDate, adminNotes } = req.body as {
+      const {
+        status,
+        estimatedCompletionDate,
+        adminNotes,
+        notifyClient,
+        channels,
+        clientMessage,
+        notificationSubject,
+      } = req.body as {
         status?: string;
         estimatedCompletionDate?: string | null;
         adminNotes?: string;
+        notifyClient?: boolean;
+        channels?: NotificationChannel[];
+        clientMessage?: string;
+        notificationSubject?: string;
       };
 
       const validStatuses = ["pending", "under_review", "liquidating", "transfer_out", "completed", "rejected", "approved"];
@@ -3377,13 +3801,28 @@ export async function registerRoutes(
       }
 
       const completionDate = estimatedCompletionDate ? new Date(estimatedCompletionDate) : undefined;
+      const nextNotes = adminNotes !== undefined ? adminNotes : record.adminNotes || "";
       const updated = await storage.updateInstitutionalTransferStatus(
         id,
         status || record.status,
         completionDate,
-        adminNotes !== undefined ? adminNotes : record.adminNotes || ""
+        nextNotes
       );
-      res.json({ ok: true, transfer: updated });
+      let clientNotified = false;
+      const effectiveStatus = status || record.status;
+      const shouldNotify =
+        notifyClient !== false &&
+        ["approved", "completed", "rejected"].includes(effectiveStatus) &&
+        (effectiveStatus !== record.status || notifyClient === true);
+      if (shouldNotify) {
+        const staffName = req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Veritas Support";
+        clientNotified = await dispatchInstitutionalStatusNotification(record, effectiveStatus, nextNotes, staffName, {
+          channels,
+          clientMessage,
+          notificationSubject,
+        });
+      }
+      res.json({ ok: true, transfer: updated, clientNotified });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
     }

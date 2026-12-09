@@ -264,7 +264,7 @@ export function AdminSettingsPanel({
   return (
     <div className="space-y-6" data-testid="admin-settings-panel">
       {/* Header Summary Card */}
-      <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 sm:px-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 sm:px-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3.5 min-w-0">
           <div className="h-10 w-10 rounded-lg border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-center shrink-0">
             <UserCheck className="h-5 w-5 text-emerald-400" />
@@ -288,13 +288,13 @@ export function AdminSettingsPanel({
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() => onNavigateSection("platform")}
-            className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
+            className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs w-full sm:w-auto"
           >
             <Sliders className="w-3.5 h-3.5 mr-1.5" />
             Platform Controls
@@ -304,7 +304,7 @@ export function AdminSettingsPanel({
             variant="outline"
             size="sm"
             onClick={() => onNavigateSection("security")}
-            className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
+            className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs w-full sm:w-auto"
           >
             <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
             Audit Log
@@ -313,10 +313,10 @@ export function AdminSettingsPanel({
       </section>
 
       <Tabs defaultValue="appearance" className="space-y-5">
-        <TabsList className="bg-[#0E1623] border border-[#1E293B] p-1 h-auto flex flex-wrap justify-start gap-1">
+        <TabsList className="w-full sm:w-auto bg-[#0E1623] border border-[#1E293B] p-1 h-auto flex items-center justify-start gap-1 overflow-x-auto">
           <TabsTrigger
             value="appearance"
-            className="text-xs px-3 py-1.5 text-slate-400 data-[state=active]:bg-[#080D15] data-[state=active]:text-white data-[state=active]:shadow-none"
+            className="text-xs px-3 py-1.5 whitespace-nowrap shrink-0 text-slate-400 data-[state=active]:bg-[#080D15] data-[state=active]:text-white data-[state=active]:shadow-none"
             data-testid="admin-settings-tab-appearance"
           >
             <Palette className="w-3.5 h-3.5 mr-1.5" />
@@ -324,7 +324,7 @@ export function AdminSettingsPanel({
           </TabsTrigger>
           <TabsTrigger
             value="account"
-            className="text-xs px-3 py-1.5 text-slate-400 data-[state=active]:bg-[#080D15] data-[state=active]:text-white data-[state=active]:shadow-none"
+            className="text-xs px-3 py-1.5 whitespace-nowrap shrink-0 text-slate-400 data-[state=active]:bg-[#080D15] data-[state=active]:text-white data-[state=active]:shadow-none"
             data-testid="admin-settings-tab-account"
           >
             <KeyRound className="w-3.5 h-3.5 mr-1.5" />
@@ -332,7 +332,7 @@ export function AdminSettingsPanel({
           </TabsTrigger>
           <TabsTrigger
             value="sessions"
-            className="text-xs px-3 py-1.5 text-slate-400 data-[state=active]:bg-[#080D15] data-[state=active]:text-white data-[state=active]:shadow-none"
+            className="text-xs px-3 py-1.5 whitespace-nowrap shrink-0 text-slate-400 data-[state=active]:bg-[#080D15] data-[state=active]:text-white data-[state=active]:shadow-none"
             data-testid="admin-settings-tab-sessions"
           >
             <Laptop className="w-3.5 h-3.5 mr-1.5" />
@@ -343,7 +343,7 @@ export function AdminSettingsPanel({
         {/* ── TAB 1: THEMES & CONSOLE PREFERENCES ─────────────────────────────── */}
         <TabsContent value="appearance" className="m-0 space-y-6">
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+            <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-white">Admin Console Theme</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -353,7 +353,7 @@ export function AdminSettingsPanel({
               <StatusLabel tone="emerald">{ADMIN_THEMES[preferences.theme].name}</StatusLabel>
             </div>
 
-            <div className="p-5 grid gap-4 md:grid-cols-3">
+            <div className="p-3.5 sm:p-5 grid gap-4 md:grid-cols-3">
               {themeList.map((t) => {
                 const active = preferences.theme === t.id;
                 return (
@@ -478,14 +478,14 @@ export function AdminSettingsPanel({
 
           {/* Workspace Preferences */}
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800">
+            <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800">
               <h3 className="text-sm font-semibold text-white">Workspace &amp; Polling Preferences</h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Customize refresh cadence, table row density, and your default opening view.
               </p>
             </div>
             <div className="divide-y divide-slate-800/80">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 sm:py-4">
                 <div>
                   <p className="text-sm font-medium text-white">Live Queue Auto-Refresh</p>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -499,7 +499,7 @@ export function AdminSettingsPanel({
                   onChange={(e) =>
                     applyPrefs({ refreshIntervalSeconds: Number(e.target.value) as AdminRefreshSeconds }, true)
                   }
-                  className="h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white sm:w-48"
+                  className="h-9 w-full sm:w-48 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white"
                 >
                   {ADMIN_REFRESH_OPTIONS.map((sec) => (
                     <option key={sec} value={sec}>
@@ -509,7 +509,7 @@ export function AdminSettingsPanel({
                 </select>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 sm:py-4">
                 <div>
                   <p className="text-sm font-medium text-white">Default Landing Section</p>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -523,7 +523,7 @@ export function AdminSettingsPanel({
                   onChange={(e) =>
                     applyPrefs({ defaultSection: e.target.value as AdminLandingSection }, true)
                   }
-                  className="h-9 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white sm:w-56"
+                  className="h-9 w-full sm:w-56 rounded-md border border-slate-700 bg-slate-900 px-3 text-xs text-white"
                 >
                   {ADMIN_LANDING_SECTIONS.map((sec) => (
                     <option key={sec} value={sec}>
@@ -533,7 +533,7 @@ export function AdminSettingsPanel({
                 </select>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 sm:py-4">
                 <div>
                   <p className="text-sm font-medium text-white">Admin Console Font Size</p>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -562,7 +562,7 @@ export function AdminSettingsPanel({
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 sm:py-4">
                 <div>
                   <p className="text-sm font-medium text-white">Selector &amp; Input Control Density</p>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -591,8 +591,8 @@ export function AdminSettingsPanel({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-4 px-5 py-4">
-                <div>
+              <div className="flex items-start sm:items-center justify-between gap-3 sm:gap-4 px-3.5 sm:px-5 py-3.5 sm:py-4">
+                <div className="min-w-0">
                   <p className="text-sm font-medium text-white">Compact Ledger &amp; Directory Density</p>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Tighten table cell padding across client directories, wires, and audit logs.
@@ -602,6 +602,7 @@ export function AdminSettingsPanel({
                   checked={preferences.compactTables}
                   onCheckedChange={(val) => applyPrefs({ compactTables: val }, true)}
                   data-testid="switch-admin-compact-tables"
+                  className="shrink-0 mt-0.5 sm:mt-0"
                 />
               </div>
             </div>
@@ -611,7 +612,7 @@ export function AdminSettingsPanel({
         {/* ── TAB 2: PERSONAL PROFILE & PASSWORD ─────────────────────────────── */}
         <TabsContent value="account" className="m-0 space-y-6">
           {legacyKeyMode && !currentStaff ? (
-            <section className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-6 space-y-3">
+            <section className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-4 sm:p-6 space-y-3">
               <div className="flex items-start gap-3">
                 <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                 <div className="space-y-1.5">
@@ -631,7 +632,7 @@ export function AdminSettingsPanel({
             <div className="grid gap-6 lg:grid-cols-2">
               {/* Profile Details */}
               <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-800">
+                <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800">
                   <h3 className="text-sm font-semibold text-white">Administrator Profile</h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Your display name appears on transaction approvals, audit logs, and client posting trails.
@@ -642,7 +643,7 @@ export function AdminSettingsPanel({
                     e.preventDefault();
                     updateProfileMutation.mutate();
                   }}
-                  className="p-5 space-y-4"
+                  className="p-3.5 sm:p-5 space-y-4"
                 >
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-slate-300">Staff Username</label>
@@ -688,7 +689,7 @@ export function AdminSettingsPanel({
 
               {/* Change Staff Password */}
               <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+                <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 flex items-start sm:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-semibold text-white">Change Staff Password</h3>
                     <p className="text-xs text-slate-400 mt-0.5">
@@ -698,7 +699,7 @@ export function AdminSettingsPanel({
                   <button
                     type="button"
                     onClick={() => setShowPasswords((v) => !v)}
-                    className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1"
+                    className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1 shrink-0"
                   >
                     {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     {showPasswords ? "Hide" : "Show"}
@@ -709,7 +710,7 @@ export function AdminSettingsPanel({
                     e.preventDefault();
                     changePasswordMutation.mutate();
                   }}
-                  className="p-5 space-y-3.5"
+                  className="p-3.5 sm:p-5 space-y-3.5"
                 >
                   <div className="space-y-1.5">
                     <label htmlFor="admin-current-pw" className="text-xs font-medium text-slate-300">
@@ -793,20 +794,20 @@ export function AdminSettingsPanel({
             </section>
           ) : (
             <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-white">Active Staff Sessions</h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Review active browsers and revoke unrecognized administrator sessions immediately.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     onClick={() => sessionsQuery.refetch()}
-                    className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
+                    className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs w-full sm:w-auto"
                   >
                     <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
                     Refresh
@@ -818,27 +819,27 @@ export function AdminSettingsPanel({
                     disabled={revokeOthersMutation.isPending || (sessionsQuery.data?.length ?? 0) <= 1}
                     onClick={() => revokeOthersMutation.mutate()}
                     data-testid="button-revoke-other-admin-sessions"
-                    className="border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs"
+                    className="border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs w-full sm:w-auto"
                   >
                     <LogOut className="w-3.5 h-3.5 mr-1.5" />
-                    Sign Out Other Sessions
+                    Sign Out Others
                   </Button>
                 </div>
               </div>
 
               <div className="divide-y divide-slate-800/80">
                 {sessionsQuery.isLoading ? (
-                  <div className="p-6 text-xs text-slate-400 flex items-center gap-2">
+                  <div className="p-4 sm:p-6 text-xs text-slate-400 flex items-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin" /> Loading active sessions…
                   </div>
                 ) : (sessionsQuery.data ?? []).length === 0 ? (
-                  <div className="p-6 text-xs text-slate-400">No active sessions recorded.</div>
+                  <div className="p-4 sm:p-6 text-xs text-slate-400">No active sessions recorded.</div>
                 ) : (
                   (sessionsQuery.data ?? []).map((sess) => (
                     <div
                       key={sess.sessionRef}
                       data-testid={`admin-session-row-${sess.sessionRef}`}
-                      className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="px-3.5 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <div className="h-8 w-8 rounded-md border border-slate-800 bg-[#080D15] flex items-center justify-center shrink-0 mt-0.5">
@@ -851,7 +852,7 @@ export function AdminSettingsPanel({
                             </span>
                             {sess.isCurrent && <StatusLabel tone="emerald">Current session</StatusLabel>}
                           </div>
-                          <p className="text-xs text-slate-400 mt-0.5 font-mono">
+                          <p className="text-xs text-slate-400 mt-0.5 font-mono break-all sm:break-normal">
                             {sess.ipAddress ? `IP ${sess.ipAddress} · ` : ""}
                             Signed in {new Date(sess.createdAt).toLocaleString()} · Expires{" "}
                             {new Date(sess.expiresAt).toLocaleString()}

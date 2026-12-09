@@ -136,3 +136,136 @@ export type NotificationTransportStatus = {
     twilioWhatsappReady: boolean;
   };
 };
+
+export const TRANSFER_DECLINE_REASON_PRESETS = [
+  "Insufficient available balance in the source account",
+  "Insufficient cleared funds — pending deposits must settle before transfer",
+  "Transfer amount plus applicable fees exceeds available balance",
+  "Funds were not received by settlement cutoff",
+  "Originating bank trace could not be verified",
+  "Beneficiary details require verification or update",
+  "Compliance documentation required before funds release",
+] as const;
+
+export type TransferNotificationDetails = {
+  reference: string;
+  amount: string;
+  transactionType?: string | null;
+  fromAccountName?: string | null;
+  toAccountName?: string | null;
+  payeeName?: string | null;
+  description?: string | null;
+  evidenceRef?: string | null;
+};
+
+export function isInsufficientBalanceReason(reason: string): boolean {
+  const normalized = reason.trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    /insufficient\s+(available\s+|cleared\s+)?(balance|funds)/i.test(normalized) ||
+    /exceeds\s+(available\s+)?balance/i.test(normalized)
+  );
+}
+
+export function formatTransferTypeLabel(transactionType?: string | null): string {
+  const raw = (transactionType || "").trim().toLowerCase();
+  if (!raw) return "Transfer";
+  if (raw === "payment") return "Wire / External Payment";
+  if (raw === "transfer") return "Funds Transfer";
+  if (raw === "deposit") return "Account Deposit";
+  if (raw === "withdrawal") return "Withdrawal";
+  if (raw === "adjustment") return "Account Adjustment";
+  if (raw === "cash") return "Cash Institutional Transfer";
+  if (raw === "in_kind") return "In-Kind Institutional Transfer";
+  return raw.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+export function formatTransferDetailsBlock(details: TransferNotificationDetails): string {
+  const lines: string[] = ["Transfer Details:", `• Reference: ${details.reference}`];
+  if (details.transactionType) {
+    lines.push(`• Type: ${formatTransferTypeLabel(details.transactionType)}`);
+  }
+  if (details.amount) {
+    lines.push(`• Amount: ${details.amount}`);
+  }
+  if (details.fromAccountName) {
+    lines.push(`• From Account: ${details.fromAccountName}`);
+  }
+  if (details.toAccountName) {
+    lines.push(`• To Account: ${details.toAccountName}`);
+  }
+  if (details.payeeName) {
+    lines.push(`• Beneficiary / Payee: ${details.payeeName}`);
+  }
+  if (details.description) {
+    lines.push(`• Description: ${details.description}`);
+  }
+  if (details.evidenceRef && details.evidenceRef.trim() && details.evidenceRef.trim() !== details.reference) {
+    lines.push(`• External Reference: ${details.evidenceRef.trim()}`);
+  }
+  return lines.join("\n");
+}
+
+export function buildTransferDeclineSubject({
+  reason,
+  details,
+}: {
+  reason: string;
+  details: TransferNotificationDetails;
+}): string {
+  if (isInsufficientBalanceReason(reason)) {
+    return `Transfer Declined — Insufficient Balance (${details.reference} · ${details.amount})`;
+  }
+  return `Transaction Declined — ${details.reference} (${details.amount})`;
+}
+
+export function buildTransferDeclineMessage({
+  reason,
+  details,
+}: {
+  reason: string;
+  details: TransferNotificationDetails;
+}): string {
+  const cleanReason = reason.trim() || "Declined during compliance and settlement review.";
+  const summary = formatTransferDetailsBlock(details);
+  if (isInsufficientBalanceReason(cleanReason)) {
+    return (
+      `Your transfer request (${details.reference}) for ${details.amount} could not be processed due to insufficient available balance in the source account.\n\n` +
+      `Reason: ${cleanReason}\n\n` +
+      `${summary}\n\n` +
+      `Please fund your source account or allow pending deposits to settle before submitting a new transfer request.`
+    );
+  }
+  return (
+    `Your transfer request (${details.reference}) for ${details.amount} could not be completed and has been declined.\n\n` +
+    `Reason: ${cleanReason}\n\n` +
+    `${summary}\n\n` +
+    `If you have questions or would like to submit an updated request, please message Veritas Support or contact your advisor.`
+  );
+}
+
+export function buildTransferApprovedSubject({
+  details,
+}: {
+  details: TransferNotificationDetails;
+}): string {
+  return `Transfer Approved & Processed — ${details.reference} (${details.amount})`;
+}
+
+export function buildTransferApprovedMessage({
+  details,
+  confirmationNote,
+}: {
+  details: TransferNotificationDetails;
+  confirmationNote?: string | null;
+}): string {
+  const cleanNote = confirmationNote?.trim();
+  const safeNote = cleanNote && !/\badmin(?:istrator)?\b/i.test(cleanNote) ? cleanNote : "";
+  const summary = formatTransferDetailsBlock(details);
+  return (
+    `Your transfer request (${details.reference}) for ${details.amount} has been approved and processed.\n\n` +
+    `${summary}` +
+    (safeNote ? `\n\nConfirmation Note: ${safeNote}` : "") +
+    `\n\nYou can view the updated balance and transaction record in your Veritas Wealth client portal.`
+  );
+}

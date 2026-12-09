@@ -533,25 +533,27 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
 
       {/* ── SECTION 1: Global Controls, Policy Switches, Structure Push & Schedule Builder ── */}
       <section className="border border-slate-700 bg-slate-800/30">
-        <div className="flex flex-col gap-4 border-b border-slate-700 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-4 border-b border-slate-700 p-3.5 sm:p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="label-caps text-slate-400">Service-fee processing &amp; pricing control plane</p>
-            <h2 className="mt-1 font-serif text-2xl text-white">Fee controls</h2>
-            <p className="mt-1 text-sm text-slate-400">
+            <h2 className="mt-1 font-serif text-xl sm:text-2xl text-white">Fee controls</h2>
+            <p className="mt-1 text-xs sm:text-sm text-slate-400">
               Configure fee types, billing cycles, currencies, balance waivers, ownership-structure rules, mandatory enforcement, and contract rates.
             </p>
           </div>
-          <div className="flex items-center gap-3 border border-slate-700 px-4 py-3">
-            <span className={`h-2.5 w-2.5 rounded-full ${overview.settings.enabled ? "bg-emerald-400" : "bg-slate-500"}`} />
-            <div>
-              <p className="label-caps text-slate-400">Processing</p>
-              <p className="text-sm font-semibold text-white">{overview.settings.enabled ? "Enabled" : "Disabled"}</p>
+          <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3 border border-slate-700 px-3.5 py-2.5 sm:px-4 sm:py-3 w-full sm:w-auto shrink-0">
+            <div className="flex items-center gap-3">
+              <span className={`h-2.5 w-2.5 rounded-full ${overview.settings.enabled ? "bg-emerald-400" : "bg-slate-500"}`} />
+              <div>
+                <p className="label-caps text-slate-400">Processing</p>
+                <p className="text-sm font-semibold text-white">{overview.settings.enabled ? "Enabled" : "Disabled"}</p>
+              </div>
             </div>
             <Button
               size="sm"
               variant="outline"
               disabled={mutationBusy}
-              className="ml-2 border-slate-600 text-white"
+              className="sm:ml-2 border-slate-600 text-white"
               onClick={() =>
                 askConfirm({
                   path: "/settings",
@@ -569,7 +571,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
         </div>
 
         {/* Mandatory Enforcement & Global Wire/Setup Fee Policy */}
-        <div className="space-y-5 border-b border-slate-700 bg-slate-900/35 p-5" data-testid="section-maintenance-policy">
+        <div className="space-y-5 border-b border-slate-700 bg-slate-900/35 p-3.5 sm:p-5" data-testid="section-maintenance-policy">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div className="max-w-2xl">
               <p className="label-caps text-amber-300">Mandatory Maintenance Enforcement</p>
@@ -578,7 +580,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
                 When enabled, service fees apply to non-exempt new and existing accounts (resolved by Account Type × Structure rules first, then fallback default schedule).
               </p>
             </div>
-            <div className="grid gap-3 sm:grid-cols-3 lg:w-[34rem] shrink-0">
+            <div className="grid w-full gap-3 sm:grid-cols-3 lg:w-[34rem] shrink-0">
               <div>
                 <label className="label-caps text-slate-400" htmlFor="default-mandatory-schedule">
                   Fallback schedule
@@ -726,7 +728,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
             ))}
           </div>
 
-          <div className="space-y-4 border border-slate-700 bg-slate-950/50 p-4">
+          <div className="space-y-4 border border-slate-700 bg-slate-950/50 p-3.5 sm:p-4">
             <div className="grid grid-cols-2 gap-3 border-b border-slate-800 pb-3.5 text-xs sm:grid-cols-5">
               <div>
                 <p className="label-caps text-slate-500">Total accounts</p>
@@ -762,7 +764,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
                   {overview.accounts.filter((a) => Number(a.balance || 0) < 0).length}
                 </p>
               </div>
-              <div>
+              <div className="col-span-2 sm:col-span-1">
                 <p className="label-caps text-slate-500">Exempt</p>
                 <p className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-300">
                   {overview.accounts.filter((a) => Boolean(a.maintenanceFeeExempt)).length}
@@ -2465,7 +2467,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
               ))}
             </select>
 
-            <div className="mt-4 grid grid-cols-2 gap-4">
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="label-caps text-slate-400" htmlFor="management-contract-type">
                   Contract type
@@ -2577,7 +2579,7 @@ export function AdminFees({ adminKey }: { adminKey: string }) {
               onChange={(e) => setOpeningDate(e.target.value)}
               className={inputClass}
             />
-            <div className="mt-4 grid grid-cols-2 gap-4">
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="label-caps text-slate-400" htmlFor="management-minimum">
                   Annual minimum · {contractCurrency}
@@ -3665,15 +3667,15 @@ function AccountMaintenanceCoverageSection({
 
   return (
     <section className="border border-slate-700 bg-slate-800/30" data-testid="section-account-maintenance-coverage">
-      <div className="flex flex-col gap-3 border-b border-slate-700 p-5 lg:flex-row lg:items-center lg:justify-between">
+      <div className="flex flex-col gap-3 border-b border-slate-700 p-3.5 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <p className="label-caps text-slate-400">All client accounts</p>
-          <h2 className="mt-1 font-serif text-2xl text-white">Account maintenance coverage</h2>
+          <h2 className="mt-1 font-serif text-xl sm:text-2xl text-white">Account maintenance coverage</h2>
           <p className="mt-1 text-xs text-slate-400">
             Assign ownership structure, switch fee schedule per account, inspect overdraft exposure, and enforce, pause, charge, or exempt individual accounts.
           </p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center w-full lg:w-auto">
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -3681,13 +3683,13 @@ function AccountMaintenanceCoverageSection({
             data-testid="input-fee-coverage-search"
             className="h-8 w-full border-slate-600 bg-slate-900 text-xs text-white placeholder:text-slate-500 sm:w-56"
           />
-          <div className="flex flex-wrap divide-x divide-slate-700 border border-slate-700 text-[11px]">
+          <div className="flex items-center overflow-x-auto divide-x divide-slate-700 border border-slate-700 text-[11px] max-w-full">
             {(["all", "active", "unenrolled", "overdraft", "exempt"] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setFilter(tab)}
-                className={`px-2.5 py-1.5 uppercase tracking-wider transition-colors ${
+                className={`px-2.5 py-1.5 uppercase tracking-wider whitespace-nowrap shrink-0 transition-colors ${
                   filter === tab
                     ? "bg-amber-500 font-semibold text-slate-950"
                     : "bg-slate-900/60 text-slate-300 hover:bg-slate-800"
@@ -3719,7 +3721,7 @@ function AccountMaintenanceCoverageSection({
               <div
                 key={account.id}
                 data-testid={`account-maintenance-row-${account.id}`}
-                className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between"
+                className="flex flex-col gap-3 p-3.5 sm:p-4 lg:flex-row lg:items-center lg:justify-between"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -3755,7 +3757,7 @@ function AccountMaintenanceCoverageSection({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
                   <span
                     className={`mr-1 font-mono text-sm tabular-nums ${
                       isOverdrawn ? "font-semibold text-rose-300" : "text-white"
@@ -3782,7 +3784,7 @@ function AccountMaintenanceCoverageSection({
                           "Updates the account's ownership structure classification and records an audit event.",
                       });
                     }}
-                    className="h-7 max-w-[140px] border border-slate-600 bg-slate-900 px-1.5 text-[11px] text-slate-200"
+                    className="h-7 w-full sm:w-auto sm:max-w-[140px] border border-slate-600 bg-slate-900 px-1.5 text-[11px] text-slate-200"
                   >
                     <option value="">Structure: Unset</option>
                     {FEE_OWNERSHIP_STRUCTURE_OPTIONS.filter((s) => s !== "ANY").map((s) => (
@@ -3803,7 +3805,7 @@ function AccountMaintenanceCoverageSection({
                           [account.id]: e.target.value,
                         }))
                       }
-                      className="h-7 max-w-[160px] border border-slate-600 bg-slate-900 px-1.5 text-[11px] text-slate-200"
+                      className="h-7 w-full sm:w-auto sm:max-w-[160px] border border-slate-600 bg-slate-900 px-1.5 text-[11px] text-slate-200"
                     >
                       <option value="">Default schedule</option>
                       {schedules.map((s) => (

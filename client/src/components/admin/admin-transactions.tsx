@@ -41,14 +41,15 @@ import { formatCAD } from "@shared/fees";
 import { accountCurrency, formatBalance } from "@shared/balance-currency";
 import { accountLabel, ADMIN_TRANSACTION_TYPES, transactionTypeLabel, type AdminTransactionType } from "@shared/account-display";
 import { validatePositiveAmount } from "@shared/banking-validation";
-import { type NotificationChannel } from "@shared/notifications";
-
-const DECLINE_REASON_PRESETS = [
-  "Funds were not received by settlement cutoff",
-  "Originating bank trace could not be verified",
-  "Beneficiary details require verification or update",
-  "Compliance documentation required before funds release",
-] as const;
+import {
+  buildTransferApprovedMessage,
+  buildTransferApprovedSubject,
+  buildTransferDeclineMessage,
+  buildTransferDeclineSubject,
+  TRANSFER_DECLINE_REASON_PRESETS,
+  type NotificationChannel,
+  type TransferNotificationDetails,
+} from "@shared/notifications";
 
 const DECLINE_CHANNEL_OPTIONS: Array<{ value: NotificationChannel; label: string }> = [
   { value: "in_app", label: "Portal Inbox" },
@@ -202,10 +203,41 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     queryClient.invalidateQueries({ queryKey: ["/api/admin/audit-trail"] });
   };
 
+  const buildTxnDetails = (txn: any): TransferNotificationDetails => {
+    const formattedAmount = formatBalance(
+      txn.amount,
+      accountCurrency(
+        { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+        { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+      ),
+    );
+    const fromAccountName = txn.fromAccountLabel
+      ? `${txn.fromAccountLabel}${txn.fromAccountNumber ? ` (${txn.fromAccountNumber})` : ""}`
+      : null;
+    const toAccountName = txn.toAccountLabel
+      ? `${txn.toAccountLabel}${txn.toAccountNumber ? ` (${txn.toAccountNumber})` : ""}`
+      : null;
+    return {
+      reference: `TXN-${txn.id}`,
+      amount: formattedAmount,
+      transactionType: txn.transactionType ?? txn.direction ?? null,
+      fromAccountName,
+      toAccountName,
+      payeeName: txn.payeeName ?? null,
+      description: txn.description ?? null,
+      evidenceRef: txn.evidenceRef ?? null,
+    };
+  };
+
   // ── Client Request Approve / Reject Dialogs ──────────────────────────────────
   const [approveClientDialog, setApproveClientDialog] = useState<any | null>(null);
   const [verifiedMovement, setVerifiedMovement] = useState(false);
   const [verificationNote, setVerificationNote] = useState("");
+  const [notifyClientOnApprove, setNotifyClientOnApprove] = useState(true);
+  const [approveClientChannels, setApproveClientChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
+  const [approveClientSubject, setApproveClientSubject] = useState("");
+  const [approveClientMessage, setApproveClientMessage] = useState("");
+  const [approveClientMessageEdited, setApproveClientMessageEdited] = useState(false);
 
   const [rejectClientDialog, setRejectClientDialog] = useState<any | null>(null);
   const [rejectClientReason, setRejectClientReason] = useState("");
@@ -213,11 +245,39 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
   const [rejectClientChannels, setRejectClientChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
   const [rejectClientMessage, setRejectClientMessage] = useState("");
   const [rejectClientSubject, setRejectClientSubject] = useState("");
+  const [rejectClientMessageEdited, setRejectClientMessageEdited] = useState(false);
 
   const [notifyDeclineDialog, setNotifyDeclineDialog] = useState<any | null>(null);
   const [notifyDeclineReason, setNotifyDeclineReason] = useState("");
   const [notifyDeclineSubject, setNotifyDeclineSubject] = useState("");
+  const [notifyDeclineMessage, setNotifyDeclineMessage] = useState("");
+  const [notifyDeclineMessageEdited, setNotifyDeclineMessageEdited] = useState(false);
   const [notifyDeclineChannels, setNotifyDeclineChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
+
+  const openApproveClientDialog = (txn: any) => {
+    const details = buildTxnDetails(txn);
+    setVerifiedMovement(false);
+    setVerificationNote("");
+    setNotifyClientOnApprove(true);
+    setApproveClientChannels(["in_app", "email"]);
+    setApproveClientSubject(buildTransferApprovedSubject({ details }));
+    setApproveClientMessage(buildTransferApprovedMessage({ details }));
+    setApproveClientMessageEdited(false);
+    setApproveClientDialog(txn);
+  };
+
+  const syncRejectDraftWithReason = (txn: any, reasonText: string, force = false) => {
+    if (!txn) return;
+    if (!force && rejectClientMessageEdited) return;
+    const details = buildTxnDetails(txn);
+    if (!reasonText.trim()) {
+      setRejectClientSubject("");
+      setRejectClientMessage("");
+      return;
+    }
+    setRejectClientSubject(buildTransferDeclineSubject({ reason: reasonText, details }));
+    setRejectClientMessage(buildTransferDeclineMessage({ reason: reasonText, details }));
+  };
 
   const openRejectClientDialog = (txn: any) => {
     setRejectClientReason("");
@@ -225,12 +285,35 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     setRejectClientChannels(["in_app", "email"]);
     setRejectClientMessage("");
     setRejectClientSubject("");
+    setRejectClientMessageEdited(false);
     setRejectClientDialog(txn);
   };
 
+  const syncNotifyDeclineDraftWithReason = (txn: any, reasonText: string, force = false) => {
+    if (!txn) return;
+    if (!force && notifyDeclineMessageEdited) return;
+    const details = buildTxnDetails(txn);
+    if (!reasonText.trim()) {
+      setNotifyDeclineSubject("");
+      setNotifyDeclineMessage("");
+      return;
+    }
+    setNotifyDeclineSubject(buildTransferDeclineSubject({ reason: reasonText, details }));
+    setNotifyDeclineMessage(buildTransferDeclineMessage({ reason: reasonText, details }));
+  };
+
   const openNotifyDeclineDialog = (txn: any) => {
-    setNotifyDeclineReason(String(txn?.auditReason || txn?.adminNotes || ""));
-    setNotifyDeclineSubject("");
+    const initialReason = String(txn?.auditReason || txn?.adminNotes || "");
+    const details = buildTxnDetails(txn);
+    setNotifyDeclineReason(initialReason);
+    setNotifyDeclineMessageEdited(false);
+    if (initialReason.trim()) {
+      setNotifyDeclineSubject(buildTransferDeclineSubject({ reason: initialReason, details }));
+      setNotifyDeclineMessage(buildTransferDeclineMessage({ reason: initialReason, details }));
+    } else {
+      setNotifyDeclineSubject("");
+      setNotifyDeclineMessage("");
+    }
     setNotifyDeclineChannels(["in_app", "email"]);
     setNotifyDeclineDialog(txn);
   };
@@ -245,21 +328,49 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
   };
 
   const approveClientMutation = useMutation({
-    mutationFn: async ({ id, note }: { id: number; note: string }) => {
+    mutationFn: async ({
+      id,
+      note,
+      notifyClient,
+      clientMessage,
+      notificationSubject,
+      channels,
+    }: {
+      id: number;
+      note: string;
+      notifyClient: boolean;
+      clientMessage?: string;
+      notificationSubject?: string;
+      channels?: NotificationChannel[];
+    }) => {
       const r = await adminFetch(`/api/admin/transactions/${id}/approve`, adminKey, {
         method: "POST",
-        body: JSON.stringify({ verifiedRealWorldMovement: true, verificationNote: note || undefined }),
+        body: JSON.stringify({
+          verifiedRealWorldMovement: true,
+          verificationNote: note || undefined,
+          notifyClient,
+          ...(notifyClient && clientMessage ? { clientMessage } : {}),
+          ...(notifyClient && notificationSubject ? { notificationSubject } : {}),
+          ...(notifyClient && channels && channels.length > 0 ? { channels } : {}),
+        }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data?.message || "Failed to approve transaction");
       return data;
     },
     onSuccess: (data) => {
-      toast({ title: "Client Request Approved", description: data.message });
+      toast({
+        title: data?.clientNotified ? "Approved & Client Notified" : "Client Request Approved",
+        description: data.message,
+      });
       setApproveClientDialog(null);
       setVerifiedMovement(false);
       setVerificationNote("");
+      setApproveClientMessage("");
+      setApproveClientSubject("");
+      setApproveClientMessageEdited(false);
       invalidateAll();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
     onError: (err: any) => toast({ title: "Approval Failed", description: err.message, variant: "destructive" }),
   });
@@ -303,6 +414,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       setRejectClientReason("");
       setRejectClientMessage("");
       setRejectClientSubject("");
+      setRejectClientMessageEdited(false);
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
@@ -313,11 +425,13 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     mutationFn: async ({
       id,
       reason,
+      clientMessage,
       notificationSubject,
       channels,
     }: {
       id: number;
       reason: string;
+      clientMessage?: string;
       notificationSubject?: string;
       channels: NotificationChannel[];
     }) => {
@@ -325,6 +439,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
         method: "POST",
         body: JSON.stringify({
           reason,
+          ...(clientMessage ? { clientMessage } : {}),
           ...(notificationSubject ? { notificationSubject } : {}),
           channels,
         }),
@@ -338,6 +453,8 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       setNotifyDeclineDialog(null);
       setNotifyDeclineReason("");
       setNotifyDeclineSubject("");
+      setNotifyDeclineMessage("");
+      setNotifyDeclineMessageEdited(false);
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
@@ -709,13 +826,13 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       )}
 
       {/* Sub-navigation under Admin -> Transactions */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-800/60 border border-slate-700 rounded-xl p-2">
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 bg-slate-800/60 border border-slate-700 rounded-xl p-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
           <Button
             type="button"
             size="sm"
             variant={subView === "review" ? "default" : "ghost"}
-            className={subView === "review" ? "bg-primary text-white" : "text-slate-300 hover:text-white"}
+            className={`whitespace-nowrap shrink-0 h-8 ${subView === "review" ? "bg-primary text-white" : "text-slate-300 hover:text-white"}`}
             onClick={() => setSubView("review")}
             data-testid="subtab-review-requests"
           >
@@ -731,7 +848,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
             type="button"
             size="sm"
             variant={subView === "create" ? "default" : "ghost"}
-            className={subView === "create" ? "bg-primary text-white" : "text-slate-300 hover:text-white"}
+            className={`whitespace-nowrap shrink-0 h-8 ${subView === "create" ? "bg-primary text-white" : "text-slate-300 hover:text-white"}`}
             onClick={() => setSubView("create")}
             data-testid="subtab-create-posting"
           >
@@ -742,7 +859,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
             type="button"
             size="sm"
             variant={subView === "ledger" ? "default" : "ghost"}
-            className={subView === "ledger" ? "bg-primary text-white" : "text-slate-300 hover:text-white"}
+            className={`whitespace-nowrap shrink-0 h-8 ${subView === "ledger" ? "bg-primary text-white" : "text-slate-300 hover:text-white"}`}
             onClick={() => setSubView("ledger")}
             data-testid="subtab-ledger-audit"
           >
@@ -751,9 +868,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
           </Button>
         </div>
         {currentStaff && (
-          <div className="text-xs text-slate-400 px-2 flex items-center gap-1.5">
-            <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-            Acting as <span className="text-slate-200 font-medium">{currentStaff.displayName}</span>
+          <div className="text-xs text-slate-400 px-2 pb-0.5 lg:pb-0 flex flex-wrap items-center gap-1.5">
+            <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>Acting as</span>
+            <span className="text-slate-200 font-medium">{currentStaff.displayName}</span>
             <span className="text-slate-500">(@{currentStaff.username})</span>
           </div>
         )}
@@ -761,19 +879,21 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
 
       {/* ── 1. REVIEW REQUESTS (Client Requests + Pending 2nd-Admin Postings) ── */}
       {subView === "review" && (
-        <div className="space-y-6">
+        <div className="space-y-4 sm:space-y-6">
           {/* Path A: Client-Submitted Transfers & Deposits */}
           <Card className="bg-slate-800/40 border-slate-700">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-white text-base flex items-center gap-2">
-                <Clock className="w-4 h-4 text-amber-400" />
-                Client-Submitted Requests
-                <span className="ml-auto text-xs font-normal text-slate-400">
+            <CardHeader className="p-4 sm:p-6 pb-3">
+              <CardTitle className="text-white text-base flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                <span className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                  Client-Submitted Requests
+                </span>
+                <span className="text-xs font-normal text-slate-400">
                   Verify real-world movement before approving; rejection requires a reason
                 </span>
               </CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="p-3.5 sm:p-6 pt-0 sm:pt-0">
               {pendingLoading ? (
                 <div className="flex items-center justify-center py-10 text-slate-400">
                   <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
@@ -811,7 +931,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   {pendingClientTxns.map((txn: any) => (
                     <div
                       key={txn.id}
-                      className="flex flex-col lg:flex-row lg:items-center gap-4 p-4 rounded-xl bg-slate-700/30 border border-slate-600/50"
+                      className="flex flex-col lg:flex-row lg:items-center gap-3.5 sm:gap-4 p-3.5 sm:p-4 rounded-xl bg-slate-700/30 border border-slate-600/50"
                       data-testid={`txn-pending-${txn.id}`}
                     >
                       <div className="flex-1 min-w-0 space-y-1.5">
@@ -833,9 +953,9 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                             Client Request
                           </span>
                         </div>
-                        <p className="text-slate-200 text-sm font-medium">{txn.description || "No description"}</p>
-                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                          <span>
+                        <p className="text-slate-200 text-sm font-medium break-words">{txn.description || "No description"}</p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400 break-words">
+                          <span className="break-all sm:break-normal">
                             Client: <span className="text-slate-200 font-medium">{txn.userName}</span>{" "}
                             {txn.userClientRef && (
                               <span className="font-mono text-emerald-300 text-[11px] mx-1">[{txn.userClientRef}]</span>
@@ -857,8 +977,8 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                           <span>Requested: {new Date(txn.createdAt).toLocaleString()}</span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-4 shrink-0">
-                        <span className="text-white font-bold text-lg whitespace-nowrap">
+                      <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center lg:items-end xl:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-600/40 lg:border-t-0 lg:pt-0 shrink-0">
+                        <span className="text-white font-bold text-lg whitespace-nowrap tabular-nums">
                           {formatBalance(
                             txn.amount,
                             accountCurrency(
@@ -867,19 +987,15 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                             ),
                           )}
                         </span>
-                        <div className="flex gap-2">
+                        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
                           <Button
                             size="sm"
                             disabled={!currentStaff}
-                            onClick={() => {
-                              setVerifiedMovement(false);
-                              setVerificationNote("");
-                              setApproveClientDialog(txn);
-                            }}
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                            onClick={() => openApproveClientDialog(txn)}
+                            className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white gap-1 whitespace-nowrap"
                             data-testid={`button-approve-${txn.id}`}
                           >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                             Verify & Approve
                           </Button>
                           <Button
@@ -887,20 +1003,20 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                             variant="outline"
                             disabled={!currentStaff}
                             onClick={() => openRejectClientDialog(txn)}
-                            className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap shrink-0"
+                            className="w-full sm:w-auto border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap"
                             data-testid={`button-reject-${txn.id}`}
                           >
-                            <XCircle className="w-3.5 h-3.5" />
+                            <XCircle className="w-3.5 h-3.5 shrink-0" />
                             Reject &amp; Notify
                           </Button>
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={() => setEditDialogTxn(txn)}
-                            className="border-slate-500/50 text-slate-200 hover:bg-slate-700/60 gap-1 whitespace-nowrap shrink-0"
+                            className="w-full sm:w-auto border-slate-500/50 text-slate-200 hover:bg-slate-700/60 gap-1 whitespace-nowrap"
                             data-testid={`button-edit-pending-txn-${txn.id}`}
                           >
-                            <PencilLine className="w-3.5 h-3.5" />
+                            <PencilLine className="w-3.5 h-3.5 shrink-0" />
                             Edit
                           </Button>
                           <Button
@@ -916,10 +1032,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 isCompletedTxn: false,
                               });
                             }}
-                            className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1"
+                            className="w-full sm:w-auto border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap"
                             data-testid={`button-delete-pending-txn-${txn.id}`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
                             Delete
                           </Button>
                         </div>
@@ -933,16 +1049,18 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
 
           {/* Path B: Admin-Created Postings & Reversals (Dual Control) */}
           <Card className="bg-slate-800/40 border-slate-700">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-white text-base flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-primary" />
-                Pending Second-Admin Approvals (Staff Entries)
-                <span className="ml-auto text-xs font-normal text-slate-400">
+            <CardHeader className="p-4 sm:p-6 pb-3">
+              <CardTitle className="text-white text-base flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                <span className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
+                  Pending Second-Admin Approvals (Staff Entries)
+                </span>
+                <span className="text-xs font-normal text-slate-400">
                   Admin-created postings & reversals require approval by a different administrator
                 </span>
               </CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="p-3.5 sm:p-6 pt-0 sm:pt-0">
               {postingsLoading ? (
                 <div className="flex items-center justify-center py-10 text-slate-400">
                   <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
@@ -986,10 +1104,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     return (
                       <div
                         key={req.id}
-                        className="p-4 rounded-xl bg-slate-700/30 border border-amber-500/30 space-y-3"
+                        className="p-3.5 sm:p-4 rounded-xl bg-slate-700/30 border border-amber-500/30 space-y-3"
                         data-testid={`posting-pending-${req.id}`}
                       >
-                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3.5 sm:gap-4">
                           <div className="space-y-1.5 flex-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
                               <Checkbox
@@ -1023,9 +1141,9 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 </span>
                               )}
                             </div>
-                            <p className="text-slate-200 text-sm font-medium">{req.description}</p>
-                            <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-xs text-slate-400 pt-1">
-                              <span>
+                            <p className="text-slate-200 text-sm font-medium break-words">{req.description}</p>
+                            <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-xs text-slate-400 pt-1 break-words">
+                              <span className="break-all sm:break-normal">
                                 Client: <span className="text-slate-200">{req.clientName}</span>{" "}
                                 {req.clientRef && (
                                   <span className="font-mono text-emerald-300 text-[11px] mx-1">[{req.clientRef}]</span>
@@ -1039,7 +1157,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 </span>
                               </span>
                               <span>Effective Date: {new Date(req.effectiveDate).toLocaleString()}</span>
-                              <span>Evidence / Ref: <span className="text-slate-200 font-mono">{req.evidenceRef}</span></span>
+                              <span className="break-all sm:break-normal">Evidence / Ref: <span className="text-slate-200 font-mono">{req.evidenceRef}</span></span>
                               <span className="sm:col-span-2">
                                 Reason: <span className="text-slate-200">{req.reason}</span>
                               </span>
@@ -1076,14 +1194,14 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                             </div>
                           </div>
 
-                          <div className="flex flex-col items-end gap-2 shrink-0">
-                            <span className="text-white font-bold text-lg">{formatCAD(req.amount)}</span>
+                          <div className="flex flex-col sm:flex-row lg:flex-col sm:items-center lg:items-end justify-between gap-2.5 pt-2.5 border-t border-slate-600/40 lg:border-t-0 lg:pt-0 w-full lg:w-auto shrink-0">
+                            <span className="text-white font-bold text-lg whitespace-nowrap tabular-nums">{formatCAD(req.amount)}</span>
                             {isSameAdmin ? (
                               <span className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1">
                                 Created by you — another admin must approve
                               </span>
                             ) : null}
-                            <div className="flex gap-2">
+                            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
                               <Button
                                 size="sm"
                                 disabled={!currentStaff || Boolean(isSameAdmin)}
@@ -1091,10 +1209,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                   setPostingReviewNote("");
                                   setApprovePostingDialog(req);
                                 }}
-                                className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                                className="col-span-2 sm:col-span-1 w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white gap-1 whitespace-nowrap"
                                 data-testid={`button-approve-posting-${req.id}`}
                               >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                 Approve & Post
                               </Button>
                               <Button
@@ -1105,10 +1223,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                   setRejectPostingReason("");
                                   setRejectPostingDialog(req);
                                 }}
-                                className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1"
+                                className="w-full sm:w-auto border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap"
                                 data-testid={`button-reject-posting-${req.id}`}
                               >
-                                <XCircle className="w-3.5 h-3.5" />
+                                <XCircle className="w-3.5 h-3.5 shrink-0" />
                                 Reject
                               </Button>
                               <Button
@@ -1122,10 +1240,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                     summary: `Permanently remove staff posting request APR-${req.id} (${formatCAD(req.amount)}) and its linked audit events.`,
                                   });
                                 }}
-                                className="border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1"
+                                className="w-full sm:w-auto border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap"
                                 data-testid={`button-delete-posting-${req.id}`}
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
                                 Delete
                               </Button>
                             </div>
@@ -1144,16 +1262,18 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       {/* ── 2. CREATE POSTING (Staff-Initiated Deposit or Transfer) ── */}
       {subView === "create" && (
         <Card className="bg-slate-800/40 border-slate-700">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-white text-base flex items-center gap-2">
-              <PlusCircle className="w-4 h-4 text-primary" />
-              Create Staff Posting (Deposit or Transfer)
-              <span className="ml-auto text-xs font-normal text-slate-400">
+          <CardHeader className="p-4 sm:p-6 pb-3">
+            <CardTitle className="text-white text-base flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+              <span className="flex items-center gap-2">
+                <PlusCircle className="w-4 h-4 text-primary shrink-0" />
+                Create Staff Posting (Deposit or Transfer)
+              </span>
+              <span className="text-xs font-normal text-slate-400">
                 Requires second-admin approval before posting to client ledger
               </span>
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-5">
+          <CardContent className="p-3.5 sm:p-6 pt-0 sm:pt-0 space-y-5">
             {!postingPreview ? (
               <div className="grid md:grid-cols-2 gap-4">
                 <div className="md:col-span-2 space-y-1.5">
@@ -1393,15 +1513,15 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
               </div>
             ) : (
               /* Before-and-After Summary Step */
-              <div className="space-y-4 rounded-xl border border-primary/40 bg-slate-900/60 p-5" data-testid="posting-preview-summary">
-                <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+              <div className="space-y-4 rounded-xl border border-primary/40 bg-slate-900/60 p-3.5 sm:p-5" data-testid="posting-preview-summary">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-700 pb-3">
                   <div>
                     <h3 className="text-white font-semibold text-base">Before & After Posting Summary</h3>
                     <p className="text-xs text-slate-400 mt-0.5">
                       Review all affected balances and audit fields before queuing for second-admin approval.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-500/15 text-indigo-200 border border-indigo-500/30 font-medium">
                       {transactionTypeLabel(postingPreview.transactionType)}
                     </span>
@@ -1485,11 +1605,11 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   </table>
                 </div>
 
-                <div className="flex flex-wrap justify-between gap-3 pt-2">
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-between gap-2.5 pt-2">
                   <Button
                     type="button"
                     variant="outline"
-                    className="border-slate-600 text-slate-300"
+                    className="w-full sm:w-auto border-slate-600 text-slate-300"
                     onClick={() => setPostingPreview(null)}
                   >
                     Back to Edit
@@ -1498,10 +1618,10 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     type="button"
                     disabled={!postingPreview.canSubmit || submitPostingMutation.isPending}
                     onClick={() => submitPostingMutation.mutate()}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                    className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white"
                     data-testid="button-confirm-queue-posting"
                   >
-                    <ShieldCheck className="w-4 h-4 mr-1.5" />
+                    <ShieldCheck className="w-4 h-4 mr-1.5 shrink-0" />
                     Confirm & Queue for Second-Admin Approval
                   </Button>
                 </div>
@@ -1515,13 +1635,13 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       {subView === "ledger" && (
         <div className="space-y-4">
           <Card className="bg-slate-800/40 border-slate-700">
-            <CardHeader className="pb-3">
+            <CardHeader className="p-4 sm:p-6 pb-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <CardTitle className="text-white text-base flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-sky-400" />
+                  <Activity className="w-4 h-4 text-sky-400 shrink-0" />
                   Immutable Transaction Ledger
                 </CardTitle>
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
                   <select
                     value={originFilter}
                     onChange={(e) => setOriginFilter(e.target.value as any)}
@@ -1544,7 +1664,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-8 text-xs border-slate-600 text-slate-300"
+                    className="col-span-2 sm:col-span-1 h-8 text-xs border-slate-600 text-slate-300"
                     onClick={() => setShowGlobalAudit(v => !v)}
                   >
                     <History className="w-3.5 h-3.5 mr-1.5" />
@@ -1553,7 +1673,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 </div>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="p-3.5 sm:p-6 pt-0 sm:pt-0">
               {allTxnsLoading ? (
                 <div className="flex items-center justify-center py-12 text-slate-400">
                   <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
@@ -1586,7 +1706,171 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     label="transaction(s)"
                     testIdPrefix="ledger-txns"
                   />
-                  <div className="overflow-x-auto">
+
+                  {/* Mobile Ledger Card View */}
+                  <div className="md:hidden space-y-2.5">
+                    {filteredLedger.map((txn: any) => {
+                      const canReverse =
+                        txn.status === "completed" &&
+                        !txn.reversalOfTransactionId &&
+                        !txn.reversedByTransactionId &&
+                        !txn.pendingReversalRequestId &&
+                        (txn.fromAccountId != null || txn.toAccountId != null);
+                      return (
+                        <div
+                          key={`m-${txn.id}`}
+                          className="rounded-xl bg-slate-800/70 border border-slate-700/80 p-3.5 space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              <Checkbox
+                                checked={selectedLedgerTxnIds.includes(txn.id)}
+                                onCheckedChange={(v) =>
+                                  setSelectedLedgerTxnIds((prev) =>
+                                    v ? Array.from(new Set([...prev, txn.id])) : prev.filter((id) => id !== txn.id),
+                                  )
+                                }
+                                aria-label={`Select transaction TXN-${txn.id} mobile`}
+                              />
+                              <span className="text-slate-100 font-mono text-xs font-semibold">TXN-{txn.id}</span>
+                              <span
+                                className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border ${
+                                  txn.entryOrigin === "staff"
+                                    ? "border-primary/40 text-primary bg-primary/10"
+                                    : "border-slate-500/40 text-slate-300 bg-slate-700/50"
+                                }`}
+                              >
+                                {txn.entryOrigin === "staff" ? "Staff" : "Client"}
+                              </span>
+                            </div>
+                            <span className="font-semibold text-white text-sm tabular-nums whitespace-nowrap shrink-0">
+                              {formatBalance(
+                                txn.amount,
+                                accountCurrency(
+                                  { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+                                  { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                                ),
+                              )}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <StatusBadge status={txn.status} />
+                            {directionBadge(txn.direction || txn.transactionType)}
+                          </div>
+
+                          <div className="space-y-0.5 text-xs">
+                            <div className="text-slate-200 font-medium">
+                              {txn.userName}
+                              {txn.userClientRef && (
+                                <span className="font-mono text-[11px] text-emerald-300 ml-1.5">[{txn.userClientRef}]</span>
+                              )}
+                            </div>
+                            <div className="text-slate-400">
+                              {txn.fromAccountLabel || txn.toAccountLabel || "—"}
+                              {txn.fromAccountLabel && txn.toAccountLabel ? ` → ${txn.toAccountLabel}` : ""}
+                            </div>
+                            {txn.description && (
+                              <div className="text-slate-300 line-clamp-2 pt-0.5">{txn.description}</div>
+                            )}
+                            <div className="text-[11px] text-slate-500 pt-0.5">
+                              {new Date(txn.createdAt).toLocaleString()}
+                            </div>
+                            {txn.evidenceRef && (
+                              <div className="text-[11px] font-mono text-slate-400 break-all">Ref: {txn.evidenceRef}</div>
+                            )}
+                            {(txn.auditReason || txn.adminNotes) && (
+                              <div className="text-[11px] italic text-slate-400 line-clamp-2">{txn.auditReason || txn.adminNotes}</div>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-700/60">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs border-slate-600 text-slate-200"
+                              onClick={() => setAuditDialogTxn(txn)}
+                            >
+                              <History className="w-3.5 h-3.5 mr-1" />
+                              Audit
+                            </Button>
+                            {txn.postingRequestStatus !== "pending_second_admin" && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+                                onClick={() => setEditDialogTxn(txn)}
+                              >
+                                <PencilLine className="w-3 h-3 mr-1" />
+                                Edit
+                              </Button>
+                            )}
+                            {(txn.status === "failed" || txn.status === "rejected") && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                                onClick={() => openNotifyDeclineDialog(txn)}
+                              >
+                                <Bell className="w-3 h-3 mr-1" />
+                                Notify Decline
+                              </Button>
+                            )}
+                            {canReverse && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!currentStaff}
+                                className="h-8 text-xs border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                                onClick={() => {
+                                  setReverseForm({
+                                    reason: "",
+                                    evidenceRef: "",
+                                    includeReplacement: false,
+                                    postingType: txn.fromAccountId ? "transfer" : "deposit",
+                                    transactionType: (txn.transactionType as AdminTransactionType) || "transfer",
+                                    fromAccountId: txn.fromAccountId ? String(txn.fromAccountId) : "",
+                                    toAccountId: txn.toAccountId ? String(txn.toAccountId) : "",
+                                    amount: String(txn.amount),
+                                    effectiveDate: defaultLocalDatetime(),
+                                    description: txn.description || "",
+                                  });
+                                  setReverseDialogTxn(txn);
+                                }}
+                              >
+                                <RotateCcw className="w-3 h-3 mr-1" />
+                                Reverse
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs border-red-500/40 text-red-400 hover:bg-red-500/10"
+                              onClick={() => {
+                                setReverseBalanceOnDelete(txn.status === "completed");
+                                setDeleteTarget({
+                                  kind: "transaction",
+                                  id: txn.id,
+                                  title: `Delete transaction TXN-${txn.id}?`,
+                                  summary: `Permanently delete TXN-${txn.id} (${formatCAD(txn.amount)} · ${txn.status}) along with linked audit trail, historical balance references, and fee assessment links.`,
+                                  isCompletedTxn: txn.status === "completed",
+                                });
+                              }}
+                            >
+                              <Trash2 className="w-3 h-3 mr-1" />
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {filteredLedger.length === 0 && (
+                      <p className="text-center text-slate-400 py-8 text-sm">No matching transactions</p>
+                    )}
+                  </div>
+
+                  {/* Desktop Ledger Table View */}
+                  <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="border-b border-slate-700 text-slate-400 text-xs uppercase tracking-wide">
@@ -1904,16 +2188,39 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
       {/* ── DIALOGS ── */}
 
       {/* Verify & Approve Client Request */}
-      <Dialog open={!!approveClientDialog} onOpenChange={(o) => { if (!o) setApproveClientDialog(null); }}>
-        <DialogContent className="bg-slate-800 border-slate-700 text-white max-w-md">
+      <Dialog open={!!approveClientDialog} onOpenChange={(o) => { if (!o && !approveClientMutation.isPending) setApproveClientDialog(null); }}>
+        <DialogContent className="bg-slate-800 border-slate-700 text-white max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Verify & Approve TXN-{approveClientDialog?.id}</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              Verify &amp; Approve TXN-{approveClientDialog?.id}
+            </DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 py-2 text-sm">
-            <div className="rounded-lg bg-slate-900/60 border border-slate-700 p-3 space-y-1 text-xs">
+          <div className="space-y-4 py-2 text-xs">
+            <div className="rounded-lg bg-slate-900/60 border border-slate-700 p-3 space-y-1">
               <p className="text-slate-400">Client: <span className="text-white font-medium">{approveClientDialog?.userName}</span></p>
-              <p className="text-slate-400">Amount: <span className="text-white font-semibold">{approveClientDialog ? formatCAD(approveClientDialog.amount) : ""}</span></p>
-              <p className="text-slate-400">Direction: <span className="text-slate-200 capitalize">{String(approveClientDialog?.direction || "").replace(/_/g, " ")}</span></p>
+              <p className="text-slate-400">
+                Amount:{" "}
+                <span className="text-white font-semibold tabular-nums">
+                  {approveClientDialog
+                    ? formatBalance(
+                        approveClientDialog.amount,
+                        accountCurrency(
+                          { currency: approveClientDialog.fromAccountCurrency ?? approveClientDialog.toAccountCurrency },
+                          { displayCurrency: approveClientDialog.fromUserDisplayCurrency ?? approveClientDialog.toUserDisplayCurrency },
+                        ),
+                      )
+                    : ""}
+                </span>
+              </p>
+              <p className="text-slate-400">
+                Direction: <span className="text-slate-200 capitalize">{String(approveClientDialog?.direction || approveClientDialog?.transactionType || "").replace(/_/g, " ")}</span>
+              </p>
+              {approveClientDialog?.payeeName && (
+                <p className="text-slate-400">
+                  Beneficiary: <span className="text-slate-200">{approveClientDialog.payeeName}</span>
+                </p>
+              )}
             </div>
             <label className="flex items-start gap-2.5 text-xs text-slate-200 cursor-pointer rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
               <input
@@ -1928,24 +2235,147 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
               </span>
             </label>
             <div className="space-y-1.5">
-              <label className="text-xs text-slate-400 uppercase font-semibold">Verification Note / Reference (optional)</label>
+              <label className="text-xs text-slate-400 uppercase font-semibold block">Verification Note / Reference (optional)</label>
               <Input
                 value={verificationNote}
-                onChange={(e) => setVerificationNote(e.target.value)}
+                onChange={(e) => {
+                  const nextNote = e.target.value;
+                  setVerificationNote(nextNote);
+                  if (approveClientDialog && !approveClientMessageEdited) {
+                    setApproveClientMessage(
+                      buildTransferApprovedMessage({
+                        details: buildTxnDetails(approveClientDialog),
+                        confirmationNote: nextNote,
+                      }),
+                    );
+                  }
+                }}
                 placeholder="e.g. Verified wire settlement ref #88412"
                 className="bg-slate-700 border-slate-600 text-white"
               />
             </div>
+
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-3">
+              <label
+                htmlFor="approve-notify-client-toggle"
+                className="flex items-start gap-2.5 cursor-pointer text-slate-100"
+              >
+                <input
+                  id="approve-notify-client-toggle"
+                  type="checkbox"
+                  checked={notifyClientOnApprove}
+                  onChange={(e) => setNotifyClientOnApprove(e.target.checked)}
+                  className="mt-0.5"
+                  data-testid="checkbox-notify-client-on-approve"
+                />
+                <span>
+                  <span className="font-semibold text-emerald-200 flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5" />
+                    Notify Client with Transfer Details
+                  </span>
+                  <span className="block text-[11px] text-slate-400 mt-0.5">
+                    Automatically send confirmation featuring TXN-{approveClientDialog?.id} reference, amount, and account details.
+                  </span>
+                </span>
+              </label>
+
+              {notifyClientOnApprove && (
+                <div className="space-y-3 pt-2 border-t border-emerald-500/20">
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Delivery Channels
+                    </span>
+                    <div className="flex flex-wrap gap-3">
+                      {DECLINE_CHANNEL_OPTIONS.map((ch) => (
+                        <label key={ch.value} className="inline-flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={approveClientChannels.includes(ch.value)}
+                            onChange={() => toggleChannel(setApproveClientChannels, ch.value)}
+                            data-testid={`checkbox-approve-channel-${ch.value}`}
+                          />
+                          <span>{ch.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {approveClientChannels.length === 0 && (
+                      <p className="text-[11px] text-red-400">Select at least one delivery channel.</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                      Notification Subject
+                    </label>
+                    <Input
+                      value={approveClientSubject}
+                      onChange={(e) => setApproveClientSubject(e.target.value)}
+                      className="h-8 bg-slate-900 border-slate-600 text-white text-xs"
+                      data-testid="input-approve-client-subject"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                        Client-Facing Message <span className="text-emerald-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                      </label>
+                      {approveClientMessageEdited && approveClientDialog && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const details = buildTxnDetails(approveClientDialog);
+                            setApproveClientSubject(buildTransferApprovedSubject({ details }));
+                            setApproveClientMessage(buildTransferApprovedMessage({ details, confirmationNote: verificationNote }));
+                            setApproveClientMessageEdited(false);
+                          }}
+                          className="text-[11px] text-emerald-300 hover:underline"
+                        >
+                          Reset to Auto-Message
+                        </button>
+                      )}
+                    </div>
+                    <Textarea
+                      value={approveClientMessage}
+                      onChange={(e) => {
+                        setApproveClientMessage(e.target.value);
+                        setApproveClientMessageEdited(true);
+                      }}
+                      className="bg-slate-900 border-slate-600 text-white min-h-[125px] text-xs font-mono"
+                      data-testid="input-approve-client-message"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setApproveClientDialog(null)}>Cancel</Button>
+            <Button variant="ghost" disabled={approveClientMutation.isPending} onClick={() => setApproveClientDialog(null)}>Cancel</Button>
             <Button
               className="bg-emerald-600 hover:bg-emerald-700 text-white"
-              disabled={!verifiedMovement || approveClientMutation.isPending}
-              onClick={() => approveClientMutation.mutate({ id: approveClientDialog.id, note: verificationNote })}
+              disabled={
+                !verifiedMovement ||
+                (notifyClientOnApprove && approveClientChannels.length === 0) ||
+                approveClientMutation.isPending
+              }
+              onClick={() =>
+                approveClientDialog &&
+                approveClientMutation.mutate({
+                  id: approveClientDialog.id,
+                  note: verificationNote,
+                  notifyClient: notifyClientOnApprove,
+                  clientMessage: approveClientMessage.trim() || undefined,
+                  notificationSubject: approveClientSubject.trim() || undefined,
+                  channels: approveClientChannels,
+                })
+              }
               data-testid="button-confirm-approve-client"
             >
-              Approve & Credit/Post
+              {approveClientMutation.isPending
+                ? "Processing…"
+                : notifyClientOnApprove
+                  ? "Approve, Post & Notify Client"
+                  : "Approve & Credit/Post"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2002,16 +2432,27 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 Quick Reason Presets
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {DECLINE_REASON_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setRejectClientReason(preset)}
-                    className="text-[11px] px-2.5 py-1 rounded border border-slate-600 bg-slate-900/70 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
-                  >
-                    {preset}
-                  </button>
-                ))}
+                {TRANSFER_DECLINE_REASON_PRESETS.map((preset) => {
+                  const selected = rejectClientReason.trim() === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setRejectClientReason(preset);
+                        setRejectClientMessageEdited(false);
+                        syncRejectDraftWithReason(rejectClientDialog, preset, true);
+                      }}
+                      className={`text-[11px] px-2.5 py-1 rounded border text-left transition-colors ${
+                        selected
+                          ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                          : "border-slate-600 bg-slate-900/70 text-slate-200 hover:border-amber-500/60 hover:text-amber-200"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -2021,7 +2462,11 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
               </label>
               <Textarea
                 value={rejectClientReason}
-                onChange={(e) => setRejectClientReason(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setRejectClientReason(next);
+                  syncRejectDraftWithReason(rejectClientDialog, next);
+                }}
                 placeholder="e.g. Funds were not received by settlement cutoff / bank trace unverified."
                 className="bg-slate-700 border-slate-600 text-white min-h-[84px]"
                 data-testid="input-reject-client-reason"
@@ -2047,7 +2492,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     Notify Client of Decline Reason
                   </span>
                   <span className="block text-[11px] text-slate-400 mt-0.5">
-                    Immediately deliver the decline explanation to the client via their selected alert channels.
+                    Automatically features the transfer details, reference, and selected decline reason.
                   </span>
                 </span>
               </label>
@@ -2081,26 +2526,43 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
 
                   <div className="space-y-1">
                     <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
-                      Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+                      Notification Subject <span className="text-slate-400 font-normal">(auto-updated by reason)</span>
                     </label>
                     <Input
                       value={rejectClientSubject}
                       onChange={(e) => setRejectClientSubject(e.target.value)}
-                      placeholder="Default: Transaction Declined — [Amount]"
+                      placeholder="Auto-filled from reason & transfer reference"
                       className="h-8 bg-slate-900 border-slate-600 text-white text-xs"
                       data-testid="input-reject-client-subject"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
-                      Client-Facing Message <span className="text-slate-400 font-normal">(optional · defaults to reason above)</span>
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                        Client-Facing Message <span className="text-amber-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                      </label>
+                      {rejectClientMessageEdited && rejectClientDialog && rejectClientReason.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRejectClientMessageEdited(false);
+                            syncRejectDraftWithReason(rejectClientDialog, rejectClientReason, true);
+                          }}
+                          className="text-[11px] text-amber-300 hover:underline"
+                        >
+                          Reset to Auto-Message
+                        </button>
+                      )}
+                    </div>
                     <Textarea
                       value={rejectClientMessage}
-                      onChange={(e) => setRejectClientMessage(e.target.value)}
-                      placeholder="Leave blank to send the decline reason above, or write tailored instructions for the client..."
-                      className="bg-slate-900 border-slate-600 text-white min-h-[70px] text-xs"
+                      onChange={(e) => {
+                        setRejectClientMessage(e.target.value);
+                        setRejectClientMessageEdited(true);
+                      }}
+                      placeholder="Select a preset or enter a reason above to auto-generate the client message with full transfer details & reference..."
+                      className="bg-slate-900 border-slate-600 text-white min-h-[130px] text-xs font-mono"
                       data-testid="input-reject-client-message"
                     />
                   </div>
@@ -2189,28 +2651,43 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 Quick Reason Presets
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {DECLINE_REASON_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setNotifyDeclineReason(preset)}
-                    className="text-[11px] px-2.5 py-1 rounded border border-slate-600 bg-slate-900/70 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
-                  >
-                    {preset}
-                  </button>
-                ))}
+                {TRANSFER_DECLINE_REASON_PRESETS.map((preset) => {
+                  const selected = notifyDeclineReason.trim() === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setNotifyDeclineReason(preset);
+                        setNotifyDeclineMessageEdited(false);
+                        syncNotifyDeclineDraftWithReason(notifyDeclineDialog, preset, true);
+                      }}
+                      className={`text-[11px] px-2.5 py-1 rounded border text-left transition-colors ${
+                        selected
+                          ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                          : "border-slate-600 bg-slate-900/70 text-slate-200 hover:border-amber-500/60 hover:text-amber-200"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="space-y-1.5">
               <label className="text-slate-300 font-semibold uppercase tracking-wide block">
-                Decline Explanation for Client (min 5 chars)
+                Decline Reason (min 5 chars)
               </label>
               <Textarea
                 value={notifyDeclineReason}
-                onChange={(e) => setNotifyDeclineReason(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setNotifyDeclineReason(next);
+                  syncNotifyDeclineDraftWithReason(notifyDeclineDialog, next);
+                }}
                 placeholder="Explain why this transaction was declined and any next steps required from the client..."
-                className="bg-slate-700 border-slate-600 text-white min-h-[90px]"
+                className="bg-slate-700 border-slate-600 text-white min-h-[72px]"
                 data-testid="input-notify-decline-reason"
               />
             </div>
@@ -2242,14 +2719,44 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
 
             <div className="space-y-1">
               <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
-                Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+                Notification Subject <span className="text-slate-400 font-normal">(auto-updated by reason)</span>
               </label>
               <Input
                 value={notifyDeclineSubject}
                 onChange={(e) => setNotifyDeclineSubject(e.target.value)}
-                placeholder="Default: Transaction Declined — [Amount]"
+                placeholder="Auto-filled from reason & transfer reference"
                 className="h-8 bg-slate-900 border-slate-600 text-white text-xs"
                 data-testid="input-notify-decline-subject"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                  Client-Facing Message <span className="text-amber-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                </label>
+                {notifyDeclineMessageEdited && notifyDeclineDialog && notifyDeclineReason.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotifyDeclineMessageEdited(false);
+                      syncNotifyDeclineDraftWithReason(notifyDeclineDialog, notifyDeclineReason, true);
+                    }}
+                    className="text-[11px] text-amber-300 hover:underline"
+                  >
+                    Reset to Auto-Message
+                  </button>
+                )}
+              </div>
+              <Textarea
+                value={notifyDeclineMessage}
+                onChange={(e) => {
+                  setNotifyDeclineMessage(e.target.value);
+                  setNotifyDeclineMessageEdited(true);
+                }}
+                placeholder="Select a preset or enter a reason above to auto-generate the notification message with full transfer details & reference..."
+                className="bg-slate-900 border-slate-600 text-white min-h-[130px] text-xs font-mono"
+                data-testid="input-notify-decline-message"
               />
             </div>
           </div>
@@ -2273,6 +2780,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 notifyDeclineMutation.mutate({
                   id: notifyDeclineDialog.id,
                   reason: notifyDeclineReason.trim(),
+                  clientMessage: notifyDeclineMessage.trim() || undefined,
                   notificationSubject: notifyDeclineSubject.trim() || undefined,
                   channels: notifyDeclineChannels,
                 })

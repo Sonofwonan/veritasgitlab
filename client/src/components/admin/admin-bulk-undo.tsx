@@ -28,27 +28,11 @@ export type DeletedArchiveEntry = {
 };
 
 export function invalidateAllAdminQueries(qc: QueryClient) {
-  const keys = [
-    ["/api/admin/users"],
-    ["/api/admin/accounts"],
-    ["/api/admin/applications"],
-    ["/api/admin/transactions"],
-    ["/api/admin/transactions", "pending"],
-    ["/api/admin/postings"],
-    ["/api/admin/institutional-transfers"],
-    ["/api/admin/payees"],
-    ["/api/admin/account-requests"],
-    ["/api/admin/investments"],
-    ["/api/admin/cards"],
-    ["/api/admin/audit-trail"],
-    ["/api/admin/stats"],
-    ["/api/admin/deleted-records"],
-    ["/api/admin/fees"],
-    [adminRecoveryRequestPath],
-  ];
-  for (const queryKey of keys) {
-    void qc.invalidateQueries({ queryKey });
-  }
+  void qc.invalidateQueries({
+    predicate: (q) =>
+      typeof q.queryKey[0] === "string" &&
+      (q.queryKey[0].startsWith("/api/admin") || q.queryKey[0] === adminRecoveryRequestPath),
+  });
 }
 
 export async function restoreDeletedArchive({
@@ -148,28 +132,28 @@ export function AdminBulkBar({
   if (totalCount === 0) return null;
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-700/80 bg-slate-900/60 px-3.5 py-2 text-xs"
+      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 sm:px-3.5 py-2.5 text-xs"
       data-testid={`${testIdPrefix}-bulk-bar`}
     >
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2.5 min-w-0">
         <Checkbox
           checked={allSelected}
           onCheckedChange={() => onToggleAll()}
           aria-label={`Select all ${label}`}
           data-testid={`${testIdPrefix}-select-all`}
         />
-        <span className="text-slate-300 font-medium">
+        <span className="text-slate-300 font-medium truncate">
           {selectedCount > 0 ? `${selectedCount} of ${totalCount} ${label} selected` : `Select all (${totalCount})`}
         </span>
       </div>
       {selectedCount > 0 && (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-end gap-2 w-full sm:w-auto">
           <Button
             type="button"
             size="sm"
             variant="ghost"
             onClick={onClear}
-            className="h-7 px-2 text-xs text-slate-400 hover:text-white"
+            className="h-8 px-2.5 text-xs text-slate-400 hover:text-white"
           >
             Clear
           </Button>
@@ -180,7 +164,7 @@ export function AdminBulkBar({
             disabled={isDeleting}
             onClick={onDeleteSelected}
             data-testid={`${testIdPrefix}-bulk-delete`}
-            className="h-7 px-3 text-xs gap-1.5"
+            className="h-8 px-3 text-xs gap-1.5 flex-1 sm:flex-initial"
           >
             {isDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
             Delete Selected ({selectedCount})

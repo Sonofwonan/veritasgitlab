@@ -251,19 +251,23 @@ export function PlatformControlsPanel({
   return (
     <div className="space-y-6" data-testid="admin-platform-controls">
       {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-5 py-4">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-3.5 sm:px-5 py-3.5 sm:py-4">
+        <div className="min-w-0">
           <h2 className="text-base font-semibold text-white">Global Platform &amp; Feature Controls</h2>
           <p className="text-xs text-slate-400 mt-0.5">
             Master kill-switches, maintenance mode, global client banners, portal branding, and staff administrators.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
-          {dirty && <StatusLabel tone="amber">Unsaved changes</StatusLabel>}
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
+          {dirty && (
+            <div className="col-span-2 sm:col-span-1">
+              <StatusLabel tone="amber">Unsaved changes</StatusLabel>
+            </div>
+          )}
           <Button
             size="sm"
             variant="outline"
-            className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs"
+            className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs w-full sm:w-auto"
             onClick={() => {
               setDirty(false);
               if (settingsQuery.data) {
@@ -294,27 +298,27 @@ export function PlatformControlsPanel({
             }}
             disabled={saveMutation.isPending || !portalNameCheck.valid || !advisorEmailCheck.valid}
             data-testid="button-save-platform-settings"
-            className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium gap-1.5"
+            className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium gap-1.5 w-full sm:w-auto"
           >
             {saveMutation.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-            Save Global Settings
+            Save Settings
           </Button>
         </div>
       </div>
 
       {/* Site-Wide Banking Color Palette Switcher */}
       <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden" data-testid="section-site-theme-switcher">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Palette className="w-4 h-4 text-emerald-400" />
-            <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 border-b border-slate-800">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <Palette className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold text-white">Site-Wide Banking Color Palette</h3>
               <p className="text-[11px] text-slate-400">
                 Applies live across Homepage, Company, Sign-In, Sidebar Navigation, and the entire Client Wealth Portal.
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
             {settingsQuery.data?.siteTheme && settingsQuery.data.siteTheme !== draft.siteTheme && (
               <StatusLabel tone="amber">Live preview (unsaved)</StatusLabel>
             )}
@@ -324,14 +328,14 @@ export function PlatformControlsPanel({
               onClick={() => saveMutation.mutate(draft)}
               disabled={saveMutation.isPending}
               data-testid="button-apply-save-theme"
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs h-8 gap-1.5"
+              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs h-8 gap-1.5 w-full sm:w-auto"
             >
               {saveMutation.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
               Apply &amp; Save Theme
             </Button>
           </div>
         </div>
-        <div className="p-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="p-3.5 sm:p-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {SITE_THEMES.map((themeId) => {
             const def = SITE_THEME_DEFINITIONS[themeId];
             const selected = draft.siteTheme === themeId;
@@ -397,7 +401,7 @@ export function PlatformControlsPanel({
             );
           })}
         </div>
-        <div className="px-5 py-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-950/40">
+        <div className="px-3.5 sm:px-5 py-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-950/40">
           <div>
             <p className="text-xs font-semibold text-white">Client Portal Default Font Size &amp; Readability</p>
             <p className="text-[11px] text-slate-400 mt-0.5">
@@ -429,10 +433,10 @@ export function PlatformControlsPanel({
 
       {/* Global Two-Factor Authentication (2FA) Code Expiration Policy */}
       <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden" data-testid="section-global-2fa-policy">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Clock className="w-4 h-4 text-emerald-400" />
-            <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 border-b border-slate-800">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <Clock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <h3 className="text-sm font-semibold text-white">Global 2FA Code Expiration &amp; Verification Policy</h3>
               <p className="text-[11px] text-slate-400">
                 Platform-wide defaults for authenticator code validity windows, login code expiry, setup expiry, and verified session lifetime.
@@ -443,7 +447,7 @@ export function PlatformControlsPanel({
             Active TOTP window: ±{draft.twoFactorCodeToleranceSeconds}s
           </span>
         </div>
-        <div className="p-5 space-y-5">
+        <div className="p-3.5 sm:p-5 space-y-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -574,8 +578,8 @@ export function PlatformControlsPanel({
 
       {/* Master Module Switches */}
       <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-        <div className="flex items-center gap-2.5 px-5 py-3.5 border-b border-slate-800">
-          <Sliders className="w-4 h-4 text-emerald-400" />
+        <div className="flex items-center gap-2.5 px-3.5 sm:px-5 py-3.5 border-b border-slate-800">
+          <Sliders className="w-4 h-4 text-emerald-400 shrink-0" />
           <h3 className="text-sm font-semibold text-white">Master Client UI Modules</h3>
         </div>
         <div className="divide-y divide-slate-800/80">
@@ -584,10 +588,10 @@ export function PlatformControlsPanel({
             return (
               <div
                 key={String(mod.key)}
-                className="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-900/40 transition-colors"
+                className="flex items-start sm:items-center justify-between gap-3 sm:gap-4 px-3.5 sm:px-5 py-3.5 hover:bg-slate-900/40 transition-colors"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium text-white">{mod.title}</span>
                     <StatusLabel tone={enabled ? "emerald" : "neutral"}>
                       {enabled ? "Enabled" : "Disabled"}
@@ -599,13 +603,14 @@ export function PlatformControlsPanel({
                   checked={enabled}
                   onCheckedChange={(val) => updateDraft(mod.key, val as any)}
                   data-testid={`switch-platform-${String(mod.key)}`}
+                  className="shrink-0 mt-0.5 sm:mt-0"
                 />
               </div>
             );
           })}
         </div>
         {!draft.marketTradingEnabled && (
-          <div className="px-5 py-3.5 bg-slate-950/60 border-t border-slate-800 space-y-1.5">
+          <div className="px-3.5 sm:px-5 py-3.5 bg-slate-950/60 border-t border-slate-800 space-y-1.5">
             <label className="text-xs font-medium text-slate-300">Trading Paused Message (Shown to Clients)</label>
             <Input
               value={draft.marketPausedMessage}
@@ -619,14 +624,14 @@ export function PlatformControlsPanel({
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Maintenance Mode & Global Notice */}
         <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-          <div className="flex items-center gap-2.5 px-5 py-3.5 border-b border-slate-800">
-            <Wrench className="w-4 h-4 text-amber-400" />
+          <div className="flex items-center gap-2.5 px-3.5 sm:px-5 py-3.5 border-b border-slate-800">
+            <Wrench className="w-4 h-4 text-amber-400 shrink-0" />
             <h3 className="text-sm font-semibold text-white">Maintenance &amp; Global Announcement</h3>
           </div>
-          <div className="p-5 space-y-5">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
-              <div>
-                <div className="flex items-center gap-2">
+          <div className="p-3.5 sm:p-5 space-y-5">
+            <div className="flex items-start justify-between gap-3 sm:gap-4 pb-4 border-b border-slate-800">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium text-white">Portal Maintenance Mode</span>
                   <StatusLabel tone={draft.maintenanceMode ? "red" : "emerald"}>
                     {draft.maintenanceMode ? "Active Lockout" : "Operational"}
@@ -705,11 +710,11 @@ export function PlatformControlsPanel({
 
         {/* Portal Identity & Advisor Desk */}
         <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-          <div className="flex items-center gap-2.5 px-5 py-3.5 border-b border-slate-800">
-            <Building2 className="w-4 h-4 text-amber-400" />
+          <div className="flex items-center gap-2.5 px-3.5 sm:px-5 py-3.5 border-b border-slate-800">
+            <Building2 className="w-4 h-4 text-amber-400 shrink-0" />
             <h3 className="text-sm font-semibold text-white">Portal Identity &amp; Private Advisor Desk</h3>
           </div>
-          <div className="p-5 space-y-4">
+          <div className="p-3.5 sm:p-5 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-300">Portal Brand Name</label>
@@ -776,9 +781,9 @@ export function PlatformControlsPanel({
 
       {/* Staff Administrators Management */}
       <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-5 py-3.5 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             <h3 className="text-sm font-semibold text-white">Staff Administrators &amp; Dual-Control Access</h3>
           </div>
           <span className="font-mono text-xs tabular-nums text-slate-400">
@@ -786,70 +791,125 @@ export function PlatformControlsPanel({
           </span>
         </div>
 
-        <div className="p-5 grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-          <div className="overflow-x-auto border border-slate-800 rounded-md">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900/80 text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-3 font-medium">Staff Member</th>
-                  <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {(staffQuery.data ?? []).length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-6 text-center text-slate-500">
-                      No staff administrator profiles created yet.
-                    </td>
-                  </tr>
-                ) : (
-                  (staffQuery.data ?? []).map((member) => {
-                    const isSelf = currentStaffId === member.id;
-                    return (
-                      <tr key={member.id} className="hover:bg-slate-900/30">
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-white">
+        <div className="p-3.5 sm:p-5 grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+          <div>
+            {/* Mobile Staff Cards */}
+            <div className="md:hidden divide-y divide-slate-800/80 border border-slate-800 rounded-md overflow-hidden">
+              {(staffQuery.data ?? []).length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500">
+                  No staff administrator profiles created yet.
+                </div>
+              ) : (
+                (staffQuery.data ?? []).map((member) => {
+                  const isSelf = currentStaffId === member.id;
+                  return (
+                    <div key={member.id} className="p-3 space-y-2.5 bg-slate-950/30">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-xs text-white truncate">
                             {member.displayName} {isSelf && <span className="text-emerald-400">(You)</span>}
                           </div>
-                          <div className="font-mono text-[11px] text-slate-400">@{member.username}</div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <StatusLabel tone={member.active ? "emerald" : "red"}>
-                            {member.active ? "Active" : "Disabled"}
-                          </StatusLabel>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            {!isSelf && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 px-2.5 text-[11px] border-slate-700 text-slate-200 hover:bg-slate-800"
-                                disabled={toggleStaffMutation.isPending}
-                                onClick={() => toggleStaffMutation.mutate({ id: member.id, active: !member.active })}
-                              >
-                                {member.active ? "Disable" : "Enable"}
-                              </Button>
-                            )}
-                            {!isSelf && onDeleteStaff && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
-                                onClick={() => onDeleteStaff(member)}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                          <div className="font-mono text-[11px] text-slate-400 break-all">@{member.username}</div>
+                        </div>
+                        <StatusLabel tone={member.active ? "emerald" : "red"}>
+                          {member.active ? "Active" : "Disabled"}
+                        </StatusLabel>
+                      </div>
+                      {!isSelf && (
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800/60">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-[11px] border-slate-700 text-slate-200 hover:bg-slate-800"
+                            disabled={toggleStaffMutation.isPending}
+                            onClick={() => toggleStaffMutation.mutate({ id: member.id, active: !member.active })}
+                          >
+                            {member.active ? "Disable" : "Enable"}
+                          </Button>
+                          {onDeleteStaff && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 text-[11px]"
+                              onClick={() => onDeleteStaff(member)}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 mr-1" />
+                              Delete
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Staff Table */}
+            <div className="hidden md:block overflow-x-auto border border-slate-800 rounded-md">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-900/80 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="py-2.5 px-3 font-medium">Staff Member</th>
+                    <th className="py-2.5 px-3 font-medium">Status</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {(staffQuery.data ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="py-6 text-center text-slate-500">
+                        No staff administrator profiles created yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    (staffQuery.data ?? []).map((member) => {
+                      const isSelf = currentStaffId === member.id;
+                      return (
+                        <tr key={member.id} className="hover:bg-slate-900/30">
+                          <td className="py-2.5 px-3">
+                            <div className="font-medium text-white">
+                              {member.displayName} {isSelf && <span className="text-emerald-400">(You)</span>}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400">@{member.username}</div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <StatusLabel tone={member.active ? "emerald" : "red"}>
+                              {member.active ? "Active" : "Disabled"}
+                            </StatusLabel>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              {!isSelf && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2.5 text-[11px] border-slate-700 text-slate-200 hover:bg-slate-800"
+                                  disabled={toggleStaffMutation.isPending}
+                                  onClick={() => toggleStaffMutation.mutate({ id: member.id, active: !member.active })}
+                                >
+                                  {member.active ? "Disable" : "Enable"}
+                                </Button>
+                              )}
+                              {!isSelf && onDeleteStaff && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
+                                  onClick={() => onDeleteStaff(member)}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <form

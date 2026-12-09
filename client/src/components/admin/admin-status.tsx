@@ -30,7 +30,7 @@ export function StatusLabel({
   };
   const s = styles[tone];
   return (
-    <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${s.text}`}>
+    <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium leading-snug sm:whitespace-nowrap ${s.text}`}>
       <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${s.dot}`} aria-hidden="true" />
       <span>{children}</span>
     </span>

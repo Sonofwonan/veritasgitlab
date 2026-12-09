@@ -126,32 +126,32 @@ export function ComplianceAuditPanel({ adminKey }: { adminKey: string }) {
   const logs = data?.logs ?? [];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* KPI Summary Strip */}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
+        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-3 sm:p-4">
           <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Events Logged (24h)</p>
-          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-white">{summary.total24h}</p>
+          <p className="mt-1.5 text-xl sm:text-2xl font-semibold tabular-nums text-white">{summary.total24h}</p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-4">
+        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-3 sm:p-4">
           <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Failed Sign-Ins (24h)</p>
-          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-amber-300">{summary.failedLogins24h}</p>
+          <p className="mt-1.5 text-xl sm:text-2xl font-semibold tabular-nums text-amber-300">{summary.failedLogins24h}</p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-4">
+        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-3 sm:p-4">
           <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Active Client Sessions</p>
-          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-emerald-300">
+          <p className="mt-1.5 text-xl sm:text-2xl font-semibold tabular-nums text-emerald-300">
             {summary.activeClientSessions}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-4">
+        <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-3 sm:p-4">
           <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Critical / Denied (24h)</p>
-          <p className="mt-1.5 text-2xl font-semibold tabular-nums text-rose-300">{summary.criticalEvents24h}</p>
+          <p className="mt-1.5 text-xl sm:text-2xl font-semibold tabular-nums text-rose-300">{summary.criticalEvents24h}</p>
         </div>
       </div>
 
       {/* Main Audit Card */}
       <section className="rounded-xl border border-[#1E293B] bg-[#0E1623] overflow-hidden">
-        <div className="flex flex-col gap-3 border-b border-slate-800 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-3 border-b border-slate-800 px-3.5 sm:px-5 py-3.5 sm:py-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
               <ShieldCheck className="h-4 w-4" />
@@ -164,14 +164,14 @@ export function ComplianceAuditPanel({ adminKey }: { adminKey: string }) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
             <Button
               type="button"
               size="sm"
               variant="outline"
               onClick={() => void refetch()}
               disabled={isFetching}
-              className="border-slate-700 bg-slate-900/70 text-slate-200 text-xs gap-1.5"
+              className="w-full sm:w-auto border-slate-700 bg-slate-900/70 text-slate-200 text-xs gap-1.5"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
               Refresh
@@ -181,7 +181,7 @@ export function ComplianceAuditPanel({ adminKey }: { adminKey: string }) {
               size="sm"
               onClick={handleExportCsv}
               disabled={exporting}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
+              className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
             >
               <Download className="h-3.5 w-3.5" />
               {exporting ? "Exporting..." : "Export CSV"}
@@ -190,7 +190,7 @@ export function ComplianceAuditPanel({ adminKey }: { adminKey: string }) {
         </div>
 
         {/* Filter Bar */}
-        <div className="grid gap-2.5 border-b border-slate-800/80 bg-[#080D15]/60 px-5 py-3.5 md:grid-cols-4">
+        <div className="grid gap-2.5 border-b border-slate-800/80 bg-[#080D15]/60 px-3.5 sm:px-5 py-3 sm:py-3.5 sm:grid-cols-2 md:grid-cols-4">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
             <Input
@@ -253,7 +253,61 @@ export function ComplianceAuditPanel({ adminKey }: { adminKey: string }) {
             No audit records match the current filters.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Mobile Audit Cards */}
+          <div className="md:hidden divide-y divide-slate-800/70 text-xs">
+            {logs.map((entry) => {
+              const metaEntries = Object.entries(entry.metadata || {}).filter(
+                ([, v]) => v !== null && v !== undefined && v !== "",
+              );
+              return (
+                <div key={`m-audit-${entry.id}`} className="p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono font-medium text-white break-all">{entry.action}</p>
+                      <p className="text-[11px] text-slate-400">
+                        {entry.category} · {new Date(entry.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <StatusLabel tone={severityTone(entry.severity)}>{entry.severity}</StatusLabel>
+                      <StatusLabel tone={outcomeTone(entry.outcome)}>{entry.outcome}</StatusLabel>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
+                    <span>
+                      Actor: <strong className="text-white">{entry.actorLabel || entry.actorType}</strong> ({entry.actorType})
+                    </span>
+                    <span className="font-mono text-slate-400">
+                      Ref: {entry.targetClientRef || (entry.targetUserId ? `#${entry.targetUserId}` : "—")}
+                    </span>
+                  </div>
+                  {(entry.deviceSummary || entry.ipAddress || entry.location) && (
+                    <div className="text-[11px] text-slate-400 space-y-0.5">
+                      {entry.deviceSummary && <p>{entry.deviceSummary}</p>}
+                      {(entry.ipAddress || entry.location) && (
+                        <p className="font-mono">{[entry.ipAddress, entry.location].filter(Boolean).join(" · ")}</p>
+                      )}
+                    </div>
+                  )}
+                  {metaEntries.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {metaEntries.slice(0, 5).map(([k, v]) => (
+                        <span
+                          key={k}
+                          className="rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 break-all"
+                        >
+                          {k}: {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-medium uppercase tracking-wider text-slate-400">
@@ -328,6 +382,7 @@ export function ComplianceAuditPanel({ adminKey }: { adminKey: string }) {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </section>
     </div>

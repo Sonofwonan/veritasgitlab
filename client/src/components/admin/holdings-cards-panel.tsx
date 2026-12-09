@@ -240,8 +240,8 @@ export function HoldingsAndCardsPanel({
 
   return (
     <div className="space-y-5" data-testid="admin-holdings-cards-panel">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-5 py-4">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-3.5 sm:px-5 py-3.5 sm:py-4">
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 sm:pb-0 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setSubTab("cards")}
@@ -275,7 +275,7 @@ export function HoldingsAndCardsPanel({
               if (!cardUserId && allUsers.length > 0) setCardUserId(String(allUsers[0].id));
               setIssueDialogOpen(true);
             }}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
+            className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" /> Issue Card to Client
           </Button>
@@ -296,7 +296,116 @@ export function HoldingsAndCardsPanel({
             testIdPrefix="cards"
           />
           <div className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="overflow-x-auto">
+            {/* Mobile Wealth Cards Stack */}
+            <div className="md:hidden divide-y divide-slate-800/70 text-xs">
+              {cards.length === 0 ? (
+                <p className="py-10 px-4 text-center text-slate-500">
+                  No wealth cards issued yet. Use "Issue Card to Client" or open a client profile.
+                </p>
+              ) : (
+                cards.map((c) => (
+                  <div key={`m-card-${c.id}`} className="p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Checkbox
+                          checked={selectedCardIds.includes(c.id)}
+                          onCheckedChange={(checked) =>
+                            setSelectedCardIds((prev) =>
+                              checked === true ? Array.from(new Set([...prev, c.id])) : prev.filter((x) => x !== c.id),
+                            )
+                          }
+                          aria-label={`Select card ${c.label} mobile`}
+                          className="mt-0.5"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-medium text-white">
+                            {c.label} <span className="font-mono text-slate-400">••{c.last4}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenClient(c.userId)}
+                            className="text-[11px] text-emerald-400 hover:underline mt-0.5 text-left"
+                          >
+                            {c.userName || `Client #${c.userId}`}
+                          </button>
+                          <div className="text-[11px] text-slate-400 capitalize mt-0.5">
+                            {c.cardKind.replace("_", " ")} · {c.network} · Exp {c.expiry}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono tabular-nums font-semibold text-white shrink-0">
+                        ${Number(c.dailyLimit || 0).toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <select
+                        value={c.status}
+                        onChange={(e) =>
+                          updateCardMutation.mutate({ id: c.id, patch: { status: e.target.value as CardStatus } })
+                        }
+                        className="h-8 rounded border border-slate-700 bg-slate-900 px-2.5 text-xs text-white"
+                      >
+                        <option value="active">Active</option>
+                        <option value="locked">Locked</option>
+                        <option value="frozen">Frozen</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-2.5 text-xs border-slate-700 text-emerald-400"
+                          onClick={() => openEditCard(c)}
+                        >
+                          <PencilLine className="w-3.5 h-3.5 mr-1" /> Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-2.5 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-950/30"
+                          onClick={() => deleteCardMutation.mutate(c.id)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-slate-800/60">
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <Switch
+                          checked={c.fraudProtection}
+                          onCheckedChange={(v) =>
+                            updateCardMutation.mutate({ id: c.id, patch: { fraudProtection: v } })
+                          }
+                        />
+                        Fraud
+                      </label>
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <Switch
+                          checked={c.onlinePayments}
+                          onCheckedChange={(v) =>
+                            updateCardMutation.mutate({ id: c.id, patch: { onlinePayments: v } })
+                          }
+                        />
+                        Web
+                      </label>
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <Switch
+                          checked={c.internationalSpend}
+                          onCheckedChange={(v) =>
+                            updateCardMutation.mutate({ id: c.id, patch: { internationalSpend: v } })
+                          }
+                        />
+                        Intl
+                      </label>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
                   <tr>
@@ -445,7 +554,70 @@ export function HoldingsAndCardsPanel({
             testIdPrefix="holdings"
           />
           <div className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="overflow-x-auto">
+            {/* Mobile Holdings Stack */}
+            <div className="md:hidden divide-y divide-slate-800/70 text-xs">
+              {holdings.length === 0 ? (
+                <p className="py-10 px-4 text-center text-slate-500">
+                  No investment holdings recorded across client accounts. Open any client profile to add positions.
+                </p>
+              ) : (
+                holdings.map((h) => {
+                  const value = Number(h.shares) * Number(h.currentPrice || h.purchasePrice);
+                  return (
+                    <div key={`m-holding-${h.id}`} className="p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Checkbox
+                            checked={selectedHoldingIds.includes(h.id)}
+                            onCheckedChange={(checked) =>
+                              setSelectedHoldingIds((prev) =>
+                                checked === true ? Array.from(new Set([...prev, h.id])) : prev.filter((x) => x !== h.id),
+                              )
+                            }
+                            aria-label={`Select holding ${h.symbol} mobile`}
+                            className="mt-0.5"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-mono font-semibold text-white">{h.symbol}</div>
+                            <button
+                              type="button"
+                              onClick={() => onOpenClient(h.userId)}
+                              className="font-medium text-emerald-400 hover:underline text-left"
+                            >
+                              {h.userName}
+                            </button>
+                            <div className="text-[11px] text-slate-400">{h.accountLabel}</div>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono tabular-nums font-semibold text-emerald-300">
+                            {formatBalance(value, "CAD")}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-400">
+                            {Number(h.shares).toFixed(4)} sh
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/60 text-[11px] text-slate-400">
+                        <span className="font-mono tabular-nums">
+                          Cost {formatBalance(h.purchasePrice, "CAD")} · Mkt {formatBalance(h.currentPrice, "CAD")}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
+                          onClick={() => deleteHoldingMutation.mutate(h.id)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5 mr-1" /> Remove
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
                   <tr>
@@ -583,7 +755,7 @@ export function HoldingsAndCardsPanel({
                       <p className="text-[11px] text-rose-400">Card label must be at least 2 characters.</p>
                     )}
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-2">
                     <div className="space-y-1">
                       <label className="text-slate-300 font-medium">Type</label>
                       <select
@@ -690,7 +862,7 @@ export function HoldingsAndCardsPanel({
                       {!expCheck.valid && <p className="text-[11px] text-rose-400">{expCheck.message}</p>}
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-2">
                     <div className="space-y-1">
                       <label className="text-slate-300 font-medium">Type</label>
                       <select

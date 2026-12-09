@@ -103,7 +103,13 @@ import {
   type NoticeSeverity,
 } from "@shared/client-controls";
 import { DEFAULT_BANKING_PREFERENCES, type BankingPreferences } from "@shared/client-settings";
-import { type NotificationChannel } from "@shared/notifications";
+import {
+  buildTransferDeclineMessage,
+  buildTransferDeclineSubject,
+  TRANSFER_DECLINE_REASON_PRESETS,
+  type NotificationChannel,
+  type TransferNotificationDetails,
+} from "@shared/notifications";
 import type { ClientKycBundle } from "@shared/kyc";
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
@@ -339,12 +345,6 @@ const CARD_KIND_LABELS: Record<CardKind, string> = {
   business_platinum: "Business Platinum",
 };
 
-const CLIENT_DECLINE_REASON_PRESETS = [
-  "Funds were not received by settlement cutoff",
-  "Originating bank trace could not be verified",
-  "Beneficiary details require verification or update",
-  "Compliance documentation required before funds release",
-] as const;
 
 const CLIENT_DECLINE_CHANNEL_OPTIONS: Array<{ value: NotificationChannel; label: string }> = [
   { value: "in_app", label: "Portal Inbox" },
@@ -1421,17 +1421,46 @@ export function ClientDetailView({
   const [bulkDeleteTxnsOpen, setBulkDeleteTxnsOpen] = useState(false);
   const [bulkReverseTxnBalance, setBulkReverseTxnBalance] = useState(true);
 
+  const buildClientTxnDetails = (txn: any): TransferNotificationDetails => {
+    const formattedAmount = formatBalance(
+      txn.amount,
+      accountCurrency(
+        { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+        user,
+      ),
+    );
+    const fromAccountName = txn.fromAccountLabel
+      ? `${txn.fromAccountLabel}${txn.fromAccountNumber ? ` (${txn.fromAccountNumber})` : ""}`
+      : null;
+    const toAccountName = txn.toAccountLabel
+      ? `${txn.toAccountLabel}${txn.toAccountNumber ? ` (${txn.toAccountNumber})` : ""}`
+      : null;
+    return {
+      reference: `TXN-${txn.id}`,
+      amount: formattedAmount,
+      transactionType: txn.transactionType ?? null,
+      fromAccountName,
+      toAccountName,
+      payeeName: txn.payeeName ?? null,
+      description: txn.description ?? null,
+      evidenceRef: txn.evidenceRef ?? null,
+    };
+  };
+
   const [rejectTxnTarget, setRejectTxnTarget] = useState<any | null>(null);
   const [rejectTxnReason, setRejectTxnReason] = useState("");
   const [rejectTxnNotifyClient, setRejectTxnNotifyClient] = useState(true);
   const [rejectTxnChannels, setRejectTxnChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
   const [rejectTxnClientMsg, setRejectTxnClientMsg] = useState("");
   const [rejectTxnSubject, setRejectTxnSubject] = useState("");
+  const [rejectTxnMsgEdited, setRejectTxnMsgEdited] = useState(false);
 
   const [notifyDeclineTxnTarget, setNotifyDeclineTxnTarget] = useState<any | null>(null);
   const [notifyDeclineReason, setNotifyDeclineReason] = useState("");
   const [notifyDeclineChannels, setNotifyDeclineChannels] = useState<NotificationChannel[]>(["in_app", "email"]);
   const [notifyDeclineSubject, setNotifyDeclineSubject] = useState("");
+  const [notifyDeclineMessage, setNotifyDeclineMessage] = useState("");
+  const [notifyDeclineMsgEdited, setNotifyDeclineMsgEdited] = useState(false);
 
   const toggleDeclineChannel = (
     setter: React.Dispatch<React.SetStateAction<NotificationChannel[]>>,
@@ -1442,19 +1471,55 @@ export function ClientDetailView({
     );
   };
 
+  const syncRejectTxnDraft = (txn: any, reasonText: string, force = false) => {
+    if (!txn) return;
+    if (!force && rejectTxnMsgEdited) return;
+    const details = buildClientTxnDetails(txn);
+    if (!reasonText.trim()) {
+      setRejectTxnSubject("");
+      setRejectTxnClientMsg("");
+      return;
+    }
+    setRejectTxnSubject(buildTransferDeclineSubject({ reason: reasonText, details }));
+    setRejectTxnClientMsg(buildTransferDeclineMessage({ reason: reasonText, details }));
+  };
+
   const openRejectTxnDialog = (txn: any) => {
     setRejectTxnReason("");
     setRejectTxnNotifyClient(true);
     setRejectTxnChannels(["in_app", "email"]);
     setRejectTxnClientMsg("");
     setRejectTxnSubject("");
+    setRejectTxnMsgEdited(false);
     setRejectTxnTarget(txn);
   };
 
+  const syncNotifyDeclineTxnDraft = (txn: any, reasonText: string, force = false) => {
+    if (!txn) return;
+    if (!force && notifyDeclineMsgEdited) return;
+    const details = buildClientTxnDetails(txn);
+    if (!reasonText.trim()) {
+      setNotifyDeclineSubject("");
+      setNotifyDeclineMessage("");
+      return;
+    }
+    setNotifyDeclineSubject(buildTransferDeclineSubject({ reason: reasonText, details }));
+    setNotifyDeclineMessage(buildTransferDeclineMessage({ reason: reasonText, details }));
+  };
+
   const openNotifyDeclineTxnDialog = (txn: any) => {
-    setNotifyDeclineReason(String(txn?.auditReason || txn?.adminNotes || ""));
+    const initialReason = String(txn?.auditReason || txn?.adminNotes || "");
+    const details = buildClientTxnDetails(txn);
+    setNotifyDeclineReason(initialReason);
     setNotifyDeclineChannels(["in_app", "email"]);
-    setNotifyDeclineSubject("");
+    setNotifyDeclineMsgEdited(false);
+    if (initialReason.trim()) {
+      setNotifyDeclineSubject(buildTransferDeclineSubject({ reason: initialReason, details }));
+      setNotifyDeclineMessage(buildTransferDeclineMessage({ reason: initialReason, details }));
+    } else {
+      setNotifyDeclineSubject("");
+      setNotifyDeclineMessage("");
+    }
     setNotifyDeclineTxnTarget(txn);
   };
 
@@ -1497,6 +1562,7 @@ export function ClientDetailView({
       setRejectTxnReason("");
       setRejectTxnClientMsg("");
       setRejectTxnSubject("");
+      setRejectTxnMsgEdited(false);
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
@@ -1512,11 +1578,13 @@ export function ClientDetailView({
     mutationFn: async ({
       id,
       reason,
+      clientMessage,
       notificationSubject,
       channels,
     }: {
       id: number;
       reason: string;
+      clientMessage?: string;
       notificationSubject?: string;
       channels: NotificationChannel[];
     }) => {
@@ -1524,6 +1592,7 @@ export function ClientDetailView({
         method: "POST",
         body: JSON.stringify({
           reason,
+          ...(clientMessage ? { clientMessage } : {}),
           ...(notificationSubject ? { notificationSubject } : {}),
           channels,
         }),
@@ -1540,6 +1609,8 @@ export function ClientDetailView({
       setNotifyDeclineTxnTarget(null);
       setNotifyDeclineReason("");
       setNotifyDeclineSubject("");
+      setNotifyDeclineMessage("");
+      setNotifyDeclineMsgEdited(false);
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
@@ -1824,8 +1895,8 @@ export function ClientDetailView({
   return (
     <div className="space-y-5" data-testid={`client-detail-view-${user.id}`}>
       {/* Header */}
-      <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <button
               type="button"
@@ -1835,8 +1906,8 @@ export function ClientDetailView({
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Client Directory
             </button>
-            <div className="flex flex-wrap items-center gap-3">
-              <h2 className="text-xl font-semibold text-white">{user.name}</h2>
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+              <h2 className="text-lg sm:text-xl font-semibold text-white">{user.name}</h2>
               <span className="font-mono text-xs text-slate-400">{user.clientRef || `ID #${user.id}`}</span>
               {user.accountFrozen ? (
                 <StatusLabel tone="red">Account Frozen</StatusLabel>
@@ -1850,20 +1921,20 @@ export function ClientDetailView({
                 <StatusLabel tone="amber">Awaiting Activation</StatusLabel>
               )}
             </div>
-            <p className="text-xs text-slate-400 font-mono">
+            <p className="text-xs text-slate-400 font-mono break-all sm:break-normal">
               {user.email} · {user.phoneNumber || "No phone"} · {currency}
             </p>
           </div>
 
           {/* Primary Actions — Grouped by Operational Domain */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
             <Button
               size="sm"
               variant="outline"
               onClick={() => setEditProfileOpen(true)}
-              className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              className="w-full sm:w-auto border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
             >
-              <PencilLine className="w-3.5 h-3.5" /> Edit Profile
+              <PencilLine className="w-3.5 h-3.5 shrink-0" /> Edit Profile
             </Button>
             {onNotifyClient && (
               <Button
@@ -1871,9 +1942,9 @@ export function ClientDetailView({
                 variant="outline"
                 onClick={() => onNotifyClient(user.id)}
                 data-testid="button-notify-client"
-                className="border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40 text-xs gap-1.5"
+                className="w-full sm:w-auto border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40 text-xs gap-1.5"
               >
-                <Send className="w-3.5 h-3.5" /> Notify Client
+                <Send className="w-3.5 h-3.5 shrink-0" /> Notify Client
               </Button>
             )}
             {onChatClient && (
@@ -1882,9 +1953,9 @@ export function ClientDetailView({
                 variant="outline"
                 onClick={() => onChatClient(user.id)}
                 data-testid="button-chat-client"
-                className="border-sky-500/40 bg-sky-950/30 text-sky-200 hover:bg-sky-900/40 text-xs gap-1.5"
+                className="w-full sm:w-auto border-sky-500/40 bg-sky-950/30 text-sky-200 hover:bg-sky-900/40 text-xs gap-1.5"
               >
-                <MessageSquare className="w-3.5 h-3.5" /> Live Chat
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" /> Live Chat
               </Button>
             )}
             {(user.initialDepositStatus === "required" || user.initialDepositStatus === "pending_review") && (() => {
@@ -1907,9 +1978,9 @@ export function ClientDetailView({
                   disabled={activateAccountMutation.isPending}
                   title={!kycVerified ? "Complete KYC verification before activating account" : "Mark initial deposit completed and unlock full account access"}
                   data-testid="button-admin-activate-account"
-                  className={kycVerified ? "bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5" : "bg-amber-600/80 hover:bg-amber-600 text-white text-xs gap-1.5"}
+                  className={`w-full sm:w-auto ${kycVerified ? "bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5" : "bg-amber-600/80 hover:bg-amber-600 text-white text-xs gap-1.5"}`}
                 >
-                  <UserCheck className="w-3.5 h-3.5" /> {kycVerified ? "Activate Account" : "Verify KYC First"}
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" /> {kycVerified ? "Activate Account" : "Verify KYC First"}
                 </Button>
               );
             })()}
@@ -1919,9 +1990,9 @@ export function ClientDetailView({
               onClick={() => resetLinkMutation.mutate()}
               disabled={resetLinkMutation.isPending}
               data-testid="button-generate-password-reset"
-              className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              className="w-full sm:w-auto border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
             >
-              <KeyRound className="w-3.5 h-3.5" /> Reset Link
+              <KeyRound className="w-3.5 h-3.5 shrink-0" /> Reset Link
             </Button>
             <Button
               size="sm"
@@ -1969,36 +2040,36 @@ export function ClientDetailView({
                 toast({ title: "Client Dossier Exported", description: "Downloaded complete client JSON report." });
               }}
               data-testid="button-export-client-dossier"
-              className="border-indigo-500/40 bg-indigo-950/25 text-indigo-200 hover:bg-indigo-900/35 text-xs gap-1.5"
+              className="w-full sm:w-auto border-indigo-500/40 bg-indigo-950/25 text-indigo-200 hover:bg-indigo-900/35 text-xs gap-1.5"
             >
-              <Download className="w-3.5 h-3.5" /> Export Dossier
+              <Download className="w-3.5 h-3.5 shrink-0" /> Export Dossier
             </Button>
             <Button
               size="sm"
               variant="outline"
               onClick={() => onOpenDebtNotice(user)}
               data-testid={`debt-notice-detail-${user.id}`}
-              className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              className="w-full sm:w-auto border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
             >
-              <ShieldAlert className="w-3.5 h-3.5" /> Debt Hold
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" /> Debt Hold
             </Button>
             <Button
               size="sm"
               variant="outline"
               onClick={() => (user.accountFrozen ? onUnfreeze(user) : onFreeze(user))}
               disabled={freezePending}
-              className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              className="w-full sm:w-auto border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
             >
-              <Snowflake className="w-3.5 h-3.5" /> {user.accountFrozen ? "Unfreeze" : "Freeze"}
+              <Snowflake className="w-3.5 h-3.5 shrink-0" /> {user.accountFrozen ? "Unfreeze" : "Freeze"}
             </Button>
             <Button
               size="sm"
               variant="outline"
               onClick={() => (user.loginRestricted ? onUnrestrict(user) : onRestrict(user))}
               disabled={restrictPending}
-              className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              className="w-full sm:w-auto border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
             >
-              {user.loginRestricted ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              {user.loginRestricted ? <Unlock className="w-3.5 h-3.5 shrink-0" /> : <Lock className="w-3.5 h-3.5 shrink-0" />}
               {user.loginRestricted ? "Unrestrict" : "Restrict"}
             </Button>
             <Button
@@ -2006,9 +2077,9 @@ export function ClientDetailView({
               variant="ghost"
               onClick={() => onDeleteProfile(user)}
               data-testid={`button-detail-delete-user-${user.id}`}
-              className="text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 text-xs gap-1"
+              className="w-full sm:w-auto text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 text-xs gap-1"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Delete
+              <Trash2 className="w-3.5 h-3.5 shrink-0" /> Delete
             </Button>
           </div>
         </div>
@@ -2088,12 +2159,12 @@ export function ClientDetailView({
         const totalClientPending = pendingPayeesForClient + pendingAccReqsForClient;
 
         return (
-        <div className="space-y-5">
+        <div className="space-y-4 sm:space-y-5">
           {totalClientPending > 0 && (
-            <section className="rounded-lg border border-amber-500/35 bg-amber-950/20 p-4 flex flex-wrap items-center justify-between gap-3">
+            <section className="rounded-lg border border-amber-500/35 bg-amber-950/20 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5 text-xs">
                 <p className="font-semibold text-amber-200 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-amber-400" />
+                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   {totalClientPending} Pending Submission{totalClientPending === 1 ? "" : "s"} Awaiting Approval
                 </p>
                 <p className="text-slate-300">
@@ -2106,7 +2177,7 @@ export function ClientDetailView({
                 disabled={approveAllPendingMutation.isPending}
                 onClick={() => approveAllPendingMutation.mutate()}
                 data-testid="button-approve-all-client-pending"
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {approveAllPendingMutation.isPending
@@ -2116,18 +2187,18 @@ export function ClientDetailView({
             </section>
           )}
 
-          <div className="grid gap-5 lg:grid-cols-2">
-            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
+          <div className="grid gap-4 sm:gap-5 lg:grid-cols-2">
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-white">Identity, Contact &amp; Currency</h3>
                 <Button size="sm" variant="outline" onClick={() => onOpenCurrency(user)} className="h-7 text-xs border-slate-700 text-slate-200 whitespace-nowrap shrink-0">
                   Display Currency ({currency})
                 </Button>
               </div>
               <dl className="divide-y divide-slate-800/80 text-xs">
-                <div className="py-2.5 flex justify-between gap-4">
+                <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                   <dt className="text-slate-400">Display Currency</dt>
-                  <dd className="text-white font-medium">{currency} — {BALANCE_CURRENCY_INFO[currency]?.name || currency}</dd>
+                  <dd className="text-white font-medium sm:text-right">{currency} — {BALANCE_CURRENCY_INFO[currency]?.name || currency}</dd>
                 </div>
                 {accounts.length > 0 && (
                   <div className="py-2.5 space-y-2">
@@ -2193,13 +2264,13 @@ export function ClientDetailView({
                     })}
                   </dd>
                 </div>
-                <div className="py-2.5 flex justify-between gap-4">
+                <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                   <dt className="text-slate-400">Residential Address</dt>
-                  <dd className="text-right text-slate-200">{resLines.length ? resLines.join(", ") : "Not on file"}</dd>
+                  <dd className="sm:text-right text-slate-200 break-words">{resLines.length ? resLines.join(", ") : "Not on file"}</dd>
                 </div>
-                <div className="py-2.5 flex justify-between gap-4">
+                <div className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
                   <dt className="text-slate-400">Mailing Address</dt>
-                  <dd className="text-right text-slate-200">{mailLines.length ? mailLines.join(", ") : "Same as residential"}</dd>
+                  <dd className="sm:text-right text-slate-200 break-words">{mailLines.length ? mailLines.join(", ") : "Same as residential"}</dd>
                 </div>
                 {user.advisorNotes && (
                   <div className="py-2.5">
@@ -2218,7 +2289,7 @@ export function ClientDetailView({
               )}
             </section>
 
-            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-white">Client Banking Preferences</h3>
                 <Button
@@ -2410,11 +2481,11 @@ export function ClientDetailView({
         };
 
         return (
-        <div className="space-y-5">
-          <div className="rounded-lg border border-slate-800 bg-[#0E1623] px-5 py-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Sliders className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className="space-y-4 sm:space-y-5">
+          <div className="rounded-lg border border-slate-800 bg-[#0E1623] px-3.5 sm:px-5 py-3.5 sm:py-4 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Sliders className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
                   <h3 className="text-sm font-semibold text-white">Client UI Permissions, Limits &amp; Dashboard Notice</h3>
                   <p className="text-xs text-slate-400">
@@ -2422,11 +2493,11 @@ export function ClientDetailView({
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
                 <Button
                   size="sm"
                   variant="outline"
-                  className="border-emerald-500/40 text-emerald-300 text-xs"
+                  className="w-full sm:w-auto border-emerald-500/40 text-emerald-300 text-xs"
                   onClick={() => applyPolicyPreset("full")}
                 >
                   Enable All
@@ -2434,7 +2505,7 @@ export function ClientDetailView({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="border-sky-500/40 text-sky-300 text-xs"
+                  className="w-full sm:w-auto border-sky-500/40 text-sky-300 text-xs"
                   onClick={() => applyPolicyPreset("advisory")}
                 >
                   Advisory Monitor
@@ -2442,7 +2513,7 @@ export function ClientDetailView({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="border-amber-500/40 text-amber-300 text-xs"
+                  className="w-full sm:w-auto border-amber-500/40 text-amber-300 text-xs"
                   onClick={() => applyPolicyPreset("wire_lock")}
                 >
                   Wire &amp; Trade Lock
@@ -2450,7 +2521,7 @@ export function ClientDetailView({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="border-rose-500/40 text-rose-300 text-xs"
+                  className="w-full sm:w-auto border-rose-500/40 text-rose-300 text-xs"
                   onClick={() => applyPolicyPreset("safe_mode")}
                 >
                   Restricted Safe Mode
@@ -2458,7 +2529,7 @@ export function ClientDetailView({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="border-slate-700 text-amber-300 text-xs"
+                  className="col-span-2 sm:col-span-1 w-full sm:w-auto border-slate-700 text-amber-300 text-xs"
                   onClick={() => applyPolicyPreset("read_only")}
                 >
                   Read-Only Preset
@@ -2468,7 +2539,7 @@ export function ClientDetailView({
                   onClick={() => saveControlsMutation.mutate()}
                   disabled={saveControlsMutation.isPending}
                   data-testid="button-save-client-controls"
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs whitespace-nowrap shrink-0"
+                  className="col-span-2 sm:col-span-1 w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs whitespace-nowrap shrink-0"
                 >
                   {saveControlsMutation.isPending ? "Saving…" : controlsDirty ? "Save Changes *" : "Save Client Controls"}
                 </Button>
@@ -2477,7 +2548,7 @@ export function ClientDetailView({
 
             {/* Search & Domain Filter Strip */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-800/80">
-              <div className="relative flex-1 max-w-sm">
+              <div className="relative flex-1 sm:max-w-sm">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <Input
                   value={controlsSearch}
@@ -2487,7 +2558,7 @@ export function ClientDetailView({
                   className="h-8 pl-8 bg-slate-900 border-slate-700 text-white text-xs"
                 />
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
                 {(
                   [
                     { id: "all", label: "All Controls" },
@@ -2502,7 +2573,7 @@ export function ClientDetailView({
                     key={cat.id}
                     type="button"
                     onClick={() => setControlsCategory(cat.id)}
-                    className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
                       controlsCategory === cat.id
                         ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                         : "bg-slate-900/60 border-slate-700 text-slate-400 hover:text-white"
@@ -2515,7 +2586,7 @@ export function ClientDetailView({
             </div>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+          <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
             <div className="space-y-4">
               {visibleGroups.length === 0 ? (
                 <div className="rounded-lg border border-slate-800 bg-[#0E1623] p-8 text-center text-xs text-slate-400">
@@ -2524,7 +2595,7 @@ export function ClientDetailView({
               ) : (
                 visibleGroups.map((group) => (
                   <section key={group.title} className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-                    <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/40 flex items-center justify-between gap-2">
+                    <div className="px-3.5 sm:px-5 py-3 border-b border-slate-800 bg-slate-950/40 flex items-center justify-between gap-2">
                       <div>
                         <h4 className="text-xs font-semibold text-white">{group.title}</h4>
                         <p className="text-[11px] text-slate-400">{group.subtitle}</p>
@@ -2535,9 +2606,9 @@ export function ClientDetailView({
                       {group.rows.map((row) => {
                         const enabled = Boolean(featuresDraft[row.key]);
                         return (
-                          <div key={row.key} className="flex items-center justify-between gap-4 px-5 py-2.5">
+                          <div key={row.key} className="flex items-center justify-between gap-3 sm:gap-4 px-3.5 sm:px-5 py-3">
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-xs font-medium text-white">{row.label}</span>
                                 <StatusLabel tone={enabled ? "emerald" : "neutral"}>
                                   {enabled ? "On" : "Off"}
@@ -2552,6 +2623,7 @@ export function ClientDetailView({
                                 setFeaturesDraft((f) => ({ ...f, [row.key]: val }));
                               }}
                               data-testid={`switch-client-${row.key}`}
+                              className="shrink-0"
                             />
                           </div>
                         );
@@ -2562,7 +2634,7 @@ export function ClientDetailView({
               )}
 
               {/* Quantitative Caps, Allowed Card Kinds & Valuation Mode */}
-              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
                 <div>
                   <h4 className="text-xs font-semibold text-white">Quantitative Limits, Card Kinds &amp; Market Valuation Mode</h4>
                   <p className="text-[11px] text-slate-400">Optional caps override platform-wide defaults for this specific client. Leave blank for no client-specific cap.</p>
@@ -2859,10 +2931,10 @@ export function ClientDetailView({
           const accountAssessments = fees.assessments.filter((a) => Number(a.accountId) === openedAccount.id);
 
           return (
-            <div className="space-y-5" data-testid={`admin-account-workspace-${openedAccount.id}`}>
+            <div className="space-y-4 sm:space-y-5" data-testid={`admin-account-workspace-${openedAccount.id}`}>
               {/* Workspace Header */}
-              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-4">
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                   <div className="space-y-1.5 min-w-0">
                     <button
                       type="button"
@@ -2872,7 +2944,7 @@ export function ClientDetailView({
                     >
                       <ArrowLeft className="w-3.5 h-3.5" /> Back to Client Accounts
                     </button>
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-lg font-semibold text-white">{accountLabel(openedAccount)}</h3>
                       <span className="font-mono text-xs text-slate-400">{openedAccount.accountNumber}</span>
                       <StatusLabel tone={openedAccount.isDemo ? "amber" : "emerald"}>
@@ -2889,25 +2961,25 @@ export function ClientDetailView({
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
                       onClick={() => openSwitchCurrencyModal(openedAccount)}
                       data-testid="button-workspace-switch-currency"
-                      className="border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs gap-1.5 whitespace-nowrap shrink-0"
+                      className="w-full sm:w-auto border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs gap-1.5 whitespace-nowrap"
                     >
-                      <Globe className="w-3.5 h-3.5" /> Switch Currency ({openedCurrency})
+                      <Globe className="w-3.5 h-3.5 shrink-0" /> Switch Currency ({openedCurrency})
                     </Button>
                     <Button
                       type="button"
                       size="sm"
                       onClick={() => openAdjustBalanceModal(openedAccount, "set")}
                       data-testid="button-workspace-adjust-balance"
-                      className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
+                      className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap"
                     >
-                      <DollarSign className="w-3.5 h-3.5" /> Change Balance
+                      <DollarSign className="w-3.5 h-3.5 shrink-0" /> Change Balance
                     </Button>
                     <Button
                       type="button"
@@ -2921,9 +2993,9 @@ export function ClientDetailView({
                         setEditAccDemo(Boolean(openedAccount.isDemo));
                       }}
                       data-testid="button-workspace-edit-account"
-                      className="border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5 whitespace-nowrap shrink-0"
+                      className="w-full sm:w-auto border-slate-700 bg-slate-900/60 text-slate-200 hover:bg-slate-800 text-xs gap-1.5 whitespace-nowrap"
                     >
-                      <PencilLine className="w-3.5 h-3.5" /> Edit Details
+                      <PencilLine className="w-3.5 h-3.5 shrink-0" /> Edit Details
                     </Button>
                     <Button
                       type="button"
@@ -2931,9 +3003,9 @@ export function ClientDetailView({
                       variant="ghost"
                       onClick={() => deleteAccountMutation.mutate(openedAccount.id)}
                       data-testid="button-workspace-delete-account"
-                      className="text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 text-xs gap-1 whitespace-nowrap shrink-0"
+                      className="w-full sm:w-auto text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 text-xs gap-1 whitespace-nowrap"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Delete
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" /> Delete
                     </Button>
                   </div>
                 </div>
@@ -2971,8 +3043,8 @@ export function ClientDetailView({
               </section>
 
               {/* Per-Account Access & Locks */}
-              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3" data-testid={`workspace-account-locks-${openedAccount.id}`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-3" data-testid={`workspace-account-locks-${openedAccount.id}`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <h4 className="text-sm font-semibold text-white">Per-Account Access &amp; Compliance Locks</h4>
                     <p className="text-xs text-slate-400">Isolate or restrict activity on this individual account without affecting other accounts.</p>
@@ -2983,12 +3055,12 @@ export function ClientDetailView({
                     disabled={saveAccountControlsMutation.isPending}
                     onClick={() => saveAccountControlsMutation.mutate(openedAccount.id)}
                     data-testid="button-save-account-locks"
-                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                    className="w-full sm:w-auto h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs shrink-0"
                   >
                     {saveAccountControlsMutation.isPending ? "Saving…" : "Save Account Locks"}
                   </Button>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                <div className="grid gap-2.5 sm:gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
                   <label className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/50 px-3 py-2.5 cursor-pointer">
                     <span className="text-slate-200">Freeze Account</span>
                     <Switch
@@ -3041,7 +3113,7 @@ export function ClientDetailView({
 
                 return (
                   <section
-                    className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3"
+                    className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-3"
                     data-testid={`workspace-maintenance-control-${openedAccount.id}`}
                   >
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -3059,7 +3131,7 @@ export function ClientDetailView({
                           )}
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
                         {!isExempt ? (
                           <>
                             <Button
@@ -3243,7 +3315,7 @@ export function ClientDetailView({
 
               {/* Scoped Transactions for this Account */}
               <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+                <div className="px-3.5 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
                   <h4 className="text-sm font-semibold text-white">Account Transactions ({accountTransactions.length})</h4>
                 </div>
                 <div className="divide-y divide-slate-800/70 text-xs">
@@ -3254,7 +3326,7 @@ export function ClientDetailView({
                       const isInbound = Number(t.toAccountId) === openedAccount.id && Number(t.fromAccountId) !== openedAccount.id;
                       const isOutbound = Number(t.fromAccountId) === openedAccount.id && Number(t.toAccountId) !== openedAccount.id;
                       return (
-                        <div key={t.id} className="px-5 py-3 flex items-center justify-between gap-4">
+                        <div key={t.id} className="px-3.5 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
                           <div className="min-w-0">
                             <p className="text-white truncate">{t.description || t.transactionType}</p>
                             <p className="font-mono text-[11px] text-slate-400">
@@ -3262,7 +3334,7 @@ export function ClientDetailView({
                               {new Date(t.createdAt).toLocaleDateString()}
                             </p>
                           </div>
-                          <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <span className={`font-mono tabular-nums font-semibold ${isInbound ? "text-emerald-300" : isOutbound ? "text-rose-300" : "text-white"}`}>
                               {isInbound ? "+" : isOutbound ? "-" : ""}
                               {formatBalance(t.amount, openedCurrency)}
@@ -3363,11 +3435,11 @@ export function ClientDetailView({
         }
 
         return (
-        <div className="space-y-6">
+        <div className="space-y-4 sm:space-y-6">
           {/* Open New Account Directly */}
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3">
+          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-3">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Wallet className="w-4 h-4 text-emerald-400" /> Provision New Custody Account
+              <Wallet className="w-4 h-4 text-emerald-400 shrink-0" /> Provision New Custody Account
             </h3>
             <div className="grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
               <select
@@ -3403,7 +3475,7 @@ export function ClientDetailView({
                 size="sm"
                 onClick={() => createAccountMutation.mutate()}
                 disabled={createAccountMutation.isPending}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" /> Create Account
               </Button>
@@ -3412,13 +3484,13 @@ export function ClientDetailView({
 
           {/* Accounts Table */}
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-3.5 sm:px-5 py-3.5 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <h3 className="text-sm font-semibold text-white">Client Accounts ({accounts.length})</h3>
                 <span className="text-[11px] text-slate-400">Select an account for its workspace, or use inline quick locks below</span>
               </div>
               {accounts.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                   <Button
                     type="button"
                     size="sm"
@@ -3428,7 +3500,7 @@ export function ClientDetailView({
                     data-testid="button-freeze-all-accounts"
                     className="h-7 px-2.5 text-[11px] border-sky-500/40 text-sky-300 hover:bg-sky-500/10 gap-1 whitespace-nowrap"
                   >
-                    <Snowflake className="w-3 h-3" /> Freeze All Accounts
+                    <Snowflake className="w-3 h-3 shrink-0" /> Freeze All Accounts
                   </Button>
                   <Button
                     type="button"
@@ -3439,7 +3511,7 @@ export function ClientDetailView({
                     data-testid="button-unfreeze-all-accounts"
                     className="h-7 px-2.5 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1 whitespace-nowrap"
                   >
-                    <Unlock className="w-3 h-3" /> Unfreeze All
+                    <Unlock className="w-3 h-3 shrink-0" /> Unfreeze All
                   </Button>
                 </div>
               )}
@@ -3462,7 +3534,7 @@ export function ClientDetailView({
                   return (
                   <div
                     key={acc.id}
-                    className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-5 py-3.5 text-xs hover:bg-slate-900/40 transition-colors"
+                    className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-3.5 sm:px-5 py-3.5 text-xs hover:bg-slate-900/40 transition-colors"
                     data-testid={`admin-account-row-${acc.id}`}
                   >
                     <button
@@ -3486,13 +3558,14 @@ export function ClientDetailView({
                         {acc.accountNumber} · {acc.accountType} {acc.isDemo ? "· Demo" : ""} · <span className="font-sans text-slate-400">{maintLabel}</span>
                       </div>
                     </button>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0 w-full lg:w-auto">
                       <span
                         className={`font-mono tabular-nums font-semibold text-sm mr-1 ${Number(acc.balance || 0) < 0 ? "text-rose-400" : "text-white"}`}
                         data-testid={`admin-account-balance-${acc.id}`}
                       >
                         {formatBalance(acc.balance, accCurr)}
                       </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
                         size="sm"
@@ -3624,6 +3697,7 @@ export function ClientDetailView({
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </Button>
+                      </div>
                     </div>
                   </div>
                   );
@@ -3733,11 +3807,11 @@ export function ClientDetailView({
 
       {/* ── TAB: CARDS & CONTROLS ───────────────────────────────────────────── */}
       {activeTab === "cards" && (
-        <div className="space-y-5">
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-4 sm:space-y-5">
+          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-emerald-400" /> Issue New Card for {user.name}
+                <CreditCard className="w-4 h-4 text-emerald-400 shrink-0" /> Issue New Card for {user.name}
               </h3>
               {cards.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -3837,7 +3911,7 @@ export function ClientDetailView({
               <p className="p-6 text-center text-xs text-slate-500">No cards issued to this client yet.</p>
             ) : (
               cards.map((c) => (
-                <div key={c.id} className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                <div key={c.id} className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 text-xs">
                   <div>
                     <div className="font-medium text-white">
                       {c.label} <span className="font-mono text-slate-400">••{c.last4} · Exp {c.expiry}</span>
@@ -3846,7 +3920,7 @@ export function ClientDetailView({
                       {c.cardKind.replace("_", " ")} · {c.network} · Daily Limit ${Number(c.dailyLimit || 0).toLocaleString()}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
                     <select
                       value={c.status}
                       onChange={(e) => updateCardMutation.mutate({ id: c.id, patch: { status: e.target.value as CardStatus } })}
@@ -3904,8 +3978,8 @@ export function ClientDetailView({
 
       {/* ── TAB: ACTIVITY, BENEFICIARIES & TRANSFERS ────────────────────────── */}
       {activeTab === "activity" && (
-        <div className="space-y-6">
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4">
+        <div className="space-y-4 sm:space-y-6">
+          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2.5">
                 <h3 className="text-sm font-semibold text-white">Beneficiaries ({payees.length})</h3>
@@ -4181,7 +4255,7 @@ export function ClientDetailView({
           </section>
 
           <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+            <div className="px-3.5 sm:px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-white">Recent Client Transactions ({transactions.length})</h3>
             </div>
             {(() => {
@@ -4194,7 +4268,7 @@ export function ClientDetailView({
               return (
                 <>
                   {recentTransactions.length > 0 && (
-                    <div className="px-5 pt-3">
+                    <div className="px-3.5 sm:px-5 pt-3">
                       <AdminBulkBar
                         totalCount={recentTransactions.length}
                         selectedCount={activeSelectedIds.length}
@@ -4218,10 +4292,10 @@ export function ClientDetailView({
                       recentTransactions.map((t) => (
                         <div
                           key={t.id}
-                          className="px-5 py-3 flex items-center justify-between gap-4"
+                          className="px-3.5 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4"
                           data-testid={`client-txn-row-${t.id}`}
                         >
-                          <div className="flex items-center gap-3 min-w-0">
+                          <div className="flex items-start sm:items-center gap-3 min-w-0">
                             <Checkbox
                               checked={activeSelectedIds.includes(t.id)}
                               onCheckedChange={(v) =>
@@ -4231,6 +4305,7 @@ export function ClientDetailView({
                               }
                               aria-label={`Select transaction #${t.id}`}
                               data-testid={`checkbox-client-txn-${t.id}`}
+                              className="mt-0.5 sm:mt-0"
                             />
                             <div className="min-w-0">
                               <p className="text-white truncate">{t.description || t.transactionType}</p>
@@ -4239,7 +4314,7 @@ export function ClientDetailView({
                               </p>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:justify-end">
                             <span className="font-mono tabular-nums font-semibold text-white">
                               {formatBalance(
                                 t.amount,
@@ -5621,16 +5696,27 @@ export function ClientDetailView({
                 Quick Reason Presets
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {CLIENT_DECLINE_REASON_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setRejectTxnReason(preset)}
-                    className="text-[11px] px-2.5 py-1 rounded border border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
-                  >
-                    {preset}
-                  </button>
-                ))}
+                {TRANSFER_DECLINE_REASON_PRESETS.map((preset) => {
+                  const selected = rejectTxnReason.trim() === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setRejectTxnReason(preset);
+                        setRejectTxnMsgEdited(false);
+                        syncRejectTxnDraft(rejectTxnTarget, preset, true);
+                      }}
+                      className={`text-[11px] px-2.5 py-1 rounded border text-left transition-colors ${
+                        selected
+                          ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                          : "border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60 hover:text-amber-200"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -5640,7 +5726,11 @@ export function ClientDetailView({
               </label>
               <Textarea
                 value={rejectTxnReason}
-                onChange={(e) => setRejectTxnReason(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setRejectTxnReason(next);
+                  syncRejectTxnDraft(rejectTxnTarget, next);
+                }}
                 placeholder="e.g. Originating bank trace could not be verified before settlement cutoff."
                 className="bg-slate-900 border-slate-700 text-white min-h-[84px]"
                 data-testid="input-reject-client-txn-reason"
@@ -5666,7 +5756,7 @@ export function ClientDetailView({
                     Notify Client of Decline Reason
                   </span>
                   <span className="block text-[11px] text-slate-400 mt-0.5">
-                    Send an automated decline notice with this reason to {user?.name}.
+                    Automatically features the transfer details, reference, and decline reason for {user?.name}.
                   </span>
                 </span>
               </label>
@@ -5696,25 +5786,42 @@ export function ClientDetailView({
 
                   <div className="space-y-1">
                     <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
-                      Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+                      Notification Subject <span className="text-slate-400 font-normal">(auto-updated by reason)</span>
                     </label>
                     <Input
                       value={rejectTxnSubject}
                       onChange={(e) => setRejectTxnSubject(e.target.value)}
-                      placeholder="Default: Transaction Declined — [Amount]"
+                      placeholder="Auto-filled from reason & transfer reference"
                       className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
-                      Client-Facing Message <span className="text-slate-400 font-normal">(optional · defaults to reason above)</span>
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                        Client-Facing Message <span className="text-amber-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                      </label>
+                      {rejectTxnMsgEdited && rejectTxnTarget && rejectTxnReason.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRejectTxnMsgEdited(false);
+                            syncRejectTxnDraft(rejectTxnTarget, rejectTxnReason, true);
+                          }}
+                          className="text-[11px] text-amber-300 hover:underline"
+                        >
+                          Reset to Auto-Message
+                        </button>
+                      )}
+                    </div>
                     <Textarea
                       value={rejectTxnClientMsg}
-                      onChange={(e) => setRejectTxnClientMsg(e.target.value)}
-                      placeholder="Leave blank to send the decline reason above, or enter tailored instructions..."
-                      className="bg-slate-900 border-slate-700 text-white min-h-[70px] text-xs"
+                      onChange={(e) => {
+                        setRejectTxnClientMsg(e.target.value);
+                        setRejectTxnMsgEdited(true);
+                      }}
+                      placeholder="Select a preset or enter a reason above to auto-generate the message with full transfer details & reference..."
+                      className="bg-slate-900 border-slate-700 text-white min-h-[125px] text-xs font-mono"
                     />
                   </div>
                 </div>
@@ -5810,28 +5917,43 @@ export function ClientDetailView({
                 Quick Reason Presets
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {CLIENT_DECLINE_REASON_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setNotifyDeclineReason(preset)}
-                    className="text-[11px] px-2.5 py-1 rounded border border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 text-left transition-colors"
-                  >
-                    {preset}
-                  </button>
-                ))}
+                {TRANSFER_DECLINE_REASON_PRESETS.map((preset) => {
+                  const selected = notifyDeclineReason.trim() === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setNotifyDeclineReason(preset);
+                        setNotifyDeclineMsgEdited(false);
+                        syncNotifyDeclineTxnDraft(notifyDeclineTxnTarget, preset, true);
+                      }}
+                      className={`text-[11px] px-2.5 py-1 rounded border text-left transition-colors ${
+                        selected
+                          ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                          : "border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60 hover:text-amber-200"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="space-y-1.5">
               <label className="text-slate-300 font-semibold uppercase tracking-wide block">
-                Decline Explanation for Client (min 5 chars)
+                Decline Reason (min 5 chars)
               </label>
               <Textarea
                 value={notifyDeclineReason}
-                onChange={(e) => setNotifyDeclineReason(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setNotifyDeclineReason(next);
+                  syncNotifyDeclineTxnDraft(notifyDeclineTxnTarget, next);
+                }}
                 placeholder="Explain why this transaction was declined and any next steps required..."
-                className="bg-slate-900 border-slate-700 text-white min-h-[90px]"
+                className="bg-slate-900 border-slate-700 text-white min-h-[72px]"
                 data-testid="input-notify-decline-client-txn-reason"
               />
             </div>
@@ -5859,13 +5981,43 @@ export function ClientDetailView({
 
             <div className="space-y-1">
               <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
-                Notification Subject Override <span className="text-slate-400 font-normal">(optional)</span>
+                Notification Subject <span className="text-slate-400 font-normal">(auto-updated by reason)</span>
               </label>
               <Input
                 value={notifyDeclineSubject}
                 onChange={(e) => setNotifyDeclineSubject(e.target.value)}
-                placeholder="Default: Transaction Declined — [Amount]"
+                placeholder="Auto-filled from reason & transfer reference"
                 className="h-8 bg-slate-900 border-slate-700 text-white text-xs"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                  Client-Facing Message <span className="text-amber-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                </label>
+                {notifyDeclineMsgEdited && notifyDeclineTxnTarget && notifyDeclineReason.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotifyDeclineMsgEdited(false);
+                      syncNotifyDeclineTxnDraft(notifyDeclineTxnTarget, notifyDeclineReason, true);
+                    }}
+                    className="text-[11px] text-amber-300 hover:underline"
+                  >
+                    Reset to Auto-Message
+                  </button>
+                )}
+              </div>
+              <Textarea
+                value={notifyDeclineMessage}
+                onChange={(e) => {
+                  setNotifyDeclineMessage(e.target.value);
+                  setNotifyDeclineMsgEdited(true);
+                }}
+                placeholder="Select a preset or enter a reason above to auto-generate the message with full transfer details & reference..."
+                className="bg-slate-900 border-slate-700 text-white min-h-[125px] text-xs font-mono"
+                data-testid="input-notify-decline-client-txn-message"
               />
             </div>
           </div>
@@ -5893,6 +6045,7 @@ export function ClientDetailView({
                 notifyDeclineMutation.mutate({
                   id: notifyDeclineTxnTarget.id,
                   reason: notifyDeclineReason.trim(),
+                  clientMessage: notifyDeclineMessage.trim() || undefined,
                   notificationSubject: notifyDeclineSubject.trim() || undefined,
                   channels: notifyDeclineChannels,
                 })

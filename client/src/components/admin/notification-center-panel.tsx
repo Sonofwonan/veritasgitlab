@@ -65,6 +65,13 @@ const TRANSFER_ALERT_PRESETS = [
     subject: "Transfer Posted & Available — {{amount}}",
     body: "Your transfer of {{amount}} ({{reference}}) has been reviewed and posted. The funds are now available in your {{accountName}}.",
   },
+  {
+    key: "transfer_declined_insufficient_balance",
+    label: "Transfer Declined — Insufficient Balance",
+    priority: "high" as NotificationPriority,
+    subject: "Transfer Declined — Insufficient Balance ({{amount}})",
+    body: "Your transfer request of {{amount}} from {{accountName}} ({{reference}}) could not be completed due to insufficient available balance in the source account. Please fund the account or allow pending deposits to settle before retrying.",
+  },
 ] as const;
 
 const TRANSFER_ALERT_PRESET_KEYS = new Set<string>(TRANSFER_ALERT_PRESETS.map((p) => p.key));
@@ -134,6 +141,7 @@ export function NotificationCenterPanel({
   );
   const [chatDraft, setChatDraft] = useState("");
   const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
+  const [mobileShowChat, setMobileShowChat] = useState(Boolean(defaultUserId));
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const adminTypingTimerRef = useRef<number | null>(null);
   const adminTypingSentRef = useRef<{ kind: "client" | "guest"; id: number; active: boolean }>({
@@ -166,6 +174,7 @@ export function NotificationCenterPanel({
       setTargetMode("single");
       setSelectedUserId(String(defaultUserId));
       setChatTarget({ kind: "client", id: defaultUserId });
+      setMobileShowChat(true);
     }
   }, [defaultUserId]);
 
@@ -276,6 +285,7 @@ export function NotificationCenterPanel({
       setConfirmDeleteChat(false);
       queryClient.removeQueries({ queryKey: ["/api/admin/guest-chat", sessionId, "messages"] });
       setChatTarget(null);
+      setMobileShowChat(false);
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
       toast({
         title: "Guest Support Thread Deleted",
@@ -607,11 +617,11 @@ export function NotificationCenterPanel({
   return (
     <div className="space-y-5" data-testid="admin-notification-center">
       {/* Transport Readiness Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
+        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-1.5 text-slate-400 text-xs">
             <span>Direct Portal Chat</span>
-            <MessageSquare className="w-4 h-4 text-emerald-400" />
+            <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
           <div className="mt-2">
             <StatusLabel tone="emerald">
@@ -619,10 +629,10 @@ export function NotificationCenterPanel({
             </StatusLabel>
           </div>
         </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-1.5 text-slate-400 text-xs">
             <span>Portal In-App Inbox</span>
-            <Bell className="w-4 h-4 text-emerald-400" />
+            <Bell className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
           <div className="mt-2">
             <StatusLabel tone={configDraft.inAppEnabled ? "emerald" : "neutral"}>
@@ -630,10 +640,10 @@ export function NotificationCenterPanel({
             </StatusLabel>
           </div>
         </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-1.5 text-slate-400 text-xs">
             <span>Email (SMTP Relay)</span>
-            <Mail className="w-4 h-4 text-sky-400" />
+            <Mail className="w-4 h-4 text-sky-400 shrink-0" />
           </div>
           <div className="mt-2">
             <StatusLabel tone={env?.smtpReady ? "emerald" : "amber"}>
@@ -641,10 +651,10 @@ export function NotificationCenterPanel({
             </StatusLabel>
           </div>
         </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-1.5 text-slate-400 text-xs">
             <span>Phone SMS (Twilio)</span>
-            <Phone className="w-4 h-4 text-emerald-400" />
+            <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
           <div className="mt-2">
             <StatusLabel tone={env?.twilioSmsReady ? "emerald" : "amber"}>
@@ -652,10 +662,10 @@ export function NotificationCenterPanel({
             </StatusLabel>
           </div>
         </div>
-        <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
+        <div className="col-span-2 sm:col-span-1 rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-1.5 text-slate-400 text-xs">
             <span>WhatsApp (Twilio)</span>
-            <MessageSquare className="w-4 h-4 text-emerald-400" />
+            <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
           <div className="mt-2">
             <StatusLabel tone={env?.twilioWhatsappReady ? "emerald" : "amber"}>
@@ -666,7 +676,7 @@ export function NotificationCenterPanel({
       </div>
 
       {/* Sub-Navigation */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#1E293B] pb-2">
+      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[#1E293B] pb-2">
         {[
           { id: "compose" as const, label: "Compose & Send", icon: Send },
           {
@@ -686,7 +696,7 @@ export function NotificationCenterPanel({
               type="button"
               onClick={() => setSubTab(tab.id)}
               data-testid={`notification-tab-${tab.id}`}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 active ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white hover:bg-[#0E1623]"
               }`}
             >
@@ -750,7 +760,9 @@ export function NotificationCenterPanel({
             className="grid gap-4 lg:grid-cols-[310px_minmax(0,1fr)] text-xs"
           >
             {/* Left Thread Selector */}
-            <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] flex flex-col overflow-hidden max-h-[560px]">
+            <section
+              className={`${mobileShowChat ? "hidden lg:flex" : "flex"} rounded-lg border border-[#1E293B] bg-[#0E1623] flex-col overflow-hidden max-h-[70dvh] lg:max-h-[560px]`}
+            >
               <div className="p-3 border-b border-[#1E293B] space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-white">Support Conversations</h3>
@@ -814,7 +826,10 @@ export function NotificationCenterPanel({
                           key={`guest-${thread.sessionId}`}
                           type="button"
                           data-testid={`admin-guest-chat-thread-${thread.sessionId}`}
-                          onClick={() => setChatTarget({ kind: "guest", id: thread.sessionId })}
+                          onClick={() => {
+                            setChatTarget({ kind: "guest", id: thread.sessionId });
+                            setMobileShowChat(true);
+                          }}
                           className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
                             selected ? "bg-amber-500/10 border-l-2 border-l-amber-400" : "hover:bg-[#080D15]"
                           }`}
@@ -875,7 +890,10 @@ export function NotificationCenterPanel({
                           key={`client-${thread.userId}`}
                           type="button"
                           data-testid={`admin-chat-thread-${thread.userId}`}
-                          onClick={() => setChatTarget({ kind: "client", id: thread.userId })}
+                          onClick={() => {
+                            setChatTarget({ kind: "client", id: thread.userId });
+                            setMobileShowChat(true);
+                          }}
                           className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
                             selected ? "bg-emerald-500/10 border-l-2 border-l-emerald-500" : "hover:bg-[#080D15]"
                           }`}
@@ -930,7 +948,9 @@ export function NotificationCenterPanel({
             </section>
 
             {/* Right Active Conversation */}
-            <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] flex flex-col overflow-hidden h-[560px]">
+            <section
+              className={`${mobileShowChat ? "flex" : "hidden lg:flex"} rounded-lg border border-[#1E293B] bg-[#0E1623] flex-col overflow-hidden h-[calc(100dvh-13rem)] min-h-[420px] max-h-[560px]`}
+            >
               {!chatTarget ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-400">
                   <MessageSquare className="w-7 h-7 mb-2 text-slate-600" />
@@ -941,10 +961,17 @@ export function NotificationCenterPanel({
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#1E293B] bg-[#0B121D]">
-                    <div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 sm:px-4 py-3 border-b border-[#1E293B] bg-[#0B121D]">
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-semibold text-white">
+                        <button
+                          type="button"
+                          onClick={() => setMobileShowChat(false)}
+                          className="lg:hidden inline-flex items-center gap-1 rounded border border-[#1E293B] bg-[#080D15] px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 shrink-0"
+                        >
+                          ← Threads
+                        </button>
+                        <p className="text-sm font-semibold text-white truncate">
                           {isGuestSelected
                             ? activeGuest?.guestName || activeGuestThread?.guestName || `Guest #${chatTarget.id}`
                             : activeClient?.name || activeClientThread?.userName || `Client #${chatTarget.id}`}
@@ -963,13 +990,13 @@ export function NotificationCenterPanel({
                           </StatusLabel>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-400 font-mono">
+                      <p className="text-[11px] text-slate-400 font-mono break-all sm:break-normal">
                         {isGuestSelected
                           ? `${activeGuest?.clientRef || activeGuestThread?.clientRef || "No Client Ref"} · ${activeGuest?.guestEmail || activeGuestThread?.guestEmail || ""}`
                           : `${activeClient?.clientRef || activeClientThread?.clientRef || `#${chatTarget.id}`} · ${activeClient?.email || activeClientThread?.userEmail || ""}`}
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <span className="text-[11px] text-slate-400">
                         {isGuestSelected ? "Auto-deletes after 3 days" : "Auto-deletes on session expiry"}
                       </span>
@@ -979,15 +1006,15 @@ export function NotificationCenterPanel({
                         variant="outline"
                         onClick={() => {
                           if (isGuestSelected) {
-                            void queryClient.invalidateQueries({ queryKey: ["/api/admin/guest-chat", chatTarget.id, "messages"] });
+                            void queryClient.refetchQueries({ queryKey: ["/api/admin/guest-chat", chatTarget.id, "messages"] });
                           } else {
-                            void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat", chatTarget.id, "messages"] });
+                            void queryClient.refetchQueries({ queryKey: ["/api/admin/chat", chatTarget.id, "messages"] });
                           }
-                          void queryClient.invalidateQueries({ queryKey: ["/api/admin/chat/threads"] });
+                          void queryClient.refetchQueries({ queryKey: ["/api/admin/chat/threads"] });
                         }}
                         className="h-7 px-2.5 border-[#1E293B] text-slate-300 text-[11px]"
                       >
-                        <RefreshCw className="w-3 h-3 mr-1" /> Refresh
+                        <RefreshCw className={`w-3 h-3 mr-1 ${threadsQuery.isFetching ? "animate-spin" : ""}`} /> Refresh
                       </Button>
                       <Button
                         type="button"
@@ -1265,8 +1292,8 @@ export function NotificationCenterPanel({
 
       {/* SUBTAB 1: COMPOSE & SEND */}
       {subTab === "compose" && (
-        <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
-          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4 text-xs">
+        <div className="grid gap-4 sm:gap-5 lg:grid-cols-[1.2fr_0.8fr]">
+          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-5 space-y-4 text-xs">
             <h3 className="text-sm font-semibold text-white">Send Client Phone / Email / Portal Notification</h3>
 
             {/* Quick Transfer Alert Presets */}
@@ -1487,7 +1514,7 @@ export function NotificationCenterPanel({
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
               <Button
                 size="sm"
                 disabled={
@@ -1499,7 +1526,7 @@ export function NotificationCenterPanel({
                 }
                 onClick={() => sendMutation.mutate()}
                 data-testid="button-dispatch-notification"
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
               >
                 <Send className="w-3.5 h-3.5 mr-1.5" />
                 {sendMutation.isPending ? "Dispatching…" : "Dispatch Notification"}
@@ -1513,7 +1540,7 @@ export function NotificationCenterPanel({
                   disabled={sendMutation.isPending || sendTransferPairMutation.isPending || channels.length === 0}
                   onClick={() => sendTransferPairMutation.mutate()}
                   data-testid="button-dispatch-transfer-pair"
-                  className="border-sky-600/60 bg-sky-950/30 hover:bg-sky-900/40 text-sky-200 text-xs"
+                  className="w-full sm:w-auto border-sky-600/60 bg-sky-950/30 hover:bg-sky-900/40 text-sky-200 text-xs"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 mr-1.5" />
                   {sendTransferPairMutation.isPending ? "Sending Both…" : "Send Incoming + Pending Pair"}
@@ -1522,7 +1549,7 @@ export function NotificationCenterPanel({
             </div>
           </section>
 
-          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-3 text-xs h-fit">
+          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-5 space-y-3 text-xs h-fit">
             <h4 className="text-sm font-semibold text-white">Channel Delivery Report</h4>
             {!lastDispatchReport ? (
               <p className="text-slate-400 leading-relaxed">
@@ -1538,10 +1565,10 @@ export function NotificationCenterPanel({
                     </div>
                     <div className="space-y-1">
                       {Object.entries(rec.deliveryResults || {}).map(([ch, res]) => (
-                        <div key={ch} className="flex items-center justify-between gap-2 text-[11px]">
+                        <div key={ch} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="uppercase font-mono text-slate-300">{ch}</span>
-                          <div className="flex items-center gap-2 text-right">
-                            <span className="text-slate-400 truncate max-w-[180px]">{res?.detail || res?.target}</span>
+                          <div className="flex items-center gap-2 text-right min-w-0">
+                            <span className="text-slate-400 truncate max-w-[140px] sm:max-w-[180px]">{res?.detail || res?.target}</span>
                             <StatusLabel
                               tone={
                                 res?.status === "delivered" || res?.status === "sent"
@@ -1570,10 +1597,10 @@ export function NotificationCenterPanel({
       {/* SUBTAB 2: LOGS */}
       {subTab === "logs" && (
         <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between">
+          <div className="px-3.5 sm:px-5 py-3 border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-white">Notification Delivery Audit Trail</h3>
             <Button size="sm" variant="outline" onClick={() => void logsQuery.refetch()} className="h-7 text-xs border-[#1E293B] text-slate-300">
-              <RefreshCw className="w-3 h-3 mr-1" /> Refresh
+              <RefreshCw className={`w-3 h-3 mr-1 ${logsQuery.isFetching ? "animate-spin" : ""}`} /> Refresh
             </Button>
           </div>
           <div className="divide-y divide-[#1E293B] text-xs">
@@ -1581,7 +1608,7 @@ export function NotificationCenterPanel({
               <p className="p-8 text-center text-slate-500">No notifications dispatched yet.</p>
             ) : (
               (logsQuery.data ?? []).map((log) => (
-                <div key={log.id} className="p-4 space-y-2">
+                <div key={log.id} className="p-3.5 sm:p-4 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-white">{log.subject}</span>
@@ -1592,9 +1619,9 @@ export function NotificationCenterPanel({
                       {new Date(log.createdAt).toLocaleString()}
                     </span>
                   </div>
-                  <p className="text-slate-300">
+                  <p className="text-slate-300 break-words">
                     To: <span className="font-medium text-white">{log.userName || `User #${log.userId}`}</span>{" "}
-                    <span className="font-mono text-slate-400">({log.userEmail})</span> · Sent by{" "}
+                    <span className="font-mono text-slate-400 break-all sm:break-normal">({log.userEmail})</span> · Sent by{" "}
                     <span className="text-slate-200">{log.sentByStaffName || "System"}</span>
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -1617,21 +1644,21 @@ export function NotificationCenterPanel({
 
       {/* SUBTAB 3: TEMPLATES */}
       {subTab === "templates" && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-3.5 sm:gap-4 lg:grid-cols-2">
           {(templatesQuery.data ?? []).map((tpl) => {
             const isEditing = editingTpl?.key === tpl.key;
             const current = isEditing ? editingTpl : tpl;
             return (
-              <section key={tpl.key} className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4 space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
+              <section key={tpl.key} className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-4 space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
                     <h4 className="text-sm font-semibold text-white">{tpl.name}</h4>
-                    <p className="font-mono text-[11px] text-slate-400">
+                    <p className="font-mono text-[11px] text-slate-400 break-all sm:break-normal">
                       key: {tpl.key} · {tpl.category}
                     </p>
                   </div>
                   {!isEditing ? (
-                    <Button size="sm" variant="outline" onClick={() => setEditingTpl(tpl)} className="h-7 text-xs border-[#1E293B] text-slate-200">
+                    <Button size="sm" variant="outline" onClick={() => setEditingTpl(tpl)} className="h-7 text-xs border-[#1E293B] text-slate-200 self-start sm:self-auto shrink-0">
                       Edit Template
                     </Button>
                   ) : (
@@ -1693,8 +1720,8 @@ export function NotificationCenterPanel({
 
       {/* SUBTAB 4: TRANSPORT CONFIG & TESTER */}
       {subTab === "transport" && (
-        <div className="grid gap-5 lg:grid-cols-2 text-xs">
-          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4">
+        <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 text-xs">
+          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
             <h3 className="text-sm font-semibold text-white">Self-Hosted SMTP &amp; Twilio Channel Settings</h3>
             <p className="text-slate-400">
               Non-secret routing and relay settings are saved in the database. Private secrets (<code>SMTP_PASS</code>, <code>TWILIO_ACCOUNT_SID</code>, <code>TWILIO_AUTH_TOKEN</code>) are read safely from server environment variables.
@@ -1825,7 +1852,7 @@ export function NotificationCenterPanel({
             })()}
           </section>
 
-          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4 h-fit">
+          <section className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-5 space-y-4 h-fit">
             <h3 className="text-sm font-semibold text-white">Environment Secrets &amp; Live Diagnostics</h3>
             <div className="divide-y divide-[#1E293B] rounded-md border border-[#1E293B] bg-[#080D15] px-3">
               {[
@@ -1837,8 +1864,8 @@ export function NotificationCenterPanel({
                 { label: "TWILIO_PHONE_NUMBER (SMS)", ok: env?.twilioSmsFromConfigured },
                 { label: "TWILIO_WHATSAPP_NUMBER", ok: env?.twilioWhatsappConfigured },
               ].map((item) => (
-                <div key={item.label} className="py-2 flex items-center justify-between">
-                  <span className="font-mono text-slate-300">{item.label}</span>
+                <div key={item.label} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-slate-300 break-all sm:break-normal">{item.label}</span>
                   <StatusLabel tone={item.ok ? "emerald" : "amber"}>
                     {item.ok ? "Configured" : "Not Set"}
                   </StatusLabel>

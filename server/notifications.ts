@@ -4,7 +4,13 @@ import nodemailer from "nodemailer";
 import twilio from "twilio";
 import { z } from "zod";
 import {
+  buildTransferApprovedMessage,
+  buildTransferApprovedSubject,
+  buildTransferDeclineMessage,
+  buildTransferDeclineSubject,
   DEFAULT_NOTIFICATION_CHANNEL_CONFIG,
+  formatTransferDetailsBlock,
+  isInsufficientBalanceReason,
   notificationChannelConfigSchema,
   notificationTemplateUpdateSchema,
   sendNotificationSchema,
@@ -16,6 +22,7 @@ import {
   type NotificationPriority,
   type NotificationTemplateRecord,
   type NotificationTransportStatus,
+  type TransferNotificationDetails,
 } from "@shared/notifications";
 import { users, type User } from "@shared/schema";
 import { db, hasDatabaseConfig } from "./db";
@@ -139,6 +146,15 @@ const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = 
     category: "transfer",
     subject: "Transaction Declined — {{amount}}",
     body: "Hello {{clientName}},\n\nYour recent transaction request ({{reference}}) for {{amount}} could not be completed and has been declined.\n\nReason: {{details}}\n\nIf you have questions or would like to submit an updated request, please message Veritas Support or contact your advisor.",
+    defaultChannels: ["in_app", "email"],
+    enabled: true,
+  },
+  {
+    key: "transfer_declined_insufficient_balance",
+    name: "Transfer Declined — Insufficient Balance",
+    category: "transfer",
+    subject: "Transfer Declined — Insufficient Balance ({{amount}})",
+    body: "Your transfer request of {{amount}} from {{accountName}} ({{reference}}) could not be completed due to insufficient available balance in the source account. Please fund the account or allow pending deposits to settle before retrying.",
     defaultChannels: ["in_app", "email"],
     enabled: true,
   },
@@ -741,25 +757,34 @@ export async function sendTransactionDeclinedNotification(
     formattedAmount: string;
     accountName?: string | null;
     reason: string;
+    clientMessage?: string | null;
     customSubject?: string;
     channels?: NotificationChannel[];
     sentByStaffName?: string | null;
+    transferDetails?: Omit<TransferNotificationDetails, "reference" | "amount">;
   },
 ): Promise<ClientNotificationRecord | null> {
+  const isInsufficientBalance = isInsufficientBalanceReason(params.reason);
+  const templateKey = isInsufficientBalance
+    ? "transfer_declined_insufficient_balance"
+    : "transfer_declined";
+
   let tpl: NotificationTemplateRecord | undefined;
   if (!hasDatabaseConfig) {
-    tpl = memoryTemplates.get("transfer_declined");
+    tpl = memoryTemplates.get(templateKey) ?? memoryTemplates.get("transfer_declined");
   } else {
     const { rows } = await pool.query(
       `SELECT key, name, category, subject, body, default_channels AS "defaultChannels", enabled, updated_at AS "updatedAt"
        FROM notification_templates WHERE key = $1`,
-      ["transfer_declined"],
+      [templateKey],
     );
     if (rows[0]) {
       tpl = { ...rows[0], updatedAt: new Date(rows[0].updatedAt).toISOString() };
     }
   }
-  const fallbackTpl = DEFAULT_TEMPLATES.find((t) => t.key === "transfer_declined")!;
+  const fallbackTpl =
+    DEFAULT_TEMPLATES.find((t) => t.key === templateKey) ??
+    DEFAULT_TEMPLATES.find((t) => t.key === "transfer_declined")!;
   const activeTpl = tpl || { ...fallbackTpl, updatedAt: new Date().toISOString() };
 
   let target: { id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null } | undefined;
@@ -787,17 +812,129 @@ export async function sendTransactionDeclinedNotification(
         ? activeTpl.defaultChannels
         : ["in_app", "email"];
 
+  const refTag = `TXN-${params.transactionId}`;
+  const detailsObj: TransferNotificationDetails = {
+    reference: refTag,
+    amount: params.formattedAmount,
+    transactionType: params.transferDetails?.transactionType ?? null,
+    fromAccountName: params.transferDetails?.fromAccountName ?? null,
+    toAccountName:
+      params.transferDetails?.toAccountName ??
+      (!params.transferDetails?.fromAccountName ? params.accountName ?? null : null),
+    payeeName: params.transferDetails?.payeeName ?? null,
+    description: params.transferDetails?.description ?? null,
+    evidenceRef: params.transferDetails?.evidenceRef ?? null,
+  };
+
+  const trimmedCustomMessage = params.clientMessage?.trim();
+  const autoSubject = buildTransferDeclineSubject({ reason: params.reason, details: detailsObj });
+  let finalBody: string;
+  if (trimmedCustomMessage) {
+    finalBody = trimmedCustomMessage.includes(refTag)
+      ? trimmedCustomMessage
+      : `${trimmedCustomMessage}\n\n${formatTransferDetailsBlock(detailsObj)}`;
+  } else {
+    finalBody = buildTransferDeclineMessage({ reason: params.reason, details: detailsObj });
+  }
+
   return await dispatchNotificationToClient(pool, target, {
     channels: requestedChannels,
     category: "transfer",
     priority: "high",
-    templateKey: "transfer_declined",
-    subject: params.customSubject?.trim() || activeTpl.subject,
-    body: activeTpl.body,
+    templateKey,
+    subject: params.customSubject?.trim() || autoSubject,
+    body: finalBody,
     details: params.reason.trim(),
     amount: params.formattedAmount,
-    accountName: params.accountName?.trim() || "your account",
-    reference: `TXN-${params.transactionId}`,
+    accountName:
+      params.accountName?.trim() ||
+      detailsObj.fromAccountName ||
+      detailsObj.toAccountName ||
+      "your account",
+    reference: refTag,
+    sentByStaffName: params.sentByStaffName ?? "Veritas Support",
+  });
+}
+
+export async function sendTransactionApprovedNotification(
+  pool: Pool,
+  userId: number,
+  params: {
+    transactionId: number;
+    formattedAmount: string;
+    accountName?: string | null;
+    confirmationNote?: string | null;
+    clientMessage?: string | null;
+    customSubject?: string;
+    channels?: NotificationChannel[];
+    sentByStaffName?: string | null;
+    transferDetails?: Omit<TransferNotificationDetails, "reference" | "amount">;
+  },
+): Promise<ClientNotificationRecord | null> {
+  let target: { id: number; name: string; email: string; phoneNumber?: string | null; clientRef?: string | null } | undefined;
+  if (!hasDatabaseConfig) {
+    target = getMemoryUsersForAdmin().find((u) => u.id === userId);
+  } else {
+    const [u] = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        phoneNumber: users.phoneNumber,
+        clientRef: users.clientRef,
+      })
+      .from(users)
+      .where(eq(users.id, userId));
+    target = u;
+  }
+  if (!target) return null;
+
+  const requestedChannels: NotificationChannel[] =
+    params.channels && params.channels.length > 0 ? params.channels : ["in_app", "email"];
+
+  const refTag = `TXN-${params.transactionId}`;
+  const detailsObj: TransferNotificationDetails = {
+    reference: refTag,
+    amount: params.formattedAmount,
+    transactionType: params.transferDetails?.transactionType ?? null,
+    fromAccountName: params.transferDetails?.fromAccountName ?? null,
+    toAccountName:
+      params.transferDetails?.toAccountName ??
+      (!params.transferDetails?.fromAccountName ? params.accountName ?? null : null),
+    payeeName: params.transferDetails?.payeeName ?? null,
+    description: params.transferDetails?.description ?? null,
+    evidenceRef: params.transferDetails?.evidenceRef ?? null,
+  };
+
+  const trimmedCustomMessage = params.clientMessage?.trim();
+  const autoSubject = buildTransferApprovedSubject({ details: detailsObj });
+  let finalBody: string;
+  if (trimmedCustomMessage) {
+    finalBody = trimmedCustomMessage.includes(refTag)
+      ? trimmedCustomMessage
+      : `${trimmedCustomMessage}\n\n${formatTransferDetailsBlock(detailsObj)}`;
+  } else {
+    finalBody = buildTransferApprovedMessage({
+      details: detailsObj,
+      confirmationNote: params.confirmationNote,
+    });
+  }
+
+  return await dispatchNotificationToClient(pool, target, {
+    channels: requestedChannels,
+    category: "transfer",
+    priority: "high",
+    templateKey: "transfer_posted_available",
+    subject: params.customSubject?.trim() || autoSubject,
+    body: finalBody,
+    details: params.confirmationNote?.trim() || "",
+    amount: params.formattedAmount,
+    accountName:
+      params.accountName?.trim() ||
+      detailsObj.toAccountName ||
+      detailsObj.fromAccountName ||
+      "your account",
+    reference: refTag,
     sentByStaffName: params.sentByStaffName ?? "Veritas Support",
   });
 }

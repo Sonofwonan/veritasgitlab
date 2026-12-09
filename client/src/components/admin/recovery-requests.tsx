@@ -117,10 +117,10 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
 
   return (
     <Card className="border-slate-700 bg-slate-800/40">
-      <CardHeader><CardTitle>Recovery-code requests</CardTitle>
+      <CardHeader className="p-3.5 sm:p-6"><CardTitle>Recovery-code requests</CardTitle>
         <p className="text-sm text-slate-300">Verify the client's identity before issuing codes. Never send them through public messages or ordinary email.</p>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="p-3.5 sm:p-6 pt-0 sm:pt-0 space-y-3">
         {rows.length > 0 && (
           <AdminBulkBar
             totalCount={rows.length}
@@ -139,8 +139,8 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
         ) : !rows.length ? <p>No recovery-code requests.</p> : (
           <div className="divide-y divide-slate-700">
             {rows.map(item => (
-              <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4" data-testid={`recovery-request-${item.id}`}>
-                <div className="flex items-start gap-3">
+              <div key={item.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3.5 sm:py-4" data-testid={`recovery-request-${item.id}`}>
+                <div className="flex items-start gap-3 min-w-0">
                   <Checkbox
                     checked={selectedIds.includes(item.id)}
                     onCheckedChange={(checked) =>
@@ -150,15 +150,15 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
                     }
                     aria-label={`Select recovery request ${item.id}`}
                     data-testid={`checkbox-recovery-${item.id}`}
-                    className="mt-1"
+                    className="mt-1 shrink-0"
                   />
-                  <div>
-                    <p className="font-medium">{item.name}</p>
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{item.name}</p>
                     <p className="text-sm text-slate-300">{item.clientRef} · {new Date(item.createdAt).toLocaleDateString("en-GB")}</p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  {item.status === "pending" ? <Button onClick={() => { setSelected(item); setVerified(false); setError(""); }}>Review request</Button>
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto pl-7 sm:pl-0">
+                  {item.status === "pending" ? <Button size="sm" onClick={() => { setSelected(item); setVerified(false); setError(""); }}>Review request</Button>
                     : <span className="text-sm capitalize">{item.status}</span>}
                   <Button
                     size="sm"
@@ -193,10 +193,10 @@ export function AdminRecoveryRequests({ adminKey }: { adminKey: string }) {
                 <Label htmlFor="recovery-identity-verified">I have verified this client's identity through our approved process.</Label>
               </div>
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-              <div className="flex flex-wrap gap-2">
-                <Button disabled={!verified || review.isPending} onClick={() => { setError(""); review.mutate("issue"); }}>Issue recovery codes</Button>
-                <Button variant="outline" disabled={review.isPending} onClick={() => { setError(""); review.mutate("reject"); }}>Decline request</Button>
-                <Button variant="ghost" disabled={review.isPending} onClick={close}>Cancel</Button>
+              <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-2">
+                <Button className="w-full sm:w-auto" variant="ghost" disabled={review.isPending} onClick={close}>Cancel</Button>
+                <Button className="w-full sm:w-auto" variant="outline" disabled={review.isPending} onClick={() => { setError(""); review.mutate("reject"); }}>Decline request</Button>
+                <Button className="w-full sm:w-auto" disabled={!verified || review.isPending} onClick={() => { setError(""); review.mutate("issue"); }}>Issue recovery codes</Button>
               </div>
             </>}
           </DialogContent>

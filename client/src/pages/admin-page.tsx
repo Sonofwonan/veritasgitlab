@@ -64,6 +64,22 @@ import { formatCAD } from "@shared/fees";
 import { BALANCE_CURRENCIES, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
 import { DEFAULT_PLATFORM_SETTINGS, type PlatformSettings } from "@shared/client-controls";
 import {
+  buildTransferApprovedMessage,
+  buildTransferApprovedSubject,
+  buildTransferDeclineMessage,
+  buildTransferDeclineSubject,
+  TRANSFER_DECLINE_REASON_PRESETS,
+  type NotificationChannel,
+  type TransferNotificationDetails,
+} from "@shared/notifications";
+
+const WIRE_CHANNEL_OPTIONS: Array<{ value: NotificationChannel; label: string }> = [
+  { value: "in_app", label: "Portal Inbox" },
+  { value: "email", label: "Email" },
+  { value: "sms", label: "SMS" },
+  { value: "whatsapp", label: "WhatsApp" },
+];
+import {
   ADMIN_FONT_SIZES,
   ADMIN_SELECTOR_STYLES,
   ADMIN_THEME_IDS,
@@ -484,9 +500,9 @@ function ApplicationCard({
 
   return (
     <div className="rounded-lg bg-[#080D15]/70 border border-[#1E293B] overflow-hidden" data-testid={`app-card-${app.id}`}>
-      <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-4">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-3.5 sm:p-4">
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
             {onToggleSelect && (
               <Checkbox
                 checked={Boolean(selected)}
@@ -505,7 +521,7 @@ function ApplicationCard({
               </code>
             )}
           </div>
-          <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-xs text-slate-400">
+          <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 mt-1 text-xs text-slate-400 break-all sm:break-normal">
             <span>{app.email}</span>
             <span className="text-slate-600">·</span>
             <span>{app.phone}</span>
@@ -514,13 +530,13 @@ function ApplicationCard({
           </div>
           {app.notes && <p className="mt-1 text-xs text-slate-400 italic">Note: {app.notes}</p>}
         </div>
-        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0 sm:flex-wrap sm:justify-end w-full sm:w-auto">
           {app.userId && (
             <Button
               size="sm"
               variant="outline"
               onClick={() => onOpenClient(app.userId)}
-              className="h-8 text-xs border-[#1E293B] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="h-9 sm:h-8 text-xs border-[#1E293B] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               View Profile
             </Button>
@@ -529,7 +545,7 @@ function ApplicationCard({
             size="sm"
             variant="ghost"
             onClick={() => setExpanded(v => !v)}
-            className="h-8 text-xs text-slate-300 hover:text-white gap-1 whitespace-nowrap shrink-0"
+            className="h-9 sm:h-8 text-xs text-slate-300 hover:text-white gap-1 whitespace-nowrap shrink-0 border border-[#1E293B] sm:border-transparent"
           >
             {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             KYC Details
@@ -540,7 +556,7 @@ function ApplicationCard({
                 size="sm"
                 disabled={isPending}
                 onClick={() => onApprove(app.id)}
-                className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white gap-1 whitespace-nowrap shrink-0"
+                className="h-9 sm:h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white gap-1 whitespace-nowrap shrink-0"
                 data-testid={`button-approve-app-${app.id}`}
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -551,7 +567,7 @@ function ApplicationCard({
                 variant="outline"
                 disabled={isPending}
                 onClick={() => onReject(app.id)}
-                className="h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
+                className="h-9 sm:h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
                 data-testid={`button-reject-app-${app.id}`}
               >
                 <XCircle className="w-3.5 h-3.5" />
@@ -564,7 +580,7 @@ function ApplicationCard({
             variant="outline"
             disabled={isPending}
             onClick={() => onDelete(app)}
-            className="h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
+            className="h-9 sm:h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0 col-span-2 sm:col-span-1"
             data-testid={`button-delete-app-${app.id}`}
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -637,6 +653,7 @@ function AdminDashboard({
   useAdminChatSocket(adminKey, Boolean(adminKey && activeSection !== "notifications"), null);
   const adminChatUnread = adminChatThreadsQuery.data?.totalUnread ?? 0;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const refreshIntervalMs =
     preferences.refreshIntervalSeconds > 0 ? preferences.refreshIntervalSeconds * 1000 : false;
 
@@ -888,11 +905,84 @@ function AdminDashboard({
     onLogout();
   };
 
+  const handleRefreshAll = async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      invalidateAllAdminQueries(queryClient);
+      await Promise.allSettled([
+        queryClient.refetchQueries({
+          type: "active",
+          predicate: (q) =>
+            typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("/api/admin"),
+        }),
+        refetchStats(),
+        refetchUsers(),
+        refetchStaff(),
+        refetchApps(),
+        refetchAccountRequests(),
+        refetchPlatformSettings(),
+        adminChatThreadsQuery.refetch(),
+      ]);
+      toast({ title: "Refreshed", description: "All admin data has been updated." });
+    } catch (err: any) {
+      toast({
+        title: "Refresh Failed",
+        description: err?.message || "Could not refresh admin data.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   const { data: instTransfers = [], isLoading: instLoading } = useQuery({
     queryKey: ["/api/admin/institutional-transfers"],
     queryFn: () => adminGet("/api/admin/institutional-transfers"),
     refetchInterval: refreshIntervalMs,
   });
+
+  const buildInstTransferDetails = (transfer: any): TransferNotificationDetails => {
+    const formattedAmt =
+      transfer?.transferScope === "partial" && transfer?.partialAmount
+        ? formatBalance(transfer.partialAmount, "CAD")
+        : transfer?.transferScope === "full-portfolio"
+          ? "Full Portfolio"
+          : "Full Account Balance";
+    const toAccountLabel = transfer?.institutionAccountNumber
+      ? `${transfer.institutionName} (${transfer.institutionAccountNumber})`
+      : transfer?.institutionName ?? null;
+    return {
+      reference: `IT-${transfer?.id ?? ""}`,
+      amount: formattedAmt,
+      transactionType: transfer?.transferType === "in-kind" ? "in_kind" : transfer?.transferType ?? "cash",
+      fromAccountName: transfer?.accountType || "Portfolio Account",
+      toAccountName: toAccountLabel,
+      description: transfer?.destinationDetails ?? null,
+    };
+  };
+
+  const computeMonitorNotificationDraft = (transfer: any, status: string, notes: string) => {
+    if (!transfer) return { notificationSubject: "", clientMessage: "" };
+    const details = buildInstTransferDetails(transfer);
+    if (status === "rejected") {
+      if (!notes.trim()) return { notificationSubject: "", clientMessage: "" };
+      return {
+        notificationSubject: buildTransferDeclineSubject({ reason: notes, details }),
+        clientMessage: buildTransferDeclineMessage({ reason: notes, details }),
+      };
+    }
+    if (status === "completed" || status === "approved") {
+      return {
+        notificationSubject: buildTransferApprovedSubject({ details }),
+        clientMessage: buildTransferApprovedMessage({
+          details,
+          confirmationNote: notes.trim() || undefined,
+        }),
+      };
+    }
+    return { notificationSubject: "", clientMessage: "" };
+  };
 
   const updateInstMonitorMutation = useMutation({
     mutationFn: ({
@@ -900,25 +990,63 @@ function AdminDashboard({
       status,
       estimatedCompletionDate,
       adminNotes,
+      notifyClient,
+      channels,
+      clientMessage,
+      notificationSubject,
     }: {
       id: number;
       status: string;
       estimatedCompletionDate?: string;
       adminNotes?: string;
+      notifyClient?: boolean;
+      channels?: NotificationChannel[];
+      clientMessage?: string;
+      notificationSubject?: string;
     }) =>
       adminFetch(`/api/admin/institutional-transfers/${id}`, adminKey, {
         method: "PATCH",
-        body: JSON.stringify({ status, estimatedCompletionDate: estimatedCompletionDate || null, adminNotes }),
+        body: JSON.stringify({
+          status,
+          estimatedCompletionDate: estimatedCompletionDate || null,
+          adminNotes,
+          notifyClient,
+          ...(notifyClient && channels && channels.length > 0 ? { channels } : {}),
+          ...(notifyClient && clientMessage ? { clientMessage } : {}),
+          ...(notifyClient && notificationSubject ? { notificationSubject } : {}),
+        }),
       }).then(r => r.json()),
-    onSuccess: () => {
-      toast({ title: "Monitor Updated", description: "Client's transfer status has been updated." });
+    onSuccess: (data) => {
+      toast({
+        title: data?.clientNotified ? "Monitor Updated & Client Notified" : "Monitor Updated",
+        description: "Client's transfer status has been updated.",
+      });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/institutional-transfers"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
     onError: () => toast({ title: "Error", description: "Failed to update transfer monitor.", variant: "destructive" }),
   });
 
   const [monitorDialog, setMonitorDialog] = useState<{ transfer: any } | null>(null);
-  const [monitorForm, setMonitorForm] = useState({ status: "pending", estimatedCompletionDate: "", adminNotes: "" });
+  const [monitorForm, setMonitorForm] = useState<{
+    status: string;
+    estimatedCompletionDate: string;
+    adminNotes: string;
+    notifyClient: boolean;
+    channels: NotificationChannel[];
+    notificationSubject: string;
+    clientMessage: string;
+    messageEdited: boolean;
+  }>({
+    status: "pending",
+    estimatedCompletionDate: "",
+    adminNotes: "",
+    notifyClient: true,
+    channels: ["in_app", "email"],
+    notificationSubject: "",
+    clientMessage: "",
+    messageEdited: false,
+  });
 
   const { data: allPayees = [], isLoading: payeesLoading } = useQuery({
     queryKey: ["/api/admin/payees"],
@@ -952,29 +1080,109 @@ function AdminDashboard({
     onError: () => toast({ title: "Error", description: "Failed to reject beneficiary.", variant: "destructive" }),
   });
 
+  const buildWireTransferDetails = (txn: any): TransferNotificationDetails => {
+    const currency = clientBalanceCurrency({ displayCurrency: txn?.displayCurrency });
+    const fromAccountName = txn?.fromAccountLabel
+      ? `${txn.fromAccountLabel}${txn.fromAccountNumber ? ` (${txn.fromAccountNumber})` : ""}`
+      : null;
+    return {
+      reference: `TXN-${txn?.id ?? ""}`,
+      amount: formatBalance(txn?.amount ?? "0", currency),
+      transactionType: txn?.transactionType ?? "payment",
+      fromAccountName,
+      payeeName: txn?.payeeName ?? null,
+      description: txn?.description ?? null,
+      evidenceRef: txn?.evidenceRef ?? null,
+    };
+  };
+
+  const computeWireNotificationDraft = (txn: any, status: string, notes: string) => {
+    if (!txn) return { notificationSubject: "", clientMessage: "" };
+    const details = buildWireTransferDetails(txn);
+    if (status === "failed") {
+      if (!notes.trim()) return { notificationSubject: "", clientMessage: "" };
+      return {
+        notificationSubject: buildTransferDeclineSubject({ reason: notes, details }),
+        clientMessage: buildTransferDeclineMessage({ reason: notes, details }),
+      };
+    }
+    if (status === "completed") {
+      return {
+        notificationSubject: buildTransferApprovedSubject({ details }),
+        clientMessage: buildTransferApprovedMessage({
+          details,
+          confirmationNote: notes.trim() || undefined,
+        }),
+      };
+    }
+    return { notificationSubject: "", clientMessage: "" };
+  };
+
   const [wireDialog, setWireDialog] = useState<{ txn: any } | null>(null);
-  const [wireForm, setWireForm] = useState({ status: "pending", adminNotes: "" });
+  const [wireForm, setWireForm] = useState<{
+    status: string;
+    adminNotes: string;
+    notifyClient: boolean;
+    channels: NotificationChannel[];
+    notificationSubject: string;
+    clientMessage: string;
+    messageEdited: boolean;
+  }>({
+    status: "pending",
+    adminNotes: "",
+    notifyClient: true,
+    channels: ["in_app", "email"],
+    notificationSubject: "",
+    clientMessage: "",
+    messageEdited: false,
+  });
 
   const updateWireMutation = useMutation({
-    mutationFn: ({ id, status, adminNotes }: { id: number; status: string; adminNotes?: string }) =>
+    mutationFn: ({
+      id,
+      status,
+      adminNotes,
+      notifyClient,
+      channels,
+      clientMessage,
+      notificationSubject,
+    }: {
+      id: number;
+      status: string;
+      adminNotes?: string;
+      notifyClient?: boolean;
+      channels?: NotificationChannel[];
+      clientMessage?: string;
+      notificationSubject?: string;
+    }) =>
       adminFetch(`/api/admin/wire-transfers/${id}`, adminKey, {
         method: "PATCH",
-        body: JSON.stringify({ status, adminNotes }),
+        body: JSON.stringify({
+          status,
+          adminNotes,
+          notifyClient,
+          ...(notifyClient && channels && channels.length > 0 ? { channels } : {}),
+          ...(notifyClient && clientMessage ? { clientMessage } : {}),
+          ...(notifyClient && notificationSubject ? { notificationSubject } : {}),
+        }),
       }).then(r => r.json()),
-    onSuccess: () => {
-      toast({ title: "Wire Transfer Updated" });
+    onSuccess: (data) => {
+      toast({
+        title: data?.clientNotified ? "Wire Transfer Updated & Client Notified" : "Wire Transfer Updated",
+      });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/wire-transfers"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications/logs"] });
     },
     onError: () => toast({ title: "Error", description: "Failed to update wire transfer.", variant: "destructive" }),
   });
 
-  const { data: allApplications = [], isLoading: appsLoading, refetch: refetchApps } = useQuery({
+  const { data: allApplications = [], isLoading: appsLoading, isFetching: appsFetching, refetch: refetchApps } = useQuery({
     queryKey: ["/api/admin/applications"],
     queryFn: () => adminGet("/api/admin/applications"),
     refetchInterval: refreshIntervalMs,
   });
 
-  const { data: accountRequests = [], isLoading: accountRequestsLoading, refetch: refetchAccountRequests } = useQuery<any[]>({
+  const { data: accountRequests = [], isLoading: accountRequestsLoading, isFetching: accountRequestsFetching, refetch: refetchAccountRequests } = useQuery<any[]>({
     queryKey: ["/api/admin/account-requests"],
     queryFn: () => adminGet("/api/admin/account-requests"),
     refetchInterval: refreshIntervalMs,
@@ -1554,7 +1762,7 @@ function AdminDashboard({
                       type="button"
                       onClick={() => navigateSection(item.id)}
                       data-testid={item.testId}
-                      className={`w-full flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`w-full flex items-center justify-between gap-2 rounded-md px-3 py-2.5 lg:py-2 min-h-[42px] lg:min-h-0 text-xs font-medium transition-colors whitespace-nowrap ${
                         active
                           ? "bg-emerald-500/10 text-white border border-emerald-500/30"
                           : "text-slate-300 hover:bg-[#0E1623] hover:text-white border border-transparent"
@@ -1589,6 +1797,43 @@ function AdminDashboard({
       </div>
 
       <div className="border-t border-[#1E293B] p-3 space-y-2.5">
+        <div className="lg:hidden rounded-md border border-[#1E293B] bg-[#0E1623] p-2.5 space-y-2">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span className="font-medium uppercase tracking-wider">Theme</span>
+            <span className="text-emerald-300 font-medium">{ADMIN_THEMES[preferences.theme].name}</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {ADMIN_THEME_IDS.map((tid) => {
+              const def = ADMIN_THEMES[tid];
+              const active = preferences.theme === tid;
+              return (
+                <button
+                  key={tid}
+                  type="button"
+                  onClick={() => {
+                    const next = { ...preferences, theme: tid };
+                    onUpdatePreferences(next);
+                    if (currentStaff) {
+                      void adminFetch("/api/admin/me/preferences", adminKey, {
+                        method: "PATCH",
+                        body: JSON.stringify({ theme: tid }),
+                      });
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1 rounded px-1.5 py-1.5 text-[11px] font-medium border transition-colors ${
+                    active ? "border-emerald-500 bg-emerald-600 text-white" : "border-[#1E293B] bg-[#080D15] text-slate-300"
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full border border-white/40 shrink-0"
+                    style={{ backgroundColor: def.swatches.primary }}
+                  />
+                  <span>{tid === "classical" ? "Classic" : tid === "emerald" ? "Emerald" : "Obsidian"}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <button
           type="button"
           onClick={() => navigateSection("admin-settings")}
@@ -1615,7 +1860,7 @@ function AdminDashboard({
             setStaffDialogOpen(true);
             refetchStaff();
           }}
-          className="w-full justify-start border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-[#0E1623] text-xs h-8 whitespace-nowrap"
+          className="w-full justify-start border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-[#0E1623] text-xs h-9 lg:h-8 whitespace-nowrap"
           data-testid="button-manage-staff"
         >
           <UserPlus className="w-3.5 h-3.5 mr-2 shrink-0 text-emerald-400" />
@@ -1627,7 +1872,7 @@ function AdminDashboard({
 
   return (
     <div
-      className="admin-themed min-h-screen bg-[#080D15] text-slate-100 flex"
+      className="admin-themed min-h-screen bg-[#080D15] text-slate-100 flex overflow-x-clip"
       data-admin-theme={preferences.theme}
       data-admin-font-size={preferences.fontSize}
       data-admin-selector-style={preferences.selectorStyle}
@@ -1647,7 +1892,7 @@ function AdminDashboard({
           <div className="fixed inset-0 bg-black/75" onClick={() => setMobileNavOpen(false)} />
           <aside
             data-admin-sidebar="true"
-            className="relative z-10 w-64 max-w-[85vw] bg-[#080D15] border-r border-[#1E293B] h-full overflow-y-auto p-3"
+            className="relative z-10 w-72 max-w-[85vw] bg-[#080D15] border-r border-[#1E293B] h-full overflow-y-auto p-3"
           >
             {renderSidebarContent()}
           </aside>
@@ -1656,236 +1901,238 @@ function AdminDashboard({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col" data-admin-main="true">
-        {/* 3-Zone Sticky Top Header Bar */}
-        <header className="sticky top-0 z-20 border-b border-[#1E293B] bg-[#0E1623]/95 backdrop-blur px-4 sm:px-7 py-3 flex flex-wrap items-center justify-between gap-3">
-          {/* Left: Mobile drawer + Breadcrumb */}
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden rounded-md border border-[#1E293B] p-1.5 text-slate-300 hover:text-white hover:bg-slate-800"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
+        {/* Mobile Compact Sticky Top Bar + Scrollable Quick Jump; Desktop 3-Zone Sticky Header */}
+        <header className="lg:sticky lg:top-0 lg:z-20 lg:border-b lg:border-[#1E293B] lg:bg-[#0E1623]/95 lg:backdrop-blur lg:px-7 lg:py-3 lg:flex lg:items-center lg:justify-between lg:gap-3">
+          <div className="sticky top-0 z-20 border-b border-[#1E293B] bg-[#0E1623]/95 backdrop-blur px-3 py-2 flex items-center justify-between gap-2 min-h-[52px] lg:contents">
+            {/* Left: Mobile drawer + Breadcrumb */}
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-initial lg:order-1">
               <button
                 type="button"
-                onClick={() => navigateSection("overview")}
-                className="text-slate-400 hover:text-white transition-colors hidden sm:inline whitespace-nowrap"
+                onClick={() => setMobileNavOpen(true)}
+                className="lg:hidden rounded-md border border-[#1E293B] h-9 w-9 flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800 shrink-0"
+                aria-label="Open navigation menu"
               >
-                Admin
+                <Menu className="h-4 w-4" />
               </button>
-              <span className="text-slate-600 hidden sm:inline">/</span>
+              <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm min-w-0">
+                <button
+                  type="button"
+                  onClick={() => navigateSection("overview")}
+                  className="text-slate-400 hover:text-white transition-colors hidden sm:inline whitespace-nowrap"
+                >
+                  Admin
+                </button>
+                <span className="text-slate-600 hidden sm:inline">/</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeSection === "users" && selectedClientId !== null) {
+                      setSelectedClientId(null);
+                    }
+                  }}
+                  className={`font-semibold truncate ${
+                    activeSection === "users" && selectedClientId !== null
+                      ? "text-slate-300 hover:text-white"
+                      : "text-white"
+                  }`}
+                >
+                  {sectionLabels[activeSection]}
+                </button>
+                {activeSection === "users" && selectedClientId !== null && (
+                  <>
+                    <span className="text-slate-600 shrink-0">/</span>
+                    <span className="text-emerald-300 font-medium truncate">
+                      {selectedClientSummary
+                        ? `${selectedClientSummary.name}${selectedClientSummary.clientRef ? ` (${selectedClientSummary.clientRef})` : ""}`
+                        : `Client #${selectedClientId}`}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Quick Theme Switch + Platform posture + Settings + Refresh + Sign Out */}
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0 lg:order-3">
+              <div
+                className="hidden sm:inline-flex items-center gap-0.5 rounded-md border border-[#1E293B] bg-[#080D15] p-0.5"
+                role="group"
+                aria-label="Admin console theme"
+                data-testid="admin-theme-switcher"
+              >
+                <Palette className="w-3.5 h-3.5 text-slate-400 mx-1.5 shrink-0" />
+                {ADMIN_THEME_IDS.map((tid) => {
+                  const def = ADMIN_THEMES[tid];
+                  const active = preferences.theme === tid;
+                  return (
+                    <button
+                      key={tid}
+                      type="button"
+                      data-testid={`button-header-theme-${tid}`}
+                      onClick={() => {
+                        const next = { ...preferences, theme: tid };
+                        onUpdatePreferences(next);
+                        if (currentStaff) {
+                          void adminFetch("/api/admin/me/preferences", adminKey, {
+                            method: "PATCH",
+                            body: JSON.stringify({ theme: tid }),
+                          });
+                        }
+                      }}
+                      title={`${def.name} (${def.subtitle})`}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                        active ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full border border-white/40 shrink-0"
+                        style={{ backgroundColor: def.swatches.primary }}
+                      />
+                      <span className="hidden md:inline">
+                        {tid === "classical" ? "Classical" : tid === "emerald" ? "Emerald" : "Obsidian"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="hidden xl:flex items-center gap-1.5">
+                <select
+                  value={preferences.fontSize}
+                  onChange={(e) => {
+                    const fontSize = e.target.value as AdminFontSize;
+                    onUpdatePreferences({ ...preferences, fontSize });
+                    if (currentStaff) {
+                      void adminFetch("/api/admin/me/preferences", adminKey, {
+                        method: "PATCH",
+                        body: JSON.stringify({ fontSize }),
+                      });
+                    }
+                  }}
+                  aria-label="Admin console font size"
+                  data-testid="select-header-admin-fontsize"
+                  className="h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2 text-[11px] text-slate-200 focus:outline-none"
+                  title="Admin console font size"
+                >
+                  {ADMIN_FONT_SIZES.map((sz) => (
+                    <option key={sz} value={sz}>
+                      Text: {sz.charAt(0).toUpperCase() + sz.slice(1)}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={preferences.selectorStyle}
+                  onChange={(e) => {
+                    const selectorStyle = e.target.value as AdminSelectorStyle;
+                    onUpdatePreferences({ ...preferences, selectorStyle });
+                    if (currentStaff) {
+                      void adminFetch("/api/admin/me/preferences", adminKey, {
+                        method: "PATCH",
+                        body: JSON.stringify({ selectorStyle }),
+                      });
+                    }
+                  }}
+                  aria-label="Admin selector density"
+                  data-testid="select-header-admin-selector"
+                  className="h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2 text-[11px] text-slate-200 focus:outline-none"
+                  title="Selector & input density"
+                >
+                  {ADMIN_SELECTOR_STYLES.map((st) => (
+                    <option key={st} value={st}>
+                      Controls: {st.charAt(0).toUpperCase() + st.slice(1)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setArchiveModalOpen(true)}
+                data-testid="button-open-deleted-archive"
+                title="Restore recently deleted records"
+                className="h-9 sm:h-8 px-2 sm:px-2.5 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40 whitespace-nowrap shrink-0"
+              >
+                <ArchiveRestore className="w-3.5 h-3.5 md:mr-1.5 text-emerald-400" />
+                <span className="hidden md:inline">Restore Archive</span>
+              </Button>
               <button
                 type="button"
-                onClick={() => {
-                  if (activeSection === "users" && selectedClientId !== null) {
-                    setSelectedClientId(null);
-                  }
-                }}
-                className={`font-semibold truncate ${
-                  activeSection === "users" && selectedClientId !== null
-                    ? "text-slate-300 hover:text-white"
-                    : "text-white"
+                onClick={() => navigateSection("platform")}
+                className="hidden xl:flex items-center gap-2 rounded-md border border-[#1E293B] bg-[#080D15] px-2.5 h-8 text-xs text-slate-300 hover:border-emerald-500/40 transition-colors"
+                title="Open Platform & Client UI Controls"
+              >
+                <StatusLabel tone={platformSettings.maintenanceMode ? "red" : "emerald"}>
+                  {platformSettings.maintenanceMode ? "Maintenance On" : "Portal Live"}
+                </StatusLabel>
+              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigateSection("admin-settings")}
+                data-testid="button-admin-settings-shortcut"
+                title="Admin Settings & Themes"
+                className={`h-9 sm:h-8 px-2 sm:px-2.5 text-xs whitespace-nowrap shrink-0 ${
+                  activeSection === "admin-settings"
+                    ? "text-emerald-400 bg-emerald-500/10"
+                    : "text-slate-400 hover:text-white hover:bg-slate-800"
                 }`}
               >
-                {sectionLabels[activeSection]}
-              </button>
-              {activeSection === "users" && selectedClientId !== null && (
-                <>
-                  <span className="text-slate-600">/</span>
-                  <span className="text-emerald-300 font-medium truncate">
-                    {selectedClientSummary
-                      ? `${selectedClientSummary.name}${selectedClientSummary.clientRef ? ` (${selectedClientSummary.clientRef})` : ""}`
-                      : `Client #${selectedClientId}`}
-                  </span>
-                </>
-              )}
+                <Settings className="w-3.5 h-3.5 sm:mr-1.5" />
+                <span className="hidden sm:inline">Settings</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={isRefreshing}
+                onClick={() => void handleRefreshAll()}
+                data-testid="button-admin-refresh"
+                title={isRefreshing ? "Refreshing…" : "Refresh"}
+                className="text-slate-400 hover:text-white hover:bg-slate-800 h-9 sm:h-8 px-2 sm:px-2.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 sm:mr-1.5 ${isRefreshing ? "animate-spin text-emerald-400" : ""}`} />
+                <span className="hidden sm:inline">{isRefreshing ? "Refreshing…" : "Refresh"}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleSignOut}
+                title="Sign Out"
+                className="text-slate-400 hover:text-white hover:bg-slate-800 h-9 sm:h-8 px-2 sm:px-2.5 text-xs whitespace-nowrap shrink-0"
+                data-testid="button-admin-logout"
+              >
+                <LogOut className="w-3.5 h-3.5 sm:mr-1.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </Button>
             </div>
           </div>
 
-          {/* Center: Global Quick Client Jump */}
-          <div className="flex items-center gap-2 flex-1 max-w-xs min-w-[200px]">
-            <label htmlFor="quick-client-jump" className="sr-only">
-              Jump directly to client control center
-            </label>
-            <select
-              id="quick-client-jump"
-              data-testid="select-quick-client-jump"
-              value={selectedClientId ? String(selectedClientId) : ""}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                if (val > 0) openClientProfile(val);
-              }}
-              className="w-full h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500/60"
-            >
-              <option value="">Quick jump to client…</option>
-              {(Array.isArray(allUsers) ? allUsers : []).map((u: any) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} {u.clientRef ? `(${u.clientRef})` : `#${u.id}`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Right: Quick Theme Switch + Platform posture + Settings + Refresh + Sign Out */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              className="hidden sm:inline-flex items-center gap-0.5 rounded-md border border-[#1E293B] bg-[#080D15] p-0.5"
-              role="group"
-              aria-label="Admin console theme"
-              data-testid="admin-theme-switcher"
-            >
-              <Palette className="w-3.5 h-3.5 text-slate-400 mx-1.5 shrink-0" />
-              {ADMIN_THEME_IDS.map((tid) => {
-                const def = ADMIN_THEMES[tid];
-                const active = preferences.theme === tid;
-                return (
-                  <button
-                    key={tid}
-                    type="button"
-                    data-testid={`button-header-theme-${tid}`}
-                    onClick={() => {
-                      const next = { ...preferences, theme: tid };
-                      onUpdatePreferences(next);
-                      if (currentStaff) {
-                        void adminFetch("/api/admin/me/preferences", adminKey, {
-                          method: "PATCH",
-                          body: JSON.stringify({ theme: tid }),
-                        });
-                      }
-                    }}
-                    title={`${def.name} (${def.subtitle})`}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                      active ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full border border-white/40 shrink-0"
-                      style={{ backgroundColor: def.swatches.primary }}
-                    />
-                    <span className="hidden md:inline">
-                      {tid === "classical" ? "Classical" : tid === "emerald" ? "Emerald" : "Obsidian"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="hidden xl:flex items-center gap-1.5">
+          {/* Center / Mobile Quick Jump Sub-bar */}
+          <div className="px-3 py-2 border-b border-[#1E293B] bg-[#0B121D] lg:contents">
+            <div className="flex items-center gap-2 w-full lg:flex-1 lg:max-w-xs lg:min-w-[200px] lg:order-2">
+              <label htmlFor="quick-client-jump" className="sr-only">
+                Jump directly to client control center
+              </label>
               <select
-                value={preferences.fontSize}
+                id="quick-client-jump"
+                data-testid="select-quick-client-jump"
+                value={selectedClientId ? String(selectedClientId) : ""}
                 onChange={(e) => {
-                  const fontSize = e.target.value as AdminFontSize;
-                  onUpdatePreferences({ ...preferences, fontSize });
-                  if (currentStaff) {
-                    void adminFetch("/api/admin/me/preferences", adminKey, {
-                      method: "PATCH",
-                      body: JSON.stringify({ fontSize }),
-                    });
-                  }
+                  const val = Number(e.target.value);
+                  if (val > 0) openClientProfile(val);
                 }}
-                aria-label="Admin console font size"
-                data-testid="select-header-admin-fontsize"
-                className="h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2 text-[11px] text-slate-200 focus:outline-none"
-                title="Admin console font size"
+                className="w-full h-9 lg:h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500/60"
               >
-                {ADMIN_FONT_SIZES.map((sz) => (
-                  <option key={sz} value={sz}>
-                    Text: {sz.charAt(0).toUpperCase() + sz.slice(1)}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={preferences.selectorStyle}
-                onChange={(e) => {
-                  const selectorStyle = e.target.value as AdminSelectorStyle;
-                  onUpdatePreferences({ ...preferences, selectorStyle });
-                  if (currentStaff) {
-                    void adminFetch("/api/admin/me/preferences", adminKey, {
-                      method: "PATCH",
-                      body: JSON.stringify({ selectorStyle }),
-                    });
-                  }
-                }}
-                aria-label="Admin selector density"
-                data-testid="select-header-admin-selector"
-                className="h-8 rounded-md border border-[#1E293B] bg-[#080D15] px-2 text-[11px] text-slate-200 focus:outline-none"
-                title="Selector & input density"
-              >
-                {ADMIN_SELECTOR_STYLES.map((st) => (
-                  <option key={st} value={st}>
-                    Controls: {st.charAt(0).toUpperCase() + st.slice(1)}
+                <option value="">Quick jump to client…</option>
+                {(Array.isArray(allUsers) ? allUsers : []).map((u: any) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} {u.clientRef ? `(${u.clientRef})` : `#${u.id}`}
                   </option>
                 ))}
               </select>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setArchiveModalOpen(true)}
-              data-testid="button-open-deleted-archive"
-              title="Restore recently deleted records"
-              className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40 whitespace-nowrap shrink-0"
-            >
-              <ArchiveRestore className="w-3.5 h-3.5 sm:mr-1.5 text-emerald-400" />
-              <span className="hidden md:inline">Restore Archive</span>
-            </Button>
-            <button
-              type="button"
-              onClick={() => navigateSection("platform")}
-              className="hidden xl:flex items-center gap-2 rounded-md border border-[#1E293B] bg-[#080D15] px-2.5 h-8 text-xs text-slate-300 hover:border-emerald-500/40 transition-colors"
-              title="Open Platform & Client UI Controls"
-            >
-              <StatusLabel tone={platformSettings.maintenanceMode ? "red" : "emerald"}>
-                {platformSettings.maintenanceMode ? "Maintenance On" : "Portal Live"}
-              </StatusLabel>
-            </button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => navigateSection("admin-settings")}
-              data-testid="button-admin-settings-shortcut"
-              title="Admin Settings & Themes"
-              className={`h-8 text-xs whitespace-nowrap shrink-0 ${
-                activeSection === "admin-settings"
-                  ? "text-emerald-400 bg-emerald-500/10"
-                  : "text-slate-400 hover:text-white hover:bg-slate-800"
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5 sm:mr-1.5" />
-              <span className="hidden sm:inline">Settings</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                void refetchStats();
-                void refetchUsers();
-                void refetchApps();
-                void refetchAccountRequests();
-                void refetchPlatformSettings();
-              }}
-              className="text-slate-400 hover:text-white hover:bg-slate-800 h-8 text-xs whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-              Refresh
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleSignOut}
-              className="text-slate-400 hover:text-white hover:bg-slate-800 h-8 text-xs whitespace-nowrap shrink-0"
-              data-testid="button-admin-logout"
-            >
-              <LogOut className="w-3.5 h-3.5 mr-1.5" />
-              Sign Out
-            </Button>
           </div>
         </header>
 
         {/* Main Workspace Container */}
-        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-6">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-6 space-y-4 sm:space-y-6">
           {legacyKeyMode && !currentStaff && (
             <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
@@ -2224,35 +2471,35 @@ function AdminDashboard({
               : [];
 
             return (
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               {/* Instant Global Kill-Switches Bar */}
-              <div className="rounded-xl border border-[#1E293B] bg-[#0E1623] p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="rounded-xl border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <h2 className="text-sm font-semibold text-white">Command Center — Live Platform Controls</h2>
                     <p className="text-xs text-slate-400">Toggle global client portal services in real time across every active session.</p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0 w-full sm:w-auto">
                     <Button
                       size="sm"
                       variant="outline"
                       onClick={() => navigateSection("platform")}
-                      className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40"
+                      className="h-9 sm:h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:border-emerald-500/40"
                     >
-                      <Sliders className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
-                      Full Platform Studio
+                      <Sliders className="w-3.5 h-3.5 mr-1.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">Platform Studio</span>
                     </Button>
                     <Button
                       size="sm"
                       onClick={() => { setActiveSection("users"); setCreateClientDialogOpen(true); }}
-                      className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+                      className="h-9 sm:h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
                     >
-                      <Plus className="w-3.5 h-3.5 mr-1" />
+                      <Plus className="w-3.5 h-3.5 mr-1 shrink-0" />
                       New Client
                     </Button>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2 sm:gap-2.5 text-xs">
                   {(
                     [
                       { key: "maintenanceMode" as const, label: "Maintenance Lock", invertTone: true },
@@ -2288,7 +2535,7 @@ function AdminDashboard({
               </div>
 
               {/* Top Operations & Risk KPI Strip (6 Multi-Colored Cards) */}
-              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5 sm:gap-3">
                 {[
                   {
                     label: "Total Clients",
@@ -2341,25 +2588,25 @@ function AdminDashboard({
                 ].map(metric => {
                   const Icon = metric.icon;
                   return (
-                    <div key={metric.label} className={`rounded-lg border border-[#1E293B] bg-[#0E1623] p-4 ${metric.borderAccent}`}>
-                      <div className="flex items-center justify-between text-slate-400">
-                        <span className="text-[11px] font-medium uppercase tracking-wider">{metric.label}</span>
-                        <Icon className={`h-4 w-4 ${metric.iconTone}`} />
+                    <div key={metric.label} className={`rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4 ${metric.borderAccent}`}>
+                      <div className="flex items-center justify-between gap-1 text-slate-400">
+                        <span className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider truncate">{metric.label}</span>
+                        <Icon className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 ${metric.iconTone}`} />
                       </div>
-                      <p className={`mt-2 font-mono text-xl font-semibold tabular-nums ${metric.tone}`}>{metric.value}</p>
+                      <p className={`mt-1.5 sm:mt-2 font-mono text-lg sm:text-xl font-semibold tabular-nums truncate ${metric.tone}`}>{metric.value}</p>
                     </div>
                   );
                 })}
               </div>
 
               {/* Client Risk & Operational Triage Shortcuts */}
-              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                 <div className="flex items-center gap-2 text-xs">
                   <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
                   <span className="font-semibold text-white">Client Risk &amp; Onboarding Triage</span>
                   <span className="text-slate-400 hidden sm:inline">— jump straight to filtered client cohorts:</span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 text-xs w-full sm:w-auto">
                   {(
                     [
                       { id: "frozen" as const, label: "Frozen", count: frozenClientsCount, cls: "border-sky-500/40 bg-sky-950/20 text-sky-300 hover:bg-sky-900/30" },
@@ -2377,9 +2624,9 @@ function AdminDashboard({
                         navigateSection("users");
                       }}
                       data-testid={`triage-shortcut-${pill.id}`}
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${pill.cls}`}
+                      className={`inline-flex items-center justify-between sm:justify-start gap-1.5 rounded-md border px-2.5 py-2 sm:py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${pill.cls}`}
                     >
-                      <span>{pill.label}</span>
+                      <span className="truncate">{pill.label}</span>
                       <span className="font-mono font-semibold tabular-nums">{pill.count}</span>
                     </button>
                   ))}
@@ -2387,9 +2634,9 @@ function AdminDashboard({
               </div>
 
               {/* Unified Pending Approvals Queue + Summary Breakdown */}
-              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-                <div className="xl:col-span-2 rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 sm:gap-6">
+                <div className="xl:col-span-2 rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <h2 className="text-sm font-semibold text-white">Unified Pending Approvals Queue</h2>
                       <p className="text-xs text-slate-400">Review KYC profiles, onboarding applications, account openings, beneficiaries, and institutional rollovers directly.</p>
@@ -2410,26 +2657,26 @@ function AdminDashboard({
                   ) : (
                     <div className="divide-y divide-[#1E293B] text-xs max-h-[380px] overflow-y-auto pr-1">
                       {pendingKycItems.slice(0, 6).map((k: any) => (
-                        <div key={`kyc-${k.userId}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div key={`kyc-${k.userId}`} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="min-w-0">
                             <span className="text-amber-300 font-medium mr-2">[KYC]</span>
                             <span className="text-white font-medium">{k.userName || k.legalFullName || `Client #${k.userId}`}</span>
                             <span className="text-slate-400 ml-2">· {k.status} ({k.documentCount ?? 0} docs)</span>
                           </div>
-                          <Button size="sm" variant="outline" className="h-7 text-[11px] border-[#1E293B] text-slate-200" onClick={() => openClientProfile(k.userId)}>
+                          <Button size="sm" variant="outline" className="h-8 sm:h-7 text-[11px] border-[#1E293B] text-slate-200 w-full sm:w-auto" onClick={() => openClientProfile(k.userId)}>
                             Review KYC
                           </Button>
                         </div>
                       ))}
 
                       {pendingAppItems.slice(0, 6).map((a: any) => (
-                        <div key={`app-${a.id}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div key={`app-${a.id}`} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="min-w-0">
                             <span className="text-sky-300 font-medium mr-2">[Application]</span>
                             <span className="text-white font-medium">{a.fullName}</span>
-                            <span className="text-slate-400 ml-2">· {a.email}</span>
+                            <span className="text-slate-400 ml-2 break-all sm:break-normal">· {a.email}</span>
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 w-full sm:w-auto">
                             <Button
                               size="sm"
                               disabled={approveAppMutation.isPending}
@@ -2546,7 +2793,7 @@ function AdminDashboard({
                 </div>
 
                 {/* Department Navigation Breakdown */}
-                <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-5 space-y-4">
+                <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
                   <h2 className="text-sm font-semibold text-white">Department Queues</h2>
                   <div className="divide-y divide-[#1E293B] text-xs">
                     {[
@@ -2578,7 +2825,7 @@ function AdminDashboard({
 
               {/* Quick Client Directory */}
               <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between gap-3">
+                <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#1E293B] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <h2 className="text-sm font-semibold text-white">Recent Clients &amp; References</h2>
                     <p className="text-xs text-slate-400">Open any client&apos;s 8-tab Control Center to configure feature locks, extra sign-in verification, cards, or KYC.</p>
@@ -2587,12 +2834,77 @@ function AdminDashboard({
                     size="sm"
                     variant="outline"
                     onClick={() => navigateSection("users")}
-                    className="h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    className="h-9 sm:h-8 text-xs border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 w-full sm:w-auto"
                   >
                     All Clients ({usersList.length})
                   </Button>
                 </div>
-                <div className="overflow-x-auto">
+
+                {/* Mobile Card Stack */}
+                <div className="md:hidden divide-y divide-[#1E293B] text-xs">
+                  {usersList.length === 0 ? (
+                    <div className="px-4 py-8 text-center text-slate-400">
+                      No registered clients yet. Click &quot;New Client&quot; above to add one directly.
+                    </div>
+                  ) : (
+                    usersList.slice(0, 8).map((u: any) => (
+                      <div key={u.id} className="p-3.5 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => openClientProfile(u.id)}
+                              className="text-left text-sm font-semibold text-white hover:text-emerald-300 truncate block max-w-full"
+                            >
+                              {u.name}
+                            </button>
+                            <p className="text-[11px] text-slate-400 truncate">{u.email}</p>
+                            <span className="font-mono text-[11px] text-emerald-300">{u.clientRef || "Unassigned"}</span>
+                          </div>
+                          <div className="text-right shrink-0 space-y-1">
+                            <p className="font-mono font-semibold tabular-nums text-white text-sm">
+                              {formatBalance(u.totalBalance ?? 0, clientBalanceCurrency(u))}
+                            </p>
+                            <div>
+                              {u.accountFrozen ? (
+                                <StatusLabel tone="sky">Frozen</StatusLabel>
+                              ) : u.loginRestricted ? (
+                                <StatusLabel tone="red">Restricted</StatusLabel>
+                              ) : (
+                                <StatusLabel tone="emerald">Active</StatusLabel>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setNotifyTargetUserId(u.id);
+                              setNotifyDefaultTab("chat");
+                              setSelectedClientId(null);
+                              setActiveSection("notifications");
+                            }}
+                            className="h-8 text-xs border-sky-500/35 bg-sky-950/20 text-sky-300 hover:text-sky-200"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5 mr-1.5" /> Chat
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => openClientProfile(u.id)}
+                            className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+                          >
+                            Control Center <ChevronRight className="ml-1 h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-[#1E293B] bg-[#080D15] text-[11px] uppercase tracking-wider text-slate-400">
                       <tr>
@@ -2850,8 +3162,8 @@ function AdminDashboard({
               )}
 
               {/* Search, Filter & Create Toolbar */}
-              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="relative flex-1 max-w-md">
+              <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="relative flex-1 w-full lg:max-w-md">
                   <label htmlFor="admin-client-search" className="sr-only">
                     Search clients by name, Client Reference, email, or ID
                   </label>
@@ -2861,13 +3173,13 @@ function AdminDashboard({
                     name="clientSearch"
                     value={clientSearch}
                     onChange={e => setClientSearch(e.target.value)}
-                    placeholder="Search by Client Ref (VW-...), name, email, or phone…"
-                    className="pl-9 bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                    placeholder="Search Client Ref, name, email, or phone…"
+                    className="pl-9 bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm h-9"
                     data-testid="input-admin-client-search"
                   />
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
                     {(
                       [
                         { id: "all", label: "All" },
@@ -2883,7 +3195,7 @@ function AdminDashboard({
                         key={filter.id}
                         type="button"
                         onClick={() => setClientStatusFilter(filter.id)}
-                        className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors whitespace-nowrap ${
+                        className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
                           clientStatusFilter === filter.id
                             ? "bg-emerald-500/15 border-emerald-500/40 text-white"
                             : "bg-[#080D15] border-[#1E293B] text-slate-400 hover:text-slate-200"
@@ -2896,7 +3208,7 @@ function AdminDashboard({
                   <Button
                     size="sm"
                     onClick={() => setCreateClientDialogOpen(true)}
-                    className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white whitespace-nowrap shrink-0"
+                    className="h-9 sm:h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white whitespace-nowrap shrink-0 w-full sm:w-auto"
                     data-testid="button-open-create-client"
                   >
                     <UserPlus className="w-3.5 h-3.5 mr-1.5" />
@@ -2907,7 +3219,7 @@ function AdminDashboard({
 
               {/* Client Table / Directory */}
               <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-[#1E293B] flex items-center justify-between">
+                <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#1E293B] flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                   <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                     <Users className="w-4 h-4 text-emerald-400" />
                     Registered Clients ({filteredUsers.length})
@@ -2952,7 +3264,7 @@ function AdminDashboard({
                     {filteredUsers.map((u: any) => (
                       <div
                         key={u.id}
-                        className={`p-4 transition-colors hover:bg-slate-800/25 ${
+                        className={`p-3.5 sm:p-4 transition-colors hover:bg-slate-800/25 ${
                           u.accountFrozen ? "bg-sky-950/15" : u.loginRestricted ? "bg-rose-950/10" : ""
                         }`}
                         data-testid={`user-row-${u.id}`}
@@ -3040,11 +3352,11 @@ function AdminDashboard({
                             )}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full xl:w-auto">
                             <Button
                               size="sm"
                               onClick={() => openClientProfile(u.id)}
-                              className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs whitespace-nowrap shrink-0"
+                              className="h-9 sm:h-8 col-span-2 sm:col-span-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs whitespace-nowrap shrink-0"
                               data-testid={`button-view-profile-${u.id}`}
                             >
                               Full Profile
@@ -3055,19 +3367,19 @@ function AdminDashboard({
                               variant="outline"
                               disabled={directoryResetMutation.isPending}
                               onClick={() => directoryResetMutation.mutate(u.id)}
-                              className="h-8 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 text-xs whitespace-nowrap shrink-0"
+                              className="h-9 sm:h-8 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 text-xs whitespace-nowrap shrink-0"
                               data-testid={`button-reset-link-${u.id}`}
                             >
-                              <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-                              Reset Password Link
+                              <KeyRound className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">Reset Link</span>
                             </Button>
                             <Button
                               size="sm"
                               variant="outline"
-                              className="h-8 border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
+                              className="h-9 sm:h-8 border-[#1E293B] bg-[#080D15] text-slate-200 hover:bg-slate-800 text-xs whitespace-nowrap shrink-0"
                               onClick={() => setCurrencyClient(u)}
                             >
-                              Display &amp; Accounts
+                              <span className="truncate">Display &amp; Accts</span>
                             </Button>
                             <Button
                               size="sm"
@@ -3081,7 +3393,7 @@ function AdminDashboard({
                                   setFreezeReason("");
                                 }
                               }}
-                              className="h-8 border-sky-500/40 text-sky-300 hover:bg-sky-500/10 text-xs whitespace-nowrap shrink-0"
+                              className="h-9 sm:h-8 border-sky-500/40 text-sky-300 hover:bg-sky-500/10 text-xs whitespace-nowrap shrink-0"
                             >
                               {u.accountFrozen ? <Unlock className="mr-1.5 h-3.5 w-3.5" /> : <Snowflake className="mr-1.5 h-3.5 w-3.5" />}
                               {u.accountFrozen ? "Unfreeze" : "Freeze"}
@@ -3095,7 +3407,7 @@ function AdminDashboard({
                                 setSelectedClientId(null);
                                 setActiveSection("notifications");
                               }}
-                              className="h-8 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/10 text-xs whitespace-nowrap shrink-0"
+                              className="h-9 sm:h-8 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/10 text-xs whitespace-nowrap shrink-0"
                             >
                               <MessageSquare className="mr-1.5 h-3.5 w-3.5" />
                               Chat
@@ -3104,7 +3416,7 @@ function AdminDashboard({
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="h-8 border-amber-500/40 text-amber-300 hover:bg-amber-500/10 text-xs whitespace-nowrap shrink-0"
+                                className="h-9 sm:h-8 border-amber-500/40 text-amber-300 hover:bg-amber-500/10 text-xs whitespace-nowrap shrink-0"
                                 data-testid={`debt-notice-admin-${u.id}`}
                                 onClick={() => setDebtNoticeClient(u)}
                               >
@@ -3114,7 +3426,7 @@ function AdminDashboard({
                             <Button
                               size="sm"
                               variant="outline"
-                              className="h-8 border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs whitespace-nowrap shrink-0"
+                              className="h-9 sm:h-8 border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs whitespace-nowrap shrink-0"
                               data-testid={`button-delete-user-${u.id}`}
                               onClick={() =>
                                 setDeleteTarget({
@@ -3140,16 +3452,16 @@ function AdminDashboard({
           {/* ── VIEW 3: ACCOUNT APPLICATIONS ── */}
           {activeSection === "applications" && (
             <div className="rounded-xl border border-[#1E293B] bg-[#0E1623]">
-              <div className="px-5 py-4 border-b border-[#1E293B] flex items-center justify-between">
+              <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[#1E293B] flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                   <FileText className="w-4 h-4 text-emerald-400" />
                   Account Applications
                 </h2>
-                <Button size="sm" variant="ghost" onClick={() => refetchApps()} className="text-slate-400 hover:text-white h-8">
-                  <RefreshCw className="w-3.5 h-3.5" />
+                <Button size="sm" variant="ghost" onClick={() => void refetchApps()} className="text-slate-400 hover:text-white h-8" title="Refresh applications">
+                  <RefreshCw className={`w-3.5 h-3.5 ${appsFetching ? "animate-spin text-emerald-400" : ""}`} />
                 </Button>
               </div>
-              <div className="p-5">
+              <div className="p-3.5 sm:p-5">
                 {activationResult && (
                   <div className="mb-5 rounded-lg border border-emerald-500/35 bg-emerald-950/25 p-4" data-testid="application-activation-result">
                     <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
@@ -3383,17 +3695,17 @@ function AdminDashboard({
               </ShadDialog>
 
               <div className="rounded-xl border border-[#1E293B] bg-[#0E1623]">
-                <div className="px-5 py-4 border-b border-[#1E293B] flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <FolderPlus className="w-4 h-4 text-emerald-400" />
-                    <h2 className="text-sm font-semibold text-white">Client Account Opening Requests</h2>
+                <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[#1E293B] flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <FolderPlus className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <h2 className="text-sm font-semibold text-white truncate">Client Account Opening Requests</h2>
                     {pendingAccountReqCount > 0 && <StatusLabel tone="amber">{pendingAccountReqCount} pending</StatusLabel>}
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => refetchAccountRequests()} className="text-slate-400 hover:text-white h-8">
-                    <RefreshCw className="w-3.5 h-3.5" />
+                  <Button size="sm" variant="ghost" onClick={() => void refetchAccountRequests()} className="text-slate-400 hover:text-white h-8 shrink-0" title="Refresh account requests">
+                    <RefreshCw className={`w-3.5 h-3.5 ${accountRequestsFetching ? "animate-spin text-emerald-400" : ""}`} />
                   </Button>
                 </div>
-                <div className="p-5">
+                <div className="p-3.5 sm:p-5">
                   {accountRequestsLoading ? (
                     <div className="flex items-center justify-center py-12 text-slate-400 text-sm">
                       <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading account requests…
@@ -3491,12 +3803,12 @@ function AdminDashboard({
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
                               {reqItem.status === "pending" && (
                                 <>
                                   <Button
                                     size="sm"
-                                    className="h-8 text-xs bg-emerald-600 hover:bg-emerald-500 text-white gap-1 whitespace-nowrap shrink-0"
+                                    className="h-9 sm:h-8 col-span-2 sm:col-span-1 text-xs bg-emerald-600 hover:bg-emerald-500 text-white gap-1 whitespace-nowrap shrink-0"
                                     disabled={approveAccountRequestMutation.isPending || rejectAccountRequestMutation.isPending}
                                     onClick={() => {
                                       setApproveAccountReqForm({
@@ -3508,12 +3820,12 @@ function AdminDashboard({
                                     data-testid={`button-approve-account-request-${reqItem.id}`}
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Approve &amp; Open Account
+                                    Approve &amp; Open
                                   </Button>
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    className="h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
+                                    className="h-9 sm:h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
                                     disabled={approveAccountRequestMutation.isPending || rejectAccountRequestMutation.isPending}
                                     onClick={() => {
                                       setRejectAccountReqNotes("");
@@ -3529,7 +3841,7 @@ function AdminDashboard({
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
+                                className="h-9 sm:h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 whitespace-nowrap shrink-0"
                                 data-testid={`button-delete-account-request-${reqItem.id}`}
                                 onClick={() =>
                                   setDeleteTarget({
@@ -3614,11 +3926,11 @@ function AdminDashboard({
           {/* ── VIEW 5: INSTITUTIONAL TRANSFERS ── */}
           {activeSection === "inst-transfers" && (
             <div className="rounded-xl border border-[#1E293B] bg-[#0E1623]">
-              <div className="px-5 py-4 border-b border-[#1E293B] flex items-center gap-2">
+              <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[#1E293B] flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-emerald-400" />
                 <h2 className="text-sm font-semibold text-white">Institutional Transfer Requests</h2>
               </div>
-              <div className="p-5">
+              <div className="p-3.5 sm:p-5">
                 {instLoading ? (
                   <div className="flex items-center justify-center py-12 text-slate-400">
                     <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading…
@@ -3631,7 +3943,7 @@ function AdminDashboard({
                 ) : (
                   <>
                     <ShadDialog open={!!monitorDialog} onOpenChange={o => { if (!o) setMonitorDialog(null); }}>
-                      <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white max-w-lg">
+                      <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white max-w-lg max-h-[90vh] overflow-y-auto">
                         <ShadDialogHeader>
                           <ShadDialogTitle className="flex items-center gap-2 text-white">
                             <Activity className="w-4 h-4 text-emerald-400" />
@@ -3658,7 +3970,17 @@ function AdminDashboard({
                                 <button
                                   key={opt.value}
                                   type="button"
-                                  onClick={() => setMonitorForm(f => ({ ...f, status: opt.value }))}
+                                  onClick={() =>
+                                    setMonitorForm(f => {
+                                      const draft = computeMonitorNotificationDraft(monitorDialog?.transfer, opt.value, f.adminNotes);
+                                      return {
+                                        ...f,
+                                        status: opt.value,
+                                        messageEdited: false,
+                                        ...draft,
+                                      };
+                                    })
+                                  }
                                   className={`text-left rounded-lg border p-3 transition-all ${
                                     monitorForm.status === opt.value
                                       ? `${opt.color} bg-white/5`
@@ -3687,6 +4009,43 @@ function AdminDashboard({
                             </div>
                           )}
 
+                          {monitorForm.status === "rejected" && (
+                            <div className="space-y-1.5">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                                Quick Decline Presets
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {TRANSFER_DECLINE_REASON_PRESETS.map((preset) => {
+                                  const selected = monitorForm.adminNotes.trim() === preset;
+                                  return (
+                                    <button
+                                      key={preset}
+                                      type="button"
+                                      onClick={() =>
+                                        setMonitorForm(f => {
+                                          const draft = computeMonitorNotificationDraft(monitorDialog?.transfer, f.status, preset);
+                                          return {
+                                            ...f,
+                                            adminNotes: preset,
+                                            messageEdited: false,
+                                            ...draft,
+                                          };
+                                        })
+                                      }
+                                      className={`text-[11px] px-2.5 py-1 rounded border text-left transition-colors ${
+                                        selected
+                                          ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                                          : "border-slate-700 bg-[#080D15] text-slate-200 hover:border-amber-500/60 hover:text-amber-200"
+                                      }`}
+                                    >
+                                      {preset}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
                               <label htmlFor="monitor-advisor-note" className="text-xs uppercase tracking-widest text-slate-400 font-semibold">
@@ -3695,7 +4054,14 @@ function AdminDashboard({
                               {monitorForm.adminNotes && (
                                 <button
                                   type="button"
-                                  onClick={() => setMonitorForm(f => ({ ...f, adminNotes: "" }))}
+                                  onClick={() =>
+                                    setMonitorForm(f => {
+                                      const draft = !f.messageEdited
+                                        ? computeMonitorNotificationDraft(monitorDialog?.transfer, f.status, "")
+                                        : {};
+                                      return { ...f, adminNotes: "", ...draft };
+                                    })
+                                  }
                                   className="text-[11px] text-slate-500 hover:text-rose-400 underline"
                                 >
                                   Clear
@@ -3705,11 +4071,100 @@ function AdminDashboard({
                             <Textarea
                               id="monitor-advisor-note"
                               value={monitorForm.adminNotes}
-                              onChange={e => setMonitorForm(f => ({ ...f, adminNotes: e.target.value }))}
+                              onChange={e => {
+                                const next = e.target.value;
+                                setMonitorForm(f => {
+                                  const draft = !f.messageEdited
+                                    ? computeMonitorNotificationDraft(monitorDialog?.transfer, f.status, next)
+                                    : {};
+                                  return { ...f, adminNotes: next, ...draft };
+                                });
+                              }}
                               placeholder="Optional — leave blank if no special message."
                               className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 resize-none min-h-[80px]"
                             />
                           </div>
+
+                          {["approved", "completed", "rejected"].includes(monitorForm.status) && (
+                            <div className="rounded-lg border border-[#1E293B] bg-[#080D15]/80 p-3 space-y-3 text-xs">
+                              <label className="flex items-center gap-2 text-slate-200 cursor-pointer font-medium">
+                                <input
+                                  type="checkbox"
+                                  checked={monitorForm.notifyClient}
+                                  onChange={e => setMonitorForm(f => ({ ...f, notifyClient: e.target.checked }))}
+                                />
+                                <span>Notify client with IT-{monitorDialog?.transfer?.id} transfer details</span>
+                              </label>
+                              {monitorForm.notifyClient && (
+                                <div className="space-y-2.5 pt-1">
+                                  <div className="flex flex-wrap gap-3">
+                                    {WIRE_CHANNEL_OPTIONS.map((ch) => (
+                                      <label key={ch.value} className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={monitorForm.channels.includes(ch.value)}
+                                          onChange={() =>
+                                            setMonitorForm(f => ({
+                                              ...f,
+                                              channels: f.channels.includes(ch.value)
+                                                ? f.channels.filter(c => c !== ch.value)
+                                                : [...f.channels, ch.value],
+                                            }))
+                                          }
+                                        />
+                                        <span>{ch.label}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                      Notification Subject <span className="text-slate-500 font-normal">(auto-updated by status/reason)</span>
+                                    </label>
+                                    <Input
+                                      value={monitorForm.notificationSubject}
+                                      onChange={e => setMonitorForm(f => ({ ...f, notificationSubject: e.target.value }))}
+                                      placeholder="Auto-generated transfer subject"
+                                      className="h-8 bg-[#0E1623] border-[#1E293B] text-white text-xs"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                        Client-Facing Message <span className="text-amber-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                                      </label>
+                                      {monitorForm.messageEdited && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setMonitorForm(f => ({
+                                              ...f,
+                                              messageEdited: false,
+                                              ...computeMonitorNotificationDraft(monitorDialog?.transfer, f.status, f.adminNotes),
+                                            }))
+                                          }
+                                          className="text-[11px] text-amber-300 hover:underline"
+                                        >
+                                          Reset to Auto-Message
+                                        </button>
+                                      )}
+                                    </div>
+                                    <Textarea
+                                      value={monitorForm.clientMessage}
+                                      onChange={e =>
+                                        setMonitorForm(f => ({
+                                          ...f,
+                                          clientMessage: e.target.value,
+                                          messageEdited: true,
+                                        }))
+                                      }
+                                      placeholder="Select a preset or reason above to auto-generate message with transfer details..."
+                                      className="bg-[#0E1623] border-[#1E293B] text-white min-h-[120px] text-xs font-mono"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         <ShadDialogFooter>
@@ -3718,7 +4173,7 @@ function AdminDashboard({
                           </Button>
                           <Button
                             className="bg-emerald-600 hover:bg-emerald-500 text-white"
-                            disabled={updateInstMonitorMutation.isPending}
+                            disabled={updateInstMonitorMutation.isPending || (monitorForm.notifyClient && ["approved", "completed", "rejected"].includes(monitorForm.status) && monitorForm.channels.length === 0)}
                             onClick={() => {
                               updateInstMonitorMutation.mutate(
                                 {
@@ -3726,6 +4181,10 @@ function AdminDashboard({
                                   status: monitorForm.status,
                                   estimatedCompletionDate: monitorForm.estimatedCompletionDate || undefined,
                                   adminNotes: monitorForm.adminNotes,
+                                  notifyClient: monitorForm.notifyClient,
+                                  channels: monitorForm.channels,
+                                  clientMessage: monitorForm.clientMessage.trim() || undefined,
+                                  notificationSubject: monitorForm.notificationSubject.trim() || undefined,
                                 },
                                 { onSuccess: () => setMonitorDialog(null) },
                               );
@@ -3784,12 +4243,12 @@ function AdminDashboard({
                         return (
                           <div
                             key={t.id}
-                            className="rounded-lg bg-[#080D15]/70 border border-[#1E293B] p-4"
+                            className="rounded-lg bg-[#080D15]/70 border border-[#1E293B] p-3.5 sm:p-4"
                             data-testid={`inst-transfer-admin-${t.id}`}
                           >
-                            <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+                            <div className="flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4">
                               <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-3 flex-wrap">
+                                <div className="flex items-center gap-2.5 flex-wrap">
                                   <Checkbox
                                     checked={selectedInstIds.includes(t.id)}
                                     onCheckedChange={(v) =>
@@ -3812,11 +4271,11 @@ function AdminDashboard({
                                   <p>Destination: {t.institutionCountry ? destinationCountryName(t.institutionCountry) : "Country not supplied"}</p>
                                   <p>
                                     Receiving account / portfolio ID:{" "}
-                                    <span className="font-mono">{t.institutionAccountNumber}</span>
+                                    <span className="font-mono break-all">{t.institutionAccountNumber}</span>
                                   </p>
                                   {t.destinationDetails && <p className="whitespace-pre-wrap text-slate-400">{t.destinationDetails}</p>}
                                 </div>
-                                <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1.5 text-xs text-slate-400">
+                                <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 mt-1.5 text-xs text-slate-400">
                                   <span>
                                     Client:{" "}
                                     <button
@@ -3828,7 +4287,7 @@ function AdminDashboard({
                                     </button>
                                   </span>
                                   {t.userClientRef && <span className="font-mono text-emerald-300">[{t.userClientRef}]</span>}
-                                  <span>{t.userEmail}</span>
+                                  <span className="break-all sm:break-normal">{t.userEmail}</span>
                                   <span className="font-mono">· Acct #{t.accountId ?? "Full"}</span>
                                   <span className="font-mono tabular-nums">· {new Date(t.createdAt).toLocaleDateString("en-CA")}</span>
                                 </div>
@@ -3845,19 +4304,25 @@ function AdminDashboard({
                                 )}
                                 {t.adminNotes && <p className="text-xs text-slate-500 mt-1 italic">Note: {t.adminNotes}</p>}
                               </div>
-                              <div className="flex flex-wrap gap-2 shrink-0">
+                              <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 shrink-0 w-full sm:w-auto">
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1.5 shrink-0 h-8 text-xs whitespace-nowrap"
+                                  className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1.5 shrink-0 h-9 sm:h-8 text-xs whitespace-nowrap"
                                   data-testid={`button-update-monitor-${t.id}`}
                                   onClick={() => {
+                                    const initialNotes = t.adminNotes || "";
+                                    const draft = computeMonitorNotificationDraft(t, t.status, initialNotes);
                                     setMonitorForm({
                                       status: t.status,
                                       estimatedCompletionDate: t.estimatedCompletionDate
                                         ? new Date(t.estimatedCompletionDate).toISOString().split("T")[0]
                                         : "",
-                                      adminNotes: t.adminNotes || "",
+                                      adminNotes: initialNotes,
+                                      notifyClient: true,
+                                      channels: ["in_app", "email"],
+                                      messageEdited: false,
+                                      ...draft,
                                     });
                                     setMonitorDialog({ transfer: t });
                                   }}
@@ -3868,7 +4333,7 @@ function AdminDashboard({
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 shrink-0 h-8 text-xs whitespace-nowrap"
+                                  className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 shrink-0 h-9 sm:h-8 text-xs whitespace-nowrap"
                                   data-testid={`button-delete-inst-transfer-${t.id}`}
                                   onClick={() =>
                                     setDeleteTarget({
@@ -3898,11 +4363,11 @@ function AdminDashboard({
           {activeSection === "wire" && (
             <div className="space-y-6">
               <ShadDialog open={!!wireDialog} onOpenChange={o => { if (!o) setWireDialog(null); }}>
-                <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white max-w-md">
+                <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white max-w-lg max-h-[90vh] overflow-y-auto">
                   <ShadDialogHeader>
                     <ShadDialogTitle className="flex items-center gap-2 text-white">
                       <ArrowLeftRight className="w-4 h-4 text-emerald-400" />
-                      Update Wire Transfer #{wireDialog?.txn?.id}
+                      Update Wire Transfer TXN-{wireDialog?.txn?.id}
                     </ShadDialogTitle>
                     <p className="text-slate-400 text-xs mt-1">
                       {wireDialog?.txn?.payeeName} · {wireDialog?.txn?.userName}
@@ -3920,7 +4385,17 @@ function AdminDashboard({
                           <button
                             key={opt.value}
                             type="button"
-                            onClick={() => setWireForm(f => ({ ...f, status: opt.value }))}
+                            onClick={() =>
+                              setWireForm(f => {
+                                const draft = computeWireNotificationDraft(wireDialog?.txn, opt.value, f.adminNotes);
+                                return {
+                                  ...f,
+                                  status: opt.value,
+                                  messageEdited: false,
+                                  ...draft,
+                                };
+                              })
+                            }
                             className={`rounded-lg border p-2.5 text-sm font-semibold transition-all ${
                               wireForm.status === opt.value
                                 ? `${opt.color} bg-white/5`
@@ -3932,18 +4407,142 @@ function AdminDashboard({
                         ))}
                       </div>
                     </div>
+                    {wireForm.status === "failed" && (
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300 block">
+                          Quick Decline Presets
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {TRANSFER_DECLINE_REASON_PRESETS.map((preset) => {
+                            const selected = wireForm.adminNotes.trim() === preset;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() =>
+                                  setWireForm(f => {
+                                    const draft = computeWireNotificationDraft(wireDialog?.txn, f.status, preset);
+                                    return {
+                                      ...f,
+                                      adminNotes: preset,
+                                      messageEdited: false,
+                                      ...draft,
+                                    };
+                                  })
+                                }
+                                className={`text-[11px] px-2.5 py-1 rounded border text-left transition-colors ${
+                                  selected
+                                    ? "border-amber-400 bg-amber-500/20 text-amber-100"
+                                    : "border-slate-700 bg-[#080D15] text-slate-200 hover:border-amber-500/60 hover:text-amber-200"
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="space-y-1.5">
                       <label htmlFor="wire-admin-note" className="text-xs uppercase tracking-widest text-slate-400 font-semibold block">
-                        Admin Note <span className="normal-case text-slate-500">(optional)</span>
+                        {wireForm.status === "failed" ? "Decline Reason / Note" : "Confirmation Note"} <span className="normal-case text-slate-500">(optional)</span>
                       </label>
                       <Textarea
                         id="wire-admin-note"
                         value={wireForm.adminNotes}
-                        onChange={e => setWireForm(f => ({ ...f, adminNotes: e.target.value }))}
+                        onChange={e => {
+                          const next = e.target.value;
+                          setWireForm(f => {
+                            const draft = !f.messageEdited
+                              ? computeWireNotificationDraft(wireDialog?.txn, f.status, next)
+                              : {};
+                            return { ...f, adminNotes: next, ...draft };
+                          });
+                        }}
                         placeholder="e.g. Wire confirmed by compliance. Funds dispatched via SWIFT."
                         className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 resize-none min-h-[72px]"
                       />
                     </div>
+                    {(wireForm.status === "completed" || wireForm.status === "failed") && (
+                      <div className="rounded-lg border border-[#1E293B] bg-[#080D15]/80 p-3 space-y-3 text-xs">
+                        <label className="flex items-center gap-2 text-slate-200 cursor-pointer font-medium">
+                          <input
+                            type="checkbox"
+                            checked={wireForm.notifyClient}
+                            onChange={e => setWireForm(f => ({ ...f, notifyClient: e.target.checked }))}
+                          />
+                          <span>Notify client with transfer details &amp; TXN-{wireDialog?.txn?.id}</span>
+                        </label>
+                        {wireForm.notifyClient && (
+                          <div className="space-y-2.5 pt-1">
+                            <div className="flex flex-wrap gap-3">
+                              {WIRE_CHANNEL_OPTIONS.map((ch) => (
+                                <label key={ch.value} className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={wireForm.channels.includes(ch.value)}
+                                    onChange={() =>
+                                      setWireForm(f => ({
+                                        ...f,
+                                        channels: f.channels.includes(ch.value)
+                                          ? f.channels.filter(c => c !== ch.value)
+                                          : [...f.channels, ch.value],
+                                      }))
+                                    }
+                                  />
+                                  <span>{ch.label}</span>
+                                </label>
+                              ))}
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                Notification Subject <span className="text-slate-500 font-normal">(auto-updated by status/reason)</span>
+                              </label>
+                              <Input
+                                value={wireForm.notificationSubject}
+                                onChange={e => setWireForm(f => ({ ...f, notificationSubject: e.target.value }))}
+                                placeholder="Auto-generated transfer subject"
+                                className="h-8 bg-[#0E1623] border-[#1E293B] text-white text-xs"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between">
+                                <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 block">
+                                  Client-Facing Message <span className="text-amber-300 font-normal">(auto-features transfer details &amp; ref)</span>
+                                </label>
+                                {wireForm.messageEdited && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setWireForm(f => ({
+                                        ...f,
+                                        messageEdited: false,
+                                        ...computeWireNotificationDraft(wireDialog?.txn, f.status, f.adminNotes),
+                                      }))
+                                    }
+                                    className="text-[11px] text-amber-300 hover:underline"
+                                  >
+                                    Reset to Auto-Message
+                                  </button>
+                                )}
+                              </div>
+                              <Textarea
+                                value={wireForm.clientMessage}
+                                onChange={e =>
+                                  setWireForm(f => ({
+                                    ...f,
+                                    clientMessage: e.target.value,
+                                    messageEdited: true,
+                                  }))
+                                }
+                                placeholder="Select a preset or status above to auto-generate message with transfer details..."
+                                className="bg-[#0E1623] border-[#1E293B] text-white min-h-[120px] text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <ShadDialogFooter>
                     <Button variant="ghost" className="text-slate-400 hover:text-white" onClick={() => setWireDialog(null)}>
@@ -3951,10 +4550,18 @@ function AdminDashboard({
                     </Button>
                     <Button
                       className="bg-emerald-600 hover:bg-emerald-500 text-white"
-                      disabled={updateWireMutation.isPending}
+                      disabled={updateWireMutation.isPending || (wireForm.notifyClient && (wireForm.status === "completed" || wireForm.status === "failed") && wireForm.channels.length === 0)}
                       onClick={() => {
                         updateWireMutation.mutate(
-                          { id: wireDialog!.txn.id, status: wireForm.status, adminNotes: wireForm.adminNotes },
+                          {
+                            id: wireDialog!.txn.id,
+                            status: wireForm.status,
+                            adminNotes: wireForm.adminNotes,
+                            notifyClient: wireForm.notifyClient,
+                            channels: wireForm.channels,
+                            clientMessage: wireForm.clientMessage.trim() || undefined,
+                            notificationSubject: wireForm.notificationSubject.trim() || undefined,
+                          },
                           { onSuccess: () => setWireDialog(null) },
                         );
                       }}
@@ -3966,12 +4573,12 @@ function AdminDashboard({
               </ShadDialog>
 
               <div className="rounded-xl border border-[#1E293B] bg-[#0E1623]">
-                <div className="px-5 py-4 border-b border-[#1E293B] flex items-center gap-3">
+                <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[#1E293B] flex flex-wrap items-center gap-2.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                   <h2 className="text-sm font-semibold text-white">Beneficiary Approvals</h2>
                   {pendingPayeeCount > 0 && <StatusLabel tone="amber">{pendingPayeeCount} pending</StatusLabel>}
                 </div>
-                <div className="p-5">
+                <div className="p-3.5 sm:p-5">
                   {payeesLoading ? (
                     <div className="flex items-center justify-center py-8 text-slate-400">
                       <RefreshCw className="w-4 h-4 animate-spin mr-2" />Loading…
@@ -4014,7 +4621,7 @@ function AdminDashboard({
                             data-testid={`payee-admin-${p.id}`}
                           >
                             <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-3 flex-wrap">
+                              <div className="flex items-center gap-2.5 flex-wrap">
                                 <Checkbox
                                   checked={selectedPayeeIds.includes(p.id)}
                                   onCheckedChange={(v) =>
@@ -4033,7 +4640,7 @@ function AdminDashboard({
                                   {isPending ? "Pending" : isApproved ? "Approved" : "Rejected"}
                                 </StatusLabel>
                               </div>
-                              <p className="text-slate-400 text-xs mt-0.5 font-mono">
+                              <p className="text-slate-400 text-xs mt-0.5 font-mono break-all sm:break-normal">
                                 {p.bankName || "—"} · IBAN ****{p.accountNumber?.slice(-4)} · SWIFT {p.routingNumber || "—"}
                               </p>
                               {(p.addressLine1 || p.city) && (
@@ -4061,12 +4668,12 @@ function AdminDashboard({
                                 <span className="ml-2 text-slate-500 font-mono">· {new Date(p.createdAt).toLocaleDateString("en-CA")}</span>
                               </p>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0 sm:flex-wrap w-full sm:w-auto">
                               {isPending ? (
                                 <>
                                   <Button
                                     size="sm"
-                                    className="bg-emerald-600 hover:bg-emerald-500 text-white gap-1 h-8 text-xs whitespace-nowrap"
+                                    className="bg-emerald-600 hover:bg-emerald-500 text-white gap-1 h-9 sm:h-8 text-xs whitespace-nowrap"
                                     disabled={approvePayeeMutation.isPending || rejectPayeeMutation.isPending}
                                     onClick={() => approvePayeeMutation.mutate(p.id)}
                                     data-testid={`button-approve-payee-${p.id}`}
@@ -4076,7 +4683,7 @@ function AdminDashboard({
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 h-8 text-xs whitespace-nowrap"
+                                    className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 h-9 sm:h-8 text-xs whitespace-nowrap"
                                     disabled={approvePayeeMutation.isPending || rejectPayeeMutation.isPending}
                                     onClick={() => rejectPayeeMutation.mutate(p.id)}
                                     data-testid={`button-reject-payee-${p.id}`}
@@ -4088,7 +4695,7 @@ function AdminDashboard({
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  className="text-slate-400 hover:text-white h-8 text-xs shrink-0 whitespace-nowrap"
+                                  className="text-slate-400 hover:text-white h-9 sm:h-8 text-xs shrink-0 whitespace-nowrap border border-[#1E293B] sm:border-transparent"
                                   onClick={() => approvePayeeMutation.mutate(p.id)}
                                 >
                                   {isApproved ? "Re-approve" : "Approve"}
@@ -4097,7 +4704,7 @@ function AdminDashboard({
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="border-[#1E293B] text-slate-200 hover:bg-slate-800 h-8 text-xs whitespace-nowrap"
+                                className="border-[#1E293B] text-slate-200 hover:bg-slate-800 h-9 sm:h-8 text-xs whitespace-nowrap"
                                 onClick={() => {
                                   setEditingWirePayee(p);
                                   setEditWirePayeeForm({
@@ -4127,7 +4734,7 @@ function AdminDashboard({
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 h-8 text-xs whitespace-nowrap"
+                                className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 h-9 sm:h-8 text-xs whitespace-nowrap"
                                 data-testid={`button-delete-payee-${p.id}`}
                                 onClick={() =>
                                   setDeleteTarget({
@@ -4150,11 +4757,11 @@ function AdminDashboard({
               </div>
 
               <div className="rounded-xl border border-[#1E293B] bg-[#0E1623]">
-                <div className="px-5 py-4 border-b border-[#1E293B] flex items-center gap-2">
+                <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[#1E293B] flex items-center gap-2">
                   <ArrowLeftRight className="w-4 h-4 text-emerald-400" />
                   <h2 className="text-sm font-semibold text-white">Wire Disbursements</h2>
                 </div>
-                <div className="p-5">
+                <div className="p-3.5 sm:p-5">
                   {wireLoading ? (
                     <div className="flex items-center justify-center py-8 text-slate-400">
                       <RefreshCw className="w-4 h-4 animate-spin mr-2" />Loading…
@@ -4198,7 +4805,7 @@ function AdminDashboard({
                             data-testid={`wire-txn-admin-${t.id}`}
                           >
                             <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-3 flex-wrap">
+                              <div className="flex items-center gap-2.5 flex-wrap">
                                 <Checkbox
                                   checked={selectedWireIds.includes(t.id)}
                                   onCheckedChange={(v) =>
@@ -4220,34 +4827,38 @@ function AdminDashboard({
                                 {t.payeeCurrency ? ` (${t.payeeCurrency})` : ""}
                               </p>
                               {t.description && <p className="text-slate-400 text-xs mt-0.5">{t.description}</p>}
-                              <div className="flex flex-wrap gap-x-3 text-xs text-slate-400 mt-0.5">
+                              <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-xs text-slate-400 mt-0.5">
                                 <span>
                                   Client: <span className="text-slate-200">{t.userName}</span>
                                   {t.userClientRef && <span className="font-mono text-emerald-300 ml-1.5">[{t.userClientRef}]</span>}
                                 </span>
-                                <span>·</span>
                                 <span className="font-mono tabular-nums">
                                   <strong className="text-white">{formatBalance(t.amount, wireDisplayCurrency)}</strong>
                                 </span>
                                 {t.payeeRoutingNumber && (
-                                  <>
-                                    <span>·</span>
-                                    <span className="font-mono text-slate-300">SWIFT/Routing: {t.payeeRoutingNumber}</span>
-                                  </>
+                                  <span className="font-mono text-slate-300">SWIFT: {t.payeeRoutingNumber}</span>
                                 )}
-                                <span>·</span>
                                 <span className="font-mono">{new Date(t.createdAt).toLocaleDateString("en-CA")}</span>
                               </div>
                               {t.adminNotes && <p className="text-slate-500 text-xs mt-1 italic">Note: {t.adminNotes}</p>}
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0 w-full sm:w-auto">
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1.5 shrink-0 h-8 text-xs whitespace-nowrap"
+                                className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 gap-1.5 shrink-0 h-9 sm:h-8 text-xs whitespace-nowrap"
                                 data-testid={`button-update-wire-${t.id}`}
                                 onClick={() => {
-                                  setWireForm({ status: t.status, adminNotes: t.adminNotes || "" });
+                                  const initialNotes = t.adminNotes || "";
+                                  const draft = computeWireNotificationDraft(t, t.status, initialNotes);
+                                  setWireForm({
+                                    status: t.status,
+                                    adminNotes: initialNotes,
+                                    notifyClient: true,
+                                    channels: ["in_app", "email"],
+                                    messageEdited: false,
+                                    ...draft,
+                                  });
                                   setWireDialog({ txn: t });
                                 }}
                               >
@@ -4256,7 +4867,7 @@ function AdminDashboard({
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 shrink-0 h-8 text-xs whitespace-nowrap"
+                                className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 shrink-0 h-9 sm:h-8 text-xs whitespace-nowrap"
                                 data-testid={`button-delete-wire-${t.id}`}
                                 onClick={() => {
                                   setReverseWireBalance(t.status === "completed");

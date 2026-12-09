@@ -7,6 +7,7 @@ import { accountLabel } from "@shared/account-display";
 import type { AdminStaffIdentity } from "./admin-auth";
 import { recordComplianceAudit } from "./security/store";
 import { dispatchNotificationToClient } from "./notifications";
+import { formatTransferDetailsBlock, notificationChannelSchema } from "@shared/notifications";
 
 export class AdminLedgerError extends Error {
   constructor(public status: number, message: string) {
@@ -182,6 +183,10 @@ export const reviewApproveClientRequestSchema = z
       errorMap: () => ({ message: "Confirm real-world funds movement verification before approving" }),
     }),
     verificationNote: z.string().trim().max(500).optional(),
+    notifyClient: z.boolean().optional().default(true),
+    channels: z.array(notificationChannelSchema).min(1).optional(),
+    clientMessage: z.string().trim().max(2000).optional(),
+    notificationSubject: z.string().trim().max(180).optional(),
   })
   .strict();
 
@@ -617,13 +622,53 @@ async function notifyClientTransferPosted(
     const formattedAmount = formatTransferAmountDisplay(params.amount, resolved.displayCurrency);
     const refTag = `TXN-${params.transactionId}`;
 
+    let detailsBlock = formatTransferDetailsBlock({
+      reference: refTag,
+      amount: formattedAmount,
+      toAccountName: resolved.destinationLabel,
+    });
+    if (hasDatabaseConfig) {
+      try {
+        const { rows } = await pool.query(
+          `SELECT t.transaction_type AS "transactionType",
+                  t.description,
+                  t.evidence_ref AS "evidenceRef",
+                  COALESCE(NULLIF(fa.display_name, ''), fa.account_type) AS "fromAccountName",
+                  COALESCE(NULLIF(ta.display_name, ''), ta.account_type) AS "toAccountName",
+                  p.name AS "payeeName"
+           FROM transactions t
+           LEFT JOIN accounts fa ON fa.id = t.from_account_id
+           LEFT JOIN accounts ta ON ta.id = t.to_account_id
+           LEFT JOIN payees p ON p.id = t.payee_id
+           WHERE t.id = $1`,
+          [params.transactionId],
+        );
+        if (rows[0]) {
+          detailsBlock = formatTransferDetailsBlock({
+            reference: refTag,
+            amount: formattedAmount,
+            transactionType: rows[0].transactionType ?? null,
+            fromAccountName: rows[0].fromAccountName ?? null,
+            toAccountName: rows[0].toAccountName ?? resolved.destinationLabel,
+            payeeName: rows[0].payeeName ?? null,
+            description: rows[0].description ?? null,
+            evidenceRef: rows[0].evidenceRef ?? null,
+          });
+        }
+      } catch {
+        // Keep basic details block if enrichment lookup fails
+      }
+    }
+
     await dispatchNotificationToClient(pool, resolved.user, {
       channels: ["in_app"],
       category: "transfer",
       priority: "high",
       templateKey: "transfer_posted_available",
       subject: `Transfer Posted & Available — ${formattedAmount}`,
-      body: `Your transfer of ${formattedAmount} (${refTag}) has been reviewed and posted. The funds are now available in your ${resolved.destinationLabel}.`,
+      body:
+        `Your transfer of ${formattedAmount} (${refTag}) has been reviewed and posted. The funds are now available in your ${resolved.destinationLabel}.\n\n` +
+        detailsBlock,
       sentByStaffName: "Veritas Support",
     });
   } catch (err) {

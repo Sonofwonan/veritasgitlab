@@ -216,11 +216,11 @@ export function ClientKycReviewWorkspace({
   const documents = data?.documents ?? [];
 
   return (
-    <div className="space-y-5" data-testid={`admin-kyc-workspace-${userId}`}>
+    <div className="space-y-4 sm:space-y-5" data-testid={`admin-kyc-workspace-${userId}`}>
       {!compactHeader && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <FileCheck2 className="w-4 h-4 text-emerald-400" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0E1623] px-3.5 sm:px-5 py-3.5">
+          <div className="flex items-start gap-2.5">
+            <FileCheck2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             <div>
               <h3 className="text-sm font-semibold text-white">KYC Compliance Dossier</h3>
               <p className="text-xs text-slate-400">
@@ -228,7 +228,7 @@ export function ClientKycReviewWorkspace({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <StatusLabel tone={kycStatusTone(profile?.status || "unverified")}>
               {KYC_STATUS_LABELS[profile?.status || "unverified"]}
             </StatusLabel>
@@ -244,11 +244,11 @@ export function ClientKycReviewWorkspace({
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid gap-4 sm:gap-5 lg:grid-cols-2">
         {/* Submitted Identity Profile + Document Vault */}
-        <div className="space-y-5">
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3 text-xs">
-            <div className="flex items-center justify-between">
+        <div className="space-y-4 sm:space-y-5">
+          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-semibold text-white">Submitted Identity &amp; Source of Wealth</h4>
               <StatusLabel tone={kycStatusTone(profile?.status || "unverified")}>
                 {KYC_STATUS_LABELS[profile?.status || "unverified"]}
@@ -271,15 +271,15 @@ export function ClientKycReviewWorkspace({
                 ["Expected Annual Volume", profile?.expectedAnnualVolume || "Not provided"],
                 ["PEP Self-Declaration", profile?.isPep ? "Yes — Politically Exposed" : "No"],
               ].map(([label, val]) => (
-                <div key={label} className="py-2 flex justify-between gap-4">
+                <div key={label} className="py-2 flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4">
                   <dt className="text-slate-400">{label}</dt>
-                  <dd className="text-right font-medium text-white">{val}</dd>
+                  <dd className="sm:text-right font-medium text-white break-words">{val}</dd>
                 </div>
               ))}
             </dl>
           </section>
 
-          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-3 text-xs">
+          <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-3 text-xs">
             <h4 className="text-sm font-semibold text-white">
               Uploaded Verification Documents ({documents.length})
             </h4>
@@ -363,7 +363,7 @@ export function ClientKycReviewWorkspace({
         </div>
 
         {/* Compliance Checklist & Final Sign-off */}
-        <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-5 space-y-4 text-xs h-fit">
+        <section className="rounded-lg border border-slate-800 bg-[#0E1623] p-3.5 sm:p-5 space-y-4 text-xs h-fit">
           <h4 className="text-sm font-semibold text-white flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             Compliance Verification &amp; Sign-Off
@@ -467,13 +467,13 @@ export function ClientKycReviewWorkspace({
             <Switch checked={notifyClient} onCheckedChange={setNotifyClient} />
           </div>
 
-          <div className="flex flex-wrap gap-2 pt-2">
+          <div className="flex flex-col sm:flex-row flex-wrap gap-2 pt-2">
             <Button
               size="sm"
               disabled={reviewProfileMutation.isPending}
               onClick={() => reviewProfileMutation.mutate()}
               data-testid="button-save-kyc-review"
-              className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+              className="w-full sm:w-auto sm:flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
             >
               <UserCheck className="w-3.5 h-3.5 mr-1.5" />
               {reviewProfileMutation.isPending ? "Saving Review…" : "Save KYC Determination"}
@@ -490,7 +490,7 @@ export function ClientKycReviewWorkspace({
                 setPepSanctionsCleared(true);
                 if (!expiresAt) setExpiryPresetYears(1);
               }}
-              className="border-emerald-500/40 text-emerald-300 text-xs"
+              className="w-full sm:w-auto border-emerald-500/40 text-emerald-300 text-xs"
             >
               Mark All Verified
             </Button>
@@ -628,32 +628,32 @@ export function AdminKycPanel({
   }
 
   return (
-    <div className="space-y-5" data-testid="admin-kyc-panel">
+    <div className="space-y-4 sm:space-y-5" data-testid="admin-kyc-panel">
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 sm:gap-3">
         {[
           { label: "Pending Review", value: counts.pending, tone: counts.pending > 0 ? "text-amber-300" : "text-white", icon: Clock },
           { label: "Action Required", value: counts.action, tone: "text-sky-300", icon: ShieldAlert },
           { label: "Verified Clients", value: counts.verified, tone: "text-emerald-300", icon: ShieldCheck },
           { label: "Expired / Rejected", value: counts.attention, tone: counts.attention > 0 ? "text-rose-300" : "text-white", icon: XCircle },
           { label: "Unverified", value: counts.unverified, tone: "text-slate-300", icon: FileCheck2 },
-        ].map((card) => {
+        ].map((card, idx) => {
           const Icon = card.icon;
           return (
-            <div key={card.label} className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4">
+            <div key={card.label} className={`rounded-lg border border-[#1E293B] bg-[#0E1623] p-3 sm:p-4 ${idx === 4 ? "col-span-2 md:col-span-1" : ""}`}>
               <div className="flex items-center justify-between text-slate-400">
                 <span className="text-[11px] font-medium uppercase tracking-wider">{card.label}</span>
-                <Icon className="w-4 h-4 text-slate-500" />
+                <Icon className="w-4 h-4 text-slate-500 shrink-0" />
               </div>
-              <p className={`mt-2 font-mono text-xl font-semibold tabular-nums ${card.tone}`}>{card.value}</p>
+              <p className={`mt-1.5 sm:mt-2 font-mono text-xl font-semibold tabular-nums ${card.tone}`}>{card.value}</p>
             </div>
           );
         })}
       </div>
 
       {/* Filters */}
-      <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
+      <div className="rounded-lg border border-[#1E293B] bg-[#0E1623] p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
           {[
             { id: "all", label: `All (${queue.length})` },
             { id: "pending_review", label: `Pending (${counts.pending})` },
@@ -667,7 +667,7 @@ export function AdminKycPanel({
               key={tab.id}
               type="button"
               onClick={() => setFilterStatus(tab.id)}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium border transition-colors ${
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
                 filterStatus === tab.id
                   ? "bg-emerald-600 text-white border-emerald-500"
                   : "bg-[#080D15] text-slate-300 border-[#1E293B] hover:text-white"
@@ -677,17 +677,17 @@ export function AdminKycPanel({
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
-          <div className="relative">
+        <div className="flex items-center gap-2 w-full lg:w-auto">
+          <div className="relative flex-1 lg:flex-initial">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search client or ref…"
-              className="h-8 pl-8 w-52 bg-[#080D15] border-[#1E293B] text-white text-xs"
+              className="h-8 pl-8 w-full lg:w-52 bg-[#080D15] border-[#1E293B] text-white text-xs"
             />
           </div>
-          <Button size="sm" variant="outline" onClick={() => void refetch()} className="h-8 border-[#1E293B] text-slate-300 text-xs">
+          <Button size="sm" variant="outline" onClick={() => void refetch()} className="h-8 border-[#1E293B] text-slate-300 text-xs shrink-0">
             <RefreshCw className="w-3.5 h-3.5" />
           </Button>
         </div>
@@ -700,7 +700,67 @@ export function AdminKycPanel({
         ) : filtered.length === 0 ? (
           <div className="p-10 text-center text-xs text-slate-500">No clients match the selected KYC filter.</div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            {/* Mobile KYC Queue Stack */}
+            <div className="md:hidden divide-y divide-[#1E293B] text-xs">
+              {filtered.map((item) => (
+                <div key={`m-kyc-${item.userId}`} className="p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-white">{item.userName}</p>
+                      <p className="font-mono text-[11px] text-slate-400 break-all">
+                        {item.userClientRef || `#${item.userId}`} · {item.userEmail}
+                      </p>
+                    </div>
+                    <StatusLabel tone={kycStatusTone(item.status)}>
+                      {KYC_STATUS_LABELS[item.status]}
+                    </StatusLabel>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <span>
+                      Risk: <strong className="capitalize text-slate-200">{item.riskTier}</strong>
+                    </span>
+                    <span className="font-mono">
+                      {item.documentCount} files
+                      {item.pendingDocumentCount > 0 ? ` (${item.pendingDocumentCount} pending)` : ""}
+                    </span>
+                    <span className="font-mono">
+                      {item.expiresAt ? `Exp ${new Date(item.expiresAt).toLocaleDateString()}` : "No expiry"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { label: "ID", ok: item.idVerified },
+                        { label: "Addr", ok: item.addressVerified },
+                        { label: "SoW", ok: item.sourceOfWealthVerified },
+                        { label: "PEP", ok: item.pepSanctionsCleared },
+                      ].map((c) => (
+                        <span
+                          key={c.label}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-mono border ${
+                            c.ok
+                              ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-300"
+                              : "border-slate-700 bg-slate-900 text-slate-500"
+                          }`}
+                        >
+                          {c.label}
+                        </span>
+                      ))}
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={() => setSelectedUserId(item.userId)}
+                      className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs shrink-0"
+                    >
+                      Review KYC
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#1E293B] bg-[#080D15]/70 text-[11px] uppercase tracking-wider text-slate-400">
                 <tr>
@@ -773,6 +833,7 @@ export function AdminKycPanel({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </div>

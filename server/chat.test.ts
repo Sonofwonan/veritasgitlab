@@ -11,7 +11,16 @@ import {
   dispatchNotificationToClient,
   registerNotificationRoutes,
   sanitizeClientStaffName,
+  sendTransactionApprovedNotification,
+  sendTransactionDeclinedNotification,
 } from "./notifications";
+import {
+  buildTransferApprovedMessage,
+  buildTransferApprovedSubject,
+  buildTransferDeclineMessage,
+  buildTransferDeclineSubject,
+  isInsufficientBalanceReason,
+} from "@shared/notifications";
 import { registerAdminControlRoutes } from "./admin-controls";
 import { safeUser, upsertClientActiveSession, markSessionRevoked } from "./security/store";
 import { cleanupIfUserSessionExpired, clearUserSessionArtifacts } from "./session-cleanup";
@@ -563,3 +572,169 @@ describe("Live Chat escalation & auto-delete notifications API", () => {
     }
   });
 });
+
+describe("Auto-featured transfer details & insufficient-balance client notifications", () => {
+  it("builds insufficient-balance decline subjects/messages with full transfer details & ref", async () => {
+    const details = {
+      reference: "TXN-701",
+      amount: "USD $4,500.00",
+      transactionType: "payment",
+      fromAccountName: "Checking Account (1002394812)",
+      toAccountName: null,
+      payeeName: "Horizon Logistics LLC (Chase Bank)",
+      description: "Q4 supplier settlement",
+      evidenceRef: "WIRE-2026-88",
+    };
+
+    assert.equal(isInsufficientBalanceReason("Insufficient available balance in the source account"), true);
+    assert.equal(isInsufficientBalanceReason("Insufficient cleared funds — pending deposits must settle before transfer"), true);
+    assert.equal(isInsufficientBalanceReason("Beneficiary details require verification or update"), false);
+
+    const declineSubject = buildTransferDeclineSubject({
+      reason: "Insufficient available balance in the source account",
+      details,
+    });
+    assert.match(declineSubject, /Insufficient Balance/i);
+    assert.match(declineSubject, /TXN-701/);
+    assert.match(declineSubject, /USD \$4,500\.00/);
+
+    const declineBody = buildTransferDeclineMessage({
+      reason: "Insufficient available balance in the source account",
+      details,
+    });
+    assert.match(declineBody, /TXN-701/);
+    assert.match(declineBody, /USD \$4,500\.00/);
+    assert.match(declineBody, /Checking Account \(1002394812\)/);
+    assert.match(declineBody, /Horizon Logistics LLC \(Chase Bank\)/);
+    assert.match(declineBody, /Q4 supplier settlement/);
+    assert.match(declineBody, /WIRE-2026-88/);
+    assert.doesNotMatch(declineSubject, /\badmin(?:istrator)?\b/i);
+    assert.doesNotMatch(declineBody, /\badmin(?:istrator)?\b/i);
+
+    const approveSubject = buildTransferApprovedSubject({ details });
+    assert.match(approveSubject, /TXN-701/);
+    const approveBody = buildTransferApprovedMessage({
+      details,
+      confirmationNote: "Processed by admin desk",
+    });
+    assert.match(approveBody, /TXN-701/);
+    assert.match(approveBody, /Horizon Logistics LLC \(Chase Bank\)/);
+    assert.doesNotMatch(approveBody, /\badmin(?:istrator)?\b/i);
+
+    if (hasDatabaseConfig) {
+      return;
+    }
+
+    const app = express();
+    app.use(express.json());
+    let targetUserId = 0;
+    const noop: express.RequestHandler = (_req, _res, next) => next();
+    const requireAuth: express.RequestHandler = (req, _res, next) => {
+      (req as any).user = {
+        id: targetUserId,
+        username: `client_${targetUserId}`,
+        name: "Marcus Vance",
+        email: "marcus.vance@example.com",
+        clientRef: "VW-701",
+      };
+      next();
+    };
+    const fakePool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as Pool;
+    registerAdminControlRoutes(app, fakePool, noop, requireAuth, {
+      requireActivatedClient: noop,
+      requireFundsAccess: noop,
+      requireNoLiquidation: noop,
+    });
+    registerNotificationRoutes(app, fakePool, noop, requireAuth);
+
+    const server = app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const createUserRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Marcus Vance",
+          email: "marcus.vance@example.com",
+          displayCurrency: "USD",
+          accountType: "Brokerage Account",
+        }),
+      });
+      assert.equal(createUserRes.status, 201);
+      const created = (await createUserRes.json()) as { user: { id: number } };
+      targetUserId = created.user.id;
+
+      const declinedRec = await sendTransactionDeclinedNotification(fakePool, targetUserId, {
+        transactionId: 701,
+        formattedAmount: "USD $4,500.00",
+        reason: "Insufficient available balance in the source account",
+        channels: ["in_app"],
+        sentByStaffName: "Configured Administrator",
+        transferDetails: {
+          transactionType: "payment",
+          fromAccountName: "Checking Account (1002394812)",
+          payeeName: "Horizon Logistics LLC (Chase Bank)",
+          description: "Q4 supplier settlement",
+        },
+      });
+      assert.ok(declinedRec);
+      assert.equal(declinedRec.templateKey, "transfer_declined_insufficient_balance");
+      assert.match(declinedRec.subject, /Insufficient Balance/);
+      assert.match(declinedRec.subject, /TXN-701/);
+      assert.match(declinedRec.body, /Checking Account \(1002394812\)/);
+      assert.match(declinedRec.body, /Horizon Logistics LLC \(Chase Bank\)/);
+
+      // Even if a custom message omits TXN-702, backend auto-appends the full transfer details block
+      const customDeclinedRec = await sendTransactionDeclinedNotification(fakePool, targetUserId, {
+        transactionId: 702,
+        formattedAmount: "USD $950.00",
+        reason: "Beneficiary details require verification or update",
+        clientMessage: "Please verify your beneficiary routing details and resubmit.",
+        channels: ["in_app"],
+        transferDetails: {
+          transactionType: "transfer",
+          fromAccountName: "Savings Account (2001928374)",
+          toAccountName: "Brokerage Account (3001928374)",
+        },
+      });
+      assert.ok(customDeclinedRec);
+      assert.equal(customDeclinedRec.templateKey, "transfer_declined");
+      assert.match(customDeclinedRec.body, /TXN-702/);
+      assert.match(customDeclinedRec.body, /Savings Account \(2001928374\)/);
+      assert.match(customDeclinedRec.body, /Brokerage Account \(3001928374\)/);
+
+      const approvedRec = await sendTransactionApprovedNotification(fakePool, targetUserId, {
+        transactionId: 703,
+        formattedAmount: "USD $12,500.00",
+        channels: ["in_app"],
+        transferDetails: {
+          transactionType: "deposit",
+          toAccountName: "Brokerage Account (3001928374)",
+          description: "Incoming brokerage funding",
+        },
+      });
+      assert.ok(approvedRec);
+      assert.equal(approvedRec.templateKey, "transfer_posted_available");
+      assert.match(approvedRec.subject, /TXN-703/);
+      assert.match(approvedRec.body, /TXN-703/);
+      assert.match(approvedRec.body, /USD \$12,500\.00/);
+      assert.match(approvedRec.body, /Brokerage Account \(3001928374\)/);
+      assert.match(approvedRec.body, /Incoming brokerage funding/);
+
+      const inbox = (await (await fetch(`${baseUrl}/api/notifications`)).json()) as {
+        items: Array<{ subject: string; body: string; sentByStaffName: string }>;
+      };
+      assert.equal(inbox.items.length, 3);
+      for (const item of inbox.items) {
+        assert.equal(item.sentByStaffName, "Veritas Support");
+        assert.doesNotMatch(item.subject, /\badmin(?:istrator)?\b/i);
+        assert.doesNotMatch(item.body, /\badmin(?:istrator)?\b/i);
+      }
+    } finally {
+      server.close();
+    }
+  });
+});
+
