@@ -11,9 +11,11 @@ import {
 } from "./admin-ledger";
 import { approvePayment, FundsAccessError } from "./funds-access";
 import { clearNotificationsForUser, registerNotificationRoutes } from "./notifications";
+import { convertAmountWithFx } from "./market/live-market";
+import { loadCashPostingsByTransactionIds } from "./account-history";
 
 type MockDbState = {
-  users: Array<{ id: number; name: string; email: string; initial_deposit_status: string }>;
+  users: Array<{ id: number; name: string; email: string; initial_deposit_status: string; display_currency?: string }>;
   accounts: Array<{
     id: number;
     user_id: number;
@@ -21,6 +23,7 @@ type MockDbState = {
     account_type: string;
     display_name: string | null;
     balance: string;
+    currency?: string | null;
   }>;
   postingRequests: Array<any>;
   transactions: Array<any>;
@@ -78,8 +81,25 @@ function createMockPool(state: MockDbState): Pool {
                 accountType: a.account_type,
                 displayName: a.display_name,
                 balance: a.balance,
+                currency: a.currency ?? null,
+                ownerDisplayCurrency: owner.display_currency ?? "CAD",
                 ownerName: owner.name,
                 ownerEmail: owner.email,
+              };
+            });
+          return { rows };
+        }
+
+        if (q.includes("FROM accounts a") && q.includes("LEFT JOIN users u ON u.id = a.user_id")) {
+          const ids = new Set<number>(params[0] || []);
+          const rows = state.accounts
+            .filter((a) => ids.has(a.id))
+            .map((a) => {
+              const owner = state.users.find((u) => u.id === a.user_id);
+              return {
+                id: a.id,
+                currency: a.currency ?? null,
+                ownerDisplayCurrency: owner?.display_currency ?? "CAD",
               };
             });
           return { rows };
@@ -136,6 +156,7 @@ function createMockPool(state: MockDbState): Pool {
         if (q.startsWith("INSERT INTO transactions")) {
           const id = ++nextTxnId;
           const isPending = q.includes("'pending'");
+          const isSplitCredit = q.includes("VALUES (NULL, $1");
           const row = isPending
             ? {
                 id,
@@ -157,26 +178,47 @@ function createMockPool(state: MockDbState): Pool {
                 is_demo: false,
                 created_at: params[9],
               }
-            : {
-                id,
-                from_account_id: params[0],
-                to_account_id: params[1],
-                amount: params[2],
-                description: params[3],
-                transaction_type: params[4],
-                status: "completed",
-                cash_debit_deferred: false,
-                entry_origin: "staff",
-                created_by_staff_id: params[5],
-                created_by_staff_name: params[6],
-                approved_by_staff_id: params[7],
-                approved_by_staff_name: params[8],
-                approved_at: new Date().toISOString(),
-                evidence_ref: params[9],
-                audit_reason: params[10],
-                is_demo: false,
-                created_at: params[11],
-              };
+            : isSplitCredit
+              ? {
+                  id,
+                  from_account_id: null,
+                  to_account_id: params[0],
+                  amount: params[1],
+                  description: params[2],
+                  transaction_type: params[3],
+                  status: "completed",
+                  cash_debit_deferred: false,
+                  entry_origin: "staff",
+                  created_by_staff_id: params[4],
+                  created_by_staff_name: params[5],
+                  approved_by_staff_id: params[6],
+                  approved_by_staff_name: params[7],
+                  approved_at: new Date().toISOString(),
+                  evidence_ref: params[8],
+                  audit_reason: params[9],
+                  is_demo: false,
+                  created_at: params[10],
+                }
+              : {
+                  id,
+                  from_account_id: params[0],
+                  to_account_id: params[1],
+                  amount: params[2],
+                  description: params[3],
+                  transaction_type: params[4],
+                  status: "completed",
+                  cash_debit_deferred: false,
+                  entry_origin: "staff",
+                  created_by_staff_id: params[5],
+                  created_by_staff_name: params[6],
+                  approved_by_staff_id: params[7],
+                  approved_by_staff_name: params[8],
+                  approved_at: new Date().toISOString(),
+                  evidence_ref: params[9],
+                  audit_reason: params[10],
+                  is_demo: false,
+                  created_at: params[11],
+                };
           state.transactions.push(row);
           return { rows: [{ id: row.id }] };
         }
@@ -224,11 +266,21 @@ function createMockPool(state: MockDbState): Pool {
           if (t) {
             t.status = "completed";
             t.cash_debit_deferred = false;
-            t.approved_by_staff_id = params[1];
-            t.approved_by_staff_name = params[2];
-            t.approved_at = new Date().toISOString();
-            t.evidence_ref = params[3] ?? t.evidence_ref;
-            t.audit_reason = params[4] ?? t.audit_reason;
+            if (q.includes("to_account_id = NULL")) {
+              t.to_account_id = null;
+              t.description = params[1];
+              t.approved_by_staff_id = params[2];
+              t.approved_by_staff_name = params[3];
+              t.approved_at = new Date().toISOString();
+              t.evidence_ref = params[4] ?? t.evidence_ref;
+              t.audit_reason = params[5] ?? t.audit_reason;
+            } else {
+              t.approved_by_staff_id = params[1];
+              t.approved_by_staff_name = params[2];
+              t.approved_at = new Date().toISOString();
+              t.evidence_ref = params[3] ?? t.evidence_ref;
+              t.audit_reason = params[4] ?? t.audit_reason;
+            }
           }
           return { rows: t ? [{ id: t.id }] : [] };
         }
@@ -584,5 +636,176 @@ describe("Dual-control staff posting lifecycle", () => {
       await clearNotificationsForUser(pool, 77);
       server.close();
     }
+  });
+
+  it("converts cross-currency staff transfers (GBP -> CHF) at live FX rate on second-admin approval and records paired debit/credit postings", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("GBP=X")) {
+        return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: 0.8 } }] } }), { status: 200 });
+      }
+      if (url.includes("CHF=X")) {
+        return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: 0.9 } }] } }), { status: 200 });
+      }
+      if (url.includes("open.er-api.com")) {
+        return new Response(JSON.stringify({ result: "success", rates: { USD: 1, GBP: 0.8, CHF: 0.9 } }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const state: MockDbState = {
+        users: [{ id: 88, name: "Multi Currency Client", email: "fx@example.com", initial_deposit_status: "completed", display_currency: "USD" }],
+        accounts: [
+          {
+            id: 801,
+            user_id: 88,
+            account_number: "401800008001",
+            account_type: "Checking Account",
+            display_name: "Sterling Checking",
+            balance: "1000.00",
+            currency: "GBP",
+          },
+          {
+            id: 802,
+            user_id: 88,
+            account_number: "401800008002",
+            account_type: "Savings Account",
+            display_name: "Swiss Franc Reserve",
+            balance: "500.00",
+            currency: "CHF",
+          },
+        ],
+        postingRequests: [],
+        transactions: [],
+        cashPostings: [],
+      };
+      const pool = createMockPool(state);
+
+      const parsedInput = createPostingSchema.parse({
+        postingType: "transfer",
+        transactionType: "transfer",
+        clientUserId: 88,
+        fromAccountId: 801,
+        toAccountId: 802,
+        amount: "200.00",
+        effectiveDate: new Date(Date.now() - 60_000).toISOString(),
+        reason: "Client cross-currency treasury transfer",
+        evidenceRef: "FX-REQ-801",
+      });
+
+      const created = await createStaffPostingRequest(pool, ADMIN_ONE, parsedInput);
+      assert.ok(created.postedTransactionId);
+      assert.equal(state.accounts[0].balance, "1000.00");
+      assert.equal(state.accounts[1].balance, "500.00");
+
+      const approved = await approveStaffPostingRequest(pool, ADMIN_TWO, created.id, {
+        confirmSummary: true,
+        reviewNote: "Verified FX rate",
+      });
+
+      assert.equal(approved.transactionId, created.postedTransactionId);
+      assert.ok(approved.creditTransactionId, "Cross-currency approval must create paired credit transaction leg");
+      assert.equal(approved.fxConversion?.fromCurrency, "GBP");
+      assert.equal(approved.fxConversion?.toCurrency, "CHF");
+      assert.equal(approved.fxConversion?.creditAmount, "225.00");
+      assert.equal(state.accounts[0].balance, "800.00", "GBP account debited by 200.00");
+      assert.equal(state.accounts[1].balance, "725.00", "CHF account credited by converted 225.00");
+      assert.equal(state.transactions.length, 2, "Paired Debit + Credit transaction rows must exist");
+      assert.equal(state.transactions[0].to_account_id, null);
+      assert.match(state.transactions[0].description, /\(Debit\)$/);
+      assert.equal(state.transactions[1].from_account_id, null);
+      assert.equal(state.transactions[1].to_account_id, 802);
+      assert.equal(state.transactions[1].amount, "225.00");
+      assert.match(state.transactions[1].description, /\(Credit\)$/);
+      assert.deepEqual(state.cashPostings, [
+        { transactionId: approved.transactionId as number, accountId: 801 },
+        { transactionId: approved.creditTransactionId as number, accountId: 802 },
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("convertAmountWithFx falls back to secondary FX provider when primary Yahoo FX feed fails", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("query1.finance.yahoo.com")) {
+        return new Response("Rate limited", { status: 429 });
+      }
+      if (url.includes("open.er-api.com")) {
+        return new Response(
+          JSON.stringify({ result: "success", rates: { USD: 1, AUD: 1.5, JPY: 150 } }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const conv = await convertAmountWithFx(100, "AUD", "JPY");
+      assert.ok(conv, "Fallback provider must resolve AUD->JPY conversion when Yahoo fails");
+      assert.equal(conv.rate, 100);
+      assert.equal(conv.convertedAmount, "10000.00");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("loadCashPostingsByTransactionIds groups verified post-transaction balances with resolved account currencies", async () => {
+    const mockPool = {
+      query: async (sqlText: string, params: unknown[] = []) => {
+        const ids = Array.isArray(params[0]) ? params[0] : [];
+        assert.deepEqual(ids, [660, 661]);
+        if (sqlText.includes("historical_balance_postings")) {
+          // Simulate environment where historical_balance_postings table exists alongside account_cash_changes
+          return {
+            rows: [
+              {
+                transactionId: 660,
+                accountId: 11,
+                accountName: "USD Custody",
+                accountNumber: "401800001011",
+                accountCurrency: "USD",
+                ownerDisplayCurrency: "EUR",
+                balanceAfter: "153520.11",
+              },
+              {
+                transactionId: 661,
+                accountId: 12,
+                accountName: "Euro Custody",
+                accountNumber: "401800001012",
+                accountCurrency: null,
+                ownerDisplayCurrency: "EUR",
+                balanceAfter: "242770.79",
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    } as unknown as Pool;
+
+    const map = await loadCashPostingsByTransactionIds(mockPool, [660, 661, 660, -1]);
+    assert.deepEqual(map.get(660), [
+      {
+        accountId: 11,
+        accountName: "USD Custody",
+        accountNumber: "401800001011",
+        balanceAfter: "153520.11",
+        currency: "USD",
+      },
+    ]);
+    assert.deepEqual(map.get(661), [
+      {
+        accountId: 12,
+        accountName: "Euro Custody",
+        accountNumber: "401800001012",
+        balanceAfter: "242770.79",
+        currency: "EUR",
+      },
+    ]);
   });
 });

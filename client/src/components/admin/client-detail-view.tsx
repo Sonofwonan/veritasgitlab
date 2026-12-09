@@ -64,7 +64,7 @@ import {
   formatBalance,
   type BalanceCurrency,
 } from "@shared/balance-currency";
-import { accountLabel } from "@shared/account-display";
+import { accountLabel, type CashPosting } from "@shared/account-display";
 import { formatCAD } from "@shared/fees";
 import { DESTINATION_COUNTRIES, destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel } from "@shared/onboarding-options";
@@ -1415,6 +1415,8 @@ export function ClientDetailView({
     amount: string | number;
     status: string;
     transactionType: string;
+    fromAccountCurrency?: string | null;
+    toAccountCurrency?: string | null;
   } | null>(null);
   const [reverseTxnBalance, setReverseTxnBalance] = useState(true);
   const [selectedTxnIds, setSelectedTxnIds] = useState<number[]>([]);
@@ -4315,15 +4317,40 @@ export function ClientDetailView({
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0 flex-wrap sm:justify-end">
-                            <span className="font-mono tabular-nums font-semibold text-white">
-                              {formatBalance(
-                                t.amount,
-                                accountCurrency(
-                                  { currency: t.fromAccountCurrency ?? t.toAccountCurrency },
-                                  user,
-                                ),
+                            <div className="flex flex-col items-start sm:items-end">
+                              <span className="font-mono tabular-nums font-semibold text-white">
+                                {formatBalance(
+                                  t.amount,
+                                  accountCurrency(
+                                    { currency: t.fromAccountCurrency ?? t.toAccountCurrency },
+                                    user,
+                                  ),
+                                )}
+                              </span>
+                              {t.status === "completed" && Array.isArray(t.cashPostings) && t.cashPostings.length > 0 && (
+                                <div className="flex flex-col items-start sm:items-end gap-0.5 mt-0.5">
+                                  {(t.cashPostings as CashPosting[]).map((posting) => {
+                                    const postingCurr = accountCurrency({ currency: posting.currency }, user);
+                                    return (
+                                      <span
+                                        key={posting.accountId}
+                                        data-admin-balance-after={posting.accountId}
+                                        className="text-[11px] text-slate-400 font-mono tabular-nums"
+                                      >
+                                        <span>
+                                          {t.cashPostings.length > 1 || posting.accountName
+                                            ? `Bal. after (${posting.accountName}): `
+                                            : "Bal. after: "}
+                                        </span>
+                                        <span className="text-emerald-300/90 font-medium whitespace-nowrap">
+                                          {formatBalance(posting.balanceAfter, postingCurr)}
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
                               )}
-                            </span>
+                            </div>
                             <StatusLabel tone={t.status === "completed" ? "emerald" : t.status === "failed" || t.status === "rejected" ? "red" : "amber"}>
                               {t.status}
                             </StatusLabel>
@@ -6077,7 +6104,15 @@ export function ClientDetailView({
               This archives and deletes{" "}
               <span className="text-white font-medium">{deleteTxnTarget?.description}</span> (
               <span className="font-mono text-white">
-                {deleteTxnTarget ? formatCAD(deleteTxnTarget.amount) : ""}
+                {deleteTxnTarget
+                  ? formatBalance(
+                      deleteTxnTarget.amount,
+                      accountCurrency(
+                        { currency: deleteTxnTarget.fromAccountCurrency ?? deleteTxnTarget.toAccountCurrency },
+                        user,
+                      ),
+                    )
+                  : ""}
               </span>{" "}
               · {deleteTxnTarget?.status}) along with linked audit trail and fee assessment links. You can restore it from the Delete Restore Archive if needed.
             </DialogDescription>
@@ -6148,8 +6183,15 @@ export function ClientDetailView({
           if (!open) setEditingTxn(null);
         }}
         adminKey={adminKey}
-        accounts={accounts}
-        currency={currency}
+        accounts={accounts.map((a) => ({ ...a, displayCurrency: currency }))}
+        currency={
+          editingTxn
+            ? accountCurrency(
+                { currency: editingTxn.fromAccountCurrency ?? editingTxn.toAccountCurrency },
+                user,
+              )
+            : currency
+        }
         onSaved={invalidateAll}
       />
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
   ArrowLeftRight,
@@ -258,6 +259,12 @@ export default function TransfersPage() {
     }
   }, [wireType, selectedPayee, wireSourceCurrency]);
 
+  const isFxSplitCreditLeg = (t: any) =>
+    t?.transactionType === "transfer" &&
+    (t?.fromAccountId === null || t?.fromAccountId === undefined) &&
+    typeof t?.description === "string" &&
+    /\(Credit\)$/i.test(t.description);
+
   const wireHistory = useMemo(
     () =>
       (portfolioTxns || []).filter(
@@ -269,7 +276,10 @@ export default function TransfersPage() {
   const depositHistory = useMemo(
     () =>
       (portfolioTxns || []).filter(
-        (t: any) => t.transactionType === "transfer" && (t.fromAccountId === null || t.fromAccountId === undefined),
+        (t: any) =>
+          t.transactionType === "transfer" &&
+          (t.fromAccountId === null || t.fromAccountId === undefined) &&
+          !isFxSplitCreditLeg(t),
       ),
     [portfolioTxns],
   );
@@ -277,10 +287,77 @@ export default function TransfersPage() {
   const internalHistory = useMemo(
     () =>
       (portfolioTxns || []).filter(
-        (t: any) => t.transactionType === "transfer" && t.fromAccountId !== null && t.fromAccountId !== undefined,
+        (t: any) =>
+          t.transactionType === "transfer" &&
+          ((t.fromAccountId !== null && t.fromAccountId !== undefined) || isFxSplitCreditLeg(t)),
       ),
     [portfolioTxns],
   );
+
+  const cleanedInternalAmtNum = useMemo(() => {
+    const n = Number(internalAmount.replace(/,/g, "").trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [internalAmount]);
+
+  const isInternalCrossCurrency = Boolean(
+    internalFromId &&
+      internalToId &&
+      internalFromId !== internalToId &&
+      internalFromCurrency !== internalToCurrency,
+  );
+
+  const { data: internalFxPreview, isFetching: loadingInternalFx } = useQuery<{
+    from: string;
+    to: string;
+    rate: number | null;
+    convertedAmount: number | null;
+    available: boolean;
+  }>({
+    queryKey: ["/api/fx/rate", "internal", internalFromCurrency, internalToCurrency, cleanedInternalAmtNum ?? 1],
+    queryFn: async () => {
+      const amtParam = cleanedInternalAmtNum ?? 1;
+      const res = await fetch(
+        `/api/fx/rate?from=${encodeURIComponent(internalFromCurrency)}&to=${encodeURIComponent(internalToCurrency)}&amount=${encodeURIComponent(String(amtParam))}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) throw new Error("Failed to fetch live FX rate");
+      return res.json();
+    },
+    enabled: activeTab === "internal" && isInternalCrossCurrency,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+
+  const cleanedWireAmtNum = useMemo(() => {
+    const n = Number(wireAmount.replace(/,/g, "").trim());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [wireAmount]);
+
+  const isWireCrossCurrency = Boolean(
+    wireType === "international" && wireTargetCurrency !== wireSourceCurrency,
+  );
+
+  const { data: wireFxPreview, isFetching: loadingWireFx } = useQuery<{
+    from: string;
+    to: string;
+    rate: number | null;
+    convertedAmount: number | null;
+    available: boolean;
+  }>({
+    queryKey: ["/api/fx/rate", "wire", wireSourceCurrency, wireTargetCurrency, cleanedWireAmtNum ?? 1],
+    queryFn: async () => {
+      const amtParam = cleanedWireAmtNum ?? 1;
+      const res = await fetch(
+        `/api/fx/rate?from=${encodeURIComponent(wireSourceCurrency)}&to=${encodeURIComponent(wireTargetCurrency)}&amount=${encodeURIComponent(String(amtParam))}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) throw new Error("Failed to fetch live FX rate");
+      return res.json();
+    },
+    enabled: activeTab === "wire" && isWireCrossCurrency,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
 
   const accountById = useMemo(() => {
     const map = new Map<number, any>();
@@ -310,9 +387,9 @@ export default function TransfersPage() {
       getBeneficiaryFieldHints(
         payeeScope,
         payeeScope === "domestic" ? "Domestic" : payeeCountry,
-        payeeScope === "domestic" ? displayCurrency : payeeCurrency,
+        payeeScope === "domestic" ? wireSourceCurrency : payeeCurrency,
       ),
-    [payeeScope, payeeCountry, displayCurrency, payeeCurrency],
+    [payeeScope, payeeCountry, wireSourceCurrency, payeeCurrency],
   );
 
   const openAddBeneficiaryModal = () => {
@@ -335,7 +412,7 @@ export default function TransfersPage() {
       type: payeeType,
       name: payeeName,
       country: payeeScope === "domestic" ? "Domestic" : payeeCountry,
-      currency: payeeScope === "domestic" ? displayCurrency : payeeCurrency,
+      currency: payeeScope === "domestic" ? wireSourceCurrency : payeeCurrency,
       bankName: payeeBankName,
       accountNumber: payeeAccountNumber,
       routingNumber: payeeRoutingNumber,
@@ -357,7 +434,7 @@ export default function TransfersPage() {
         name: payeeName.trim(),
         type: payeeType,
         country: payeeScope === "domestic" ? "Domestic" : payeeCountry,
-        currency: payeeScope === "domestic" ? displayCurrency : payeeCurrency,
+        currency: payeeScope === "domestic" ? wireSourceCurrency : payeeCurrency,
         bankName: payeeBankName.trim(),
         accountNumber: validation.accountNumber || payeeAccountNumber.trim(),
         routingNumber: validation.routingNumber || payeeRoutingNumber.trim(),
@@ -583,9 +660,10 @@ export default function TransfersPage() {
       toast({
         title: created?.status === "pending" ? "Internal Transfer Submitted" : "Internal Transfer Recorded",
         description:
-          created?.status === "pending"
+          (created as any)?.note ||
+          (created?.status === "pending"
             ? "Queued for administrative approval before balances update."
-            : "Account balances updated.",
+            : "Account balances updated."),
       });
     } catch (err: any) {
       toast({
@@ -868,6 +946,31 @@ export default function TransfersPage() {
                         )}
                       </div>
                     </div>
+
+                    {isWireCrossCurrency && (
+                      <div
+                        className="rounded-md border border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-2"
+                        data-testid="wire-fx-preview"
+                      >
+                        <div>
+                          <span className="font-semibold">Live Indicative FX:</span>{" "}
+                          {loadingWireFx && !wireFxPreview?.rate ? (
+                            "Fetching live exchange rate…"
+                          ) : wireFxPreview?.available && wireFxPreview.rate ? (
+                            <span className="font-mono">
+                              1 {wireSourceCurrency} = {wireFxPreview.rate.toFixed(4)} {wireTargetCurrency}
+                            </span>
+                          ) : (
+                            "Rate currently unavailable — wire amount will be held in source currency."
+                          )}
+                        </div>
+                        {wireFxPreview?.available && wireFxPreview.rate && cleanedWireAmtNum ? (
+                          <div className="font-mono font-semibold">
+                            Est. Payout: {displayAmount(cleanedWireAmtNum * wireFxPreview.rate, wireTargetCurrency)}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
@@ -1411,13 +1514,37 @@ export default function TransfersPage() {
 
                     {features.requireApprovalForInternalTransfers && (
                       <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
-                        Internal transfers on your profile require administrative review before balances move. Cross-currency transfers are paused when approval mode is active.
+                        Internal transfers on your profile require administrative review before balances move. Cross-currency transfers convert at the live FX rate upon approval.
                       </div>
                     )}
 
-                    {internalFromId && internalToId && internalFromId !== internalToId && internalFromCurrency !== internalToCurrency && (
-                      <div className="rounded-md border border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-900 dark:text-sky-200">
-                        Cross-currency transfer: funds will be debited in <span className="font-mono font-semibold">{internalFromCurrency}</span> and credited in <span className="font-mono font-semibold">{internalToCurrency}</span> using the live FX rate.
+                    {isInternalCrossCurrency && (
+                      <div
+                        className="rounded-md border border-sky-200 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/30 px-3.5 py-2.5 text-xs text-sky-900 dark:text-sky-200 space-y-1"
+                        data-testid="internal-fx-preview"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Cross-currency conversion:{" "}
+                            <span className="font-mono font-semibold">{internalFromCurrency} → {internalToCurrency}</span>
+                          </span>
+                          <span className="font-mono font-semibold">
+                            {loadingInternalFx && !internalFxPreview?.rate
+                              ? "Fetching live FX rate…"
+                              : internalFxPreview?.available && internalFxPreview.rate
+                                ? `1 ${internalFromCurrency} = ${internalFxPreview.rate.toFixed(4)} ${internalToCurrency}`
+                                : "Live FX rate temporarily unavailable"}
+                          </span>
+                        </div>
+                        {internalFxPreview?.available && internalFxPreview.rate && cleanedInternalAmtNum ? (
+                          <p className="font-mono text-xs pt-0.5">
+                            Debit <span className="font-semibold">{displayAmount(cleanedInternalAmtNum, internalFromCurrency)}</span> →{" "}
+                            {features.requireApprovalForInternalTransfers ? "Est. Credit on Approval" : "Credit"}{" "}
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                              {displayAmount(cleanedInternalAmtNum * internalFxPreview.rate, internalToCurrency)}
+                            </span>
+                          </p>
+                        ) : null}
                       </div>
                     )}
 
@@ -1463,19 +1590,30 @@ export default function TransfersPage() {
                       const fromAcc = accountById.get(t.fromAccountId);
                       const toAcc = accountById.get(t.toAccountId);
                       const rowCurr = accountCurrency(fromAcc ?? toAcc, user);
+                      const isCreditLeg = t.fromAccountId == null && t.toAccountId != null;
+                      const isDebitLeg = t.fromAccountId != null && t.toAccountId == null;
+                      const routeLabel = isCreditLeg
+                        ? `${toAcc ? accountLabel(toAcc) : `Account #${t.toAccountId}`} (FX Credit)`
+                        : isDebitLeg
+                          ? `${fromAcc ? accountLabel(fromAcc) : `Account #${t.fromAccountId}`} (FX Debit)`
+                          : `${fromAcc ? accountLabel(fromAcc) : `Account #${t.fromAccountId}`} → ${toAcc ? accountLabel(toAcc) : `Account #${t.toAccountId}`}`;
                       return (
                         <div key={t.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                               <span className="font-mono text-xs text-slate-500 dark:text-muted-foreground">TXN-{t.id}</span>
                               <span className="text-sm font-medium text-slate-900 dark:text-foreground">
-                                {fromAcc ? accountLabel(fromAcc) : `Account #${t.fromAccountId}`} → {toAcc ? accountLabel(toAcc) : `Account #${t.toAccountId}`}
+                                {routeLabel}
                               </span>
                               <StatusLabel status={t.status} />
                             </div>
+                            {t.description && /FX/i.test(t.description) && (
+                              <p className="text-xs text-slate-600 dark:text-muted-foreground truncate">{t.description}</p>
+                            )}
                             <p className="text-xs text-slate-500 dark:text-muted-foreground font-sans tabular-nums">{transactionDate(t.createdAt, true)}</p>
                           </div>
                           <p className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground whitespace-nowrap shrink-0">
+                            {isCreditLeg ? "+" : isDebitLeg ? "-" : ""}
                             {displayAmount(t.amount, rowCurr)}
                           </p>
                         </div>

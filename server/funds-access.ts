@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import type { Express, RequestHandler } from "express";
 import type { FundsAccess } from "../shared/funds-access";
+import { accountCurrency } from "../shared/balance-currency";
+import { fetchLiveFxRate } from "./market/live-market";
 
 // A notice decision cannot survive a later payment/credit or fee reduction.
 // Fingerprint the whole qualifying history, not MAX(id): an older pending
@@ -129,7 +131,17 @@ export function registerDebtRestrictionNoticeRoutes(app: Express, pool: Pool, re
 }
 
 /** Trusted admin operation. A pending request alone is never proof of payment. */
-export async function approvePayment(pool: Pool, transactionId: number) {
+export async function approvePayment(pool: Pool, transactionId: number): Promise<{
+  transactionId: number;
+  creditTransactionId?: number;
+  fxConversion?: {
+    fromCurrency: string;
+    toCurrency: string;
+    fxRate: number;
+    debitAmount: string;
+    creditAmount: string;
+  };
+}> {
   if (!Number.isInteger(transactionId) || transactionId <= 0) throw new FundsAccessError("Invalid transaction",400);
   const client = await pool.connect();
   try {
@@ -143,6 +155,47 @@ export async function approvePayment(pool: Pool, transactionId: number) {
     if (!Number.isFinite(Number(txn.amount)) || Number(txn.amount) <= 0) throw new FundsAccessError("Invalid transaction amount",400);
     await client.query("SELECT id FROM accounts WHERE id=ANY($1::integer[]) ORDER BY id FOR UPDATE",
       [[txn.from_account_id, txn.to_account_id].filter(id => id != null)]);
+
+    let fxConversion:
+      | { fromCurrency: string; toCurrency: string; fxRate: number; debitAmount: string; creditAmount: string }
+      | undefined;
+    if (txn.from_account_id && txn.to_account_id && txn.from_account_id !== txn.to_account_id) {
+      const { rows: currRows } = await client.query(
+        `SELECT a.id, a.currency, u.display_currency AS "ownerDisplayCurrency"
+         FROM accounts a
+         JOIN users u ON u.id = a.user_id
+         WHERE a.id = ANY($1::integer[])`,
+        [[txn.from_account_id, txn.to_account_id]],
+      );
+      const byAccId = new Map<number, any>((currRows || []).map((r: any) => [Number(r.id), r]));
+      const fromRow = byAccId.get(Number(txn.from_account_id));
+      const toRow = byAccId.get(Number(txn.to_account_id));
+      if (fromRow && toRow) {
+        const fromCurr = accountCurrency({ currency: fromRow.currency }, { displayCurrency: fromRow.ownerDisplayCurrency });
+        const toCurr = accountCurrency({ currency: toRow.currency }, { displayCurrency: toRow.ownerDisplayCurrency });
+        if (fromCurr !== toCurr) {
+          const rate = await fetchLiveFxRate(fromCurr, toCurr);
+          if (!rate || !Number.isFinite(rate) || rate <= 0) {
+            throw new FundsAccessError(`Live FX rate for ${fromCurr}/${toCurr} is temporarily unavailable.`, 503);
+          }
+          const debitAmount = Number(txn.amount).toFixed(2);
+          const creditAmount = (Number(txn.amount) * rate).toFixed(2);
+          if (!Number.isFinite(Number(creditAmount)) || Number(creditAmount) <= 0) {
+            throw new FundsAccessError("Converted transfer amount must be positive", 400);
+          }
+          fxConversion = {
+            fromCurrency: fromCurr,
+            toCurrency: toCurr,
+            fxRate: rate,
+            debitAmount,
+            creditAmount,
+          };
+        }
+      }
+    }
+
+    const creditAmountToPost = fxConversion ? fxConversion.creditAmount : txn.amount;
+
     if (txn.from_account_id) {
       const { rows: [source] } = await client.query("SELECT user_id FROM accounts WHERE id=$1",[txn.from_account_id]);
       if (!source) throw new FundsAccessError("Source account unavailable",400);
@@ -159,22 +212,72 @@ export async function approvePayment(pool: Pool, transactionId: number) {
         FROM accounts a JOIN users u ON a.user_id=u.id WHERE a.id=$1 FOR UPDATE OF a,u
       `,[txn.to_account_id]);
       if (!destination) throw new FundsAccessError("Destination account unavailable",400);
-      await client.query("UPDATE accounts SET balance=balance+$2::numeric WHERE id=$1",[txn.to_account_id,txn.amount]);
+      await client.query("UPDATE accounts SET balance=balance+$2::numeric WHERE id=$1",[txn.to_account_id, creditAmountToPost]);
       if (!txn.from_account_id && txn.transaction_type === "transfer" &&
           destination.debt_clearance_required && destination.debt_payment_account_id === txn.to_account_id) {
         await client.query("UPDATE users SET debt_payment_confirmed_at=NOW() WHERE id=$1",[destination.user_id]);
         await client.query(`INSERT INTO fee_audit(actor,action,detail) VALUES ('admin','debt_payment_recorded',$1::jsonb)`,
-          [JSON.stringify({userId:destination.user_id,accountId:txn.to_account_id,transactionId,amount:txn.amount})]);
+          [JSON.stringify({userId:destination.user_id,accountId:txn.to_account_id,transactionId,amount:creditAmountToPost})]);
       }
     }
-    await client.query("UPDATE transactions SET status='completed' WHERE id=$1",[transactionId]);
-    if (txn.from_account_id && txn.cash_debit_deferred) {
-      await client.query("SELECT record_cash_posting($1::integer,$2::integer)",[transactionId,txn.from_account_id]);
+
+    let creditTransactionId: number | undefined;
+    if (fxConversion && txn.from_account_id && txn.to_account_id) {
+      const fxSummary = `FX transfer: ${fxConversion.fromCurrency} ${fxConversion.debitAmount} → ${fxConversion.toCurrency} ${fxConversion.creditAmount} @ ${fxConversion.fxRate.toFixed(4)}`;
+      const baseDesc = typeof txn.description === "string" && txn.description.trim()
+        ? txn.description.replace(/\s*\[FX pending:[^\]]*\]/i, "").trim()
+        : "";
+      const debitDesc = (baseDesc ? `${baseDesc} · ${fxSummary} (Debit)` : `${fxSummary} (Debit)`).slice(0, 250);
+      const creditDesc = (baseDesc ? `${baseDesc} · ${fxSummary} (Credit)` : `${fxSummary} (Credit)`).slice(0, 250);
+
+      await client.query(
+        `UPDATE transactions
+         SET status = 'completed',
+             cash_debit_deferred = FALSE,
+             to_account_id = NULL,
+             description = $2
+         WHERE id = $1`,
+        [transactionId, debitDesc],
+      );
+
+      const { rows: [creditTxn] } = await client.query(
+        `INSERT INTO transactions
+           (from_account_id, to_account_id, amount, description, transaction_type, status,
+            cash_debit_deferred, entry_origin, evidence_ref, audit_reason, admin_notes, is_demo)
+         VALUES (NULL, $1, $2::numeric, $3, $4, 'completed',
+                 FALSE, $5, $6, $7, $8, FALSE)
+         RETURNING id`,
+        [
+          txn.to_account_id,
+          fxConversion.creditAmount,
+          creditDesc,
+          txn.transaction_type || "transfer",
+          txn.entry_origin || "client",
+          txn.evidence_ref ?? null,
+          txn.audit_reason ?? null,
+          txn.admin_notes ?? null,
+        ],
+      );
+      creditTransactionId = creditTxn?.id ? Number(creditTxn.id) : undefined;
+
+      if (txn.cash_debit_deferred) {
+        await client.query("SELECT record_cash_posting($1::integer,$2::integer)", [transactionId, txn.from_account_id]);
+      }
+      if (creditTransactionId) {
+        await client.query("SELECT record_cash_posting($1::integer,$2::integer)", [creditTransactionId, txn.to_account_id]);
+      }
+    } else {
+      await client.query("UPDATE transactions SET status='completed' WHERE id=$1",[transactionId]);
+      if (txn.from_account_id && txn.cash_debit_deferred) {
+        await client.query("SELECT record_cash_posting($1::integer,$2::integer)",[transactionId,txn.from_account_id]);
+      }
+      if (txn.to_account_id) {
+        await client.query("SELECT record_cash_posting($1::integer,$2::integer)",[transactionId,txn.to_account_id]);
+      }
     }
-    if (txn.to_account_id) {
-      await client.query("SELECT record_cash_posting($1::integer,$2::integer)",[transactionId,txn.to_account_id]);
-    }
+
     await client.query("COMMIT");
+    return { transactionId, creditTransactionId, fxConversion };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

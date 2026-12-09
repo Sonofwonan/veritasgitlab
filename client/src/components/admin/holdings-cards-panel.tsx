@@ -902,7 +902,7 @@ export function HoldingsAndCardsPanel({
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-slate-300 font-medium">Daily Limit (CAD)</label>
+                    <label className="text-slate-300 font-medium">Daily Limit</label>
                     <Input
                       type="text"
                       inputMode="decimal"

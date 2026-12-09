@@ -37,9 +37,8 @@ import {
   UserCheck,
   XCircle,
 } from "lucide-react";
-import { formatCAD } from "@shared/fees";
 import { accountCurrency, formatBalance } from "@shared/balance-currency";
-import { accountLabel, ADMIN_TRANSACTION_TYPES, transactionTypeLabel, type AdminTransactionType } from "@shared/account-display";
+import { accountLabel, ADMIN_TRANSACTION_TYPES, transactionTypeLabel, type AdminTransactionType, type CashPosting } from "@shared/account-display";
 import { validatePositiveAmount } from "@shared/banking-validation";
 import {
   buildTransferApprovedMessage,
@@ -203,14 +202,14 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     queryClient.invalidateQueries({ queryKey: ["/api/admin/audit-trail"] });
   };
 
-  const buildTxnDetails = (txn: any): TransferNotificationDetails => {
-    const formattedAmount = formatBalance(
-      txn.amount,
-      accountCurrency(
-        { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
-        { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
-      ),
+  const resolveTxnCurrency = (txn: any) =>
+    accountCurrency(
+      { currency: txn?.fromAccountCurrency ?? txn?.toAccountCurrency },
+      { displayCurrency: txn?.fromUserDisplayCurrency ?? txn?.toUserDisplayCurrency ?? txn?.clientDisplayCurrency },
     );
+
+  const buildTxnDetails = (txn: any): TransferNotificationDetails => {
+    const formattedAmount = formatBalance(txn.amount, resolveTxnCurrency(txn));
     const fromAccountName = txn.fromAccountLabel
       ? `${txn.fromAccountLabel}${txn.fromAccountNumber ? ` (${txn.fromAccountNumber})` : ""}`
       : null;
@@ -625,6 +624,43 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
     return allAccounts.filter((a: any) => a.userId === uid);
   }, [allAccounts, postingForm.clientUserId]);
 
+  const selectedPostingFromAcc = useMemo(
+    () => (Array.isArray(allAccounts) ? allAccounts.find((a: any) => String(a.id) === postingForm.fromAccountId) : null),
+    [allAccounts, postingForm.fromAccountId],
+  );
+  const selectedPostingToAcc = useMemo(
+    () => (Array.isArray(allAccounts) ? allAccounts.find((a: any) => String(a.id) === postingForm.toAccountId) : null),
+    [allAccounts, postingForm.toAccountId],
+  );
+  const postingFromCurrency = selectedPostingFromAcc
+    ? accountCurrency(selectedPostingFromAcc, { displayCurrency: selectedPostingFromAcc.displayCurrency })
+    : null;
+  const postingToCurrency = selectedPostingToAcc
+    ? accountCurrency(selectedPostingToAcc, { displayCurrency: selectedPostingToAcc.displayCurrency })
+    : null;
+  const activePostingCurrency =
+    postingForm.postingType === "transfer"
+      ? (postingFromCurrency ?? postingToCurrency ?? "CAD")
+      : (postingToCurrency ?? "CAD");
+  const isPostingCrossCurrency = Boolean(
+    postingForm.postingType === "transfer" &&
+      postingFromCurrency &&
+      postingToCurrency &&
+      postingFromCurrency !== postingToCurrency,
+  );
+
+  const { data: postingFxRateData, isFetching: loadingPostingFx } = useQuery<{
+    from: string;
+    to: string;
+    rate: number | null;
+  }>({
+    queryKey: ["/api/admin/fx-rate", "posting", postingFromCurrency, postingToCurrency],
+    queryFn: () =>
+      adminGet(`/api/admin/fx-rate?from=${encodeURIComponent(postingFromCurrency!)}&to=${encodeURIComponent(postingToCurrency!)}`),
+    enabled: subView === "create" && isPostingCrossCurrency,
+    staleTime: 30_000,
+  });
+
   const previewMutation = useMutation({
     mutationFn: async () => {
       const parsedDate = new Date(postingForm.effectiveDate);
@@ -1028,7 +1064,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 kind: "transaction",
                                 id: txn.id,
                                 title: `Delete client request TXN-${txn.id}?`,
-                                summary: `Permanently delete pending ${txn.direction || txn.transactionType || "transaction"} request (${formatCAD(txn.amount)}) for ${txn.userName || "client"} from the database.`,
+                                summary: `Permanently delete pending ${txn.direction || txn.transactionType || "transaction"} request (${formatBalance(txn.amount, resolveTxnCurrency(txn))}) for ${txn.userName || "client"} from the database.`,
                                 isCompletedTxn: false,
                               });
                             }}
@@ -1101,6 +1137,16 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     const amountNum = Number(req.amount);
                     const fromBefore = req.fromAccountBalance != null ? Number(req.fromAccountBalance) : null;
                     const toBefore = req.toAccountBalance != null ? Number(req.toAccountBalance) : null;
+                    const reqFromCurr = accountCurrency(
+                      { currency: req.fromAccountCurrency },
+                      { displayCurrency: req.clientDisplayCurrency },
+                    );
+                    const reqToCurr = accountCurrency(
+                      { currency: req.toAccountCurrency },
+                      { displayCurrency: req.clientDisplayCurrency },
+                    );
+                    const isReqCrossCurrency = Boolean(req.fromAccountId && req.toAccountId && reqFromCurr !== reqToCurr);
+                    const reqAmountCurrency = req.fromAccountId ? reqFromCurr : reqToCurr;
                     return (
                       <div
                         key={req.id}
@@ -1168,12 +1214,12 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                               {req.fromAccountId && (
                                 <div className="rounded-lg bg-slate-800/70 border border-slate-600/50 px-3 py-2 text-xs">
                                   <p className="text-slate-400">
-                                    Source: <span className="text-slate-200">{req.fromAccountLabel}</span> ({req.fromAccountNumber})
+                                    Source ({reqFromCurr}): <span className="text-slate-200">{req.fromAccountLabel}</span> ({req.fromAccountNumber})
                                   </p>
                                   <p className="mt-1 font-mono text-slate-200">
-                                    {fromBefore != null ? formatCAD(fromBefore) : "—"} →{" "}
+                                    {fromBefore != null ? formatBalance(fromBefore, reqFromCurr) : "—"} →{" "}
                                     <span className="text-red-300 font-semibold">
-                                      {fromBefore != null ? formatCAD(fromBefore - amountNum) : "—"}
+                                      {fromBefore != null ? formatBalance(fromBefore - amountNum, reqFromCurr) : "—"}
                                     </span>
                                   </p>
                                 </div>
@@ -1181,13 +1227,19 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                               {req.toAccountId && (
                                 <div className="rounded-lg bg-slate-800/70 border border-slate-600/50 px-3 py-2 text-xs">
                                   <p className="text-slate-400">
-                                    Destination: <span className="text-slate-200">{req.toAccountLabel}</span> ({req.toAccountNumber})
+                                    Destination ({reqToCurr}): <span className="text-slate-200">{req.toAccountLabel}</span> ({req.toAccountNumber})
                                   </p>
                                   <p className="mt-1 font-mono text-slate-200">
-                                    {toBefore != null ? formatCAD(toBefore) : "—"} →{" "}
-                                    <span className="text-emerald-300 font-semibold">
-                                      {toBefore != null ? formatCAD(toBefore + amountNum) : "—"}
-                                    </span>
+                                    {toBefore != null ? formatBalance(toBefore, reqToCurr) : "—"} →{" "}
+                                    {isReqCrossCurrency ? (
+                                      <span className="text-sky-300 font-semibold">
+                                        +Live FX ({reqFromCurr} → {reqToCurr}) on approval
+                                      </span>
+                                    ) : (
+                                      <span className="text-emerald-300 font-semibold">
+                                        {toBefore != null ? formatBalance(toBefore + amountNum, reqToCurr) : "—"}
+                                      </span>
+                                    )}
                                   </p>
                                 </div>
                               )}
@@ -1195,7 +1247,9 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                           </div>
 
                           <div className="flex flex-col sm:flex-row lg:flex-col sm:items-center lg:items-end justify-between gap-2.5 pt-2.5 border-t border-slate-600/40 lg:border-t-0 lg:pt-0 w-full lg:w-auto shrink-0">
-                            <span className="text-white font-bold text-lg whitespace-nowrap tabular-nums">{formatCAD(req.amount)}</span>
+                            <span className="text-white font-bold text-lg whitespace-nowrap tabular-nums">
+                              {formatBalance(req.amount, reqAmountCurrency)}
+                            </span>
                             {isSameAdmin ? (
                               <span className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1">
                                 Created by you — another admin must approve
@@ -1237,7 +1291,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                     kind: "posting",
                                     id: req.id,
                                     title: `Delete posting request APR-${req.id}?`,
-                                    summary: `Permanently remove staff posting request APR-${req.id} (${formatCAD(req.amount)}) and its linked audit events.`,
+                                    summary: `Permanently remove staff posting request APR-${req.id} (${formatBalance(req.amount, reqAmountCurrency)}) and its linked audit events.`,
                                   });
                                 }}
                                 className="w-full sm:w-auto border-red-500/40 text-red-400 hover:bg-red-500/10 gap-1 whitespace-nowrap"
@@ -1416,7 +1470,9 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 </div>
 
                 <div className="space-y-1.5">
-                  <label htmlFor="posting-amount" className="text-xs uppercase tracking-wider text-slate-400 font-semibold">Amount (CAD)</label>
+                  <label htmlFor="posting-amount" className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+                    Amount ({activePostingCurrency})
+                  </label>
                   <Input
                     id="posting-amount"
                     name="amount"
@@ -1432,6 +1488,28 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     <p className="text-[11px] text-rose-400">
                       {(validatePositiveAmount(postingForm.amount, { label: "Posting amount" }) as { valid: false; message: string }).message}
                     </p>
+                  )}
+                  {isPostingCrossCurrency && postingFromCurrency && postingToCurrency && (
+                    <div className="rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[11px] text-sky-200 space-y-0.5">
+                      <p className="font-mono">
+                        Live FX ({postingFromCurrency} → {postingToCurrency}):{" "}
+                        {loadingPostingFx && !postingFxRateData?.rate
+                          ? "Fetching…"
+                          : postingFxRateData?.rate
+                            ? `1 ${postingFromCurrency} = ${Number(postingFxRateData.rate).toFixed(4)} ${postingToCurrency}`
+                            : "Rate temporarily unavailable"}
+                      </p>
+                      {postingFxRateData?.rate && validatePositiveAmount(postingForm.amount, { label: "Posting amount" }).valid && (
+                        <p className="font-mono text-emerald-300 font-semibold">
+                          Est. Credit:{" "}
+                          {formatBalance(
+                            Number((validatePositiveAmount(postingForm.amount, { label: "Posting amount" }) as { valid: true; canonical: string }).canonical) *
+                              Number(postingFxRateData.rate),
+                            postingToCurrency,
+                          )}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1550,7 +1628,13 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                   <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
                     <span className="text-slate-400 uppercase">Amount & Effective Date</span>
                     <p className="text-white font-semibold mt-0.5">
-                      {formatCAD(postingPreview.amount)} · {new Date(postingPreview.effectiveDate).toLocaleString()}
+                      {formatBalance(postingPreview.amount, postingPreview.fromCurrency || postingPreview.toCurrency || "CAD")}
+                      {postingPreview.isCrossCurrency && postingPreview.fxRate ? (
+                        <span className="text-emerald-300 font-mono text-xs ml-1.5">
+                          → {formatBalance(postingPreview.creditAmount, postingPreview.toCurrency)} (@ {Number(postingPreview.fxRate).toFixed(4)})
+                        </span>
+                      ) : null}
+                      {" · "}{new Date(postingPreview.effectiveDate).toLocaleString()}
                     </p>
                   </div>
                   <div className="bg-slate-800/60 rounded-lg p-3 border border-slate-700">
@@ -1585,22 +1669,25 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-700/60">
-                      {postingPreview.affectedAccounts.map((acc: any) => (
+                      {postingPreview.affectedAccounts.map((acc: any) => {
+                        const rowCurr = acc.currency || "CAD";
+                        return (
                         <tr key={acc.accountId} className="text-slate-200">
                           <td className="px-3 py-2.5">
                             <div className="font-medium text-white">{acc.accountLabel}</div>
-                            <div className="text-xs text-slate-400 font-mono">{acc.accountNumber} · {acc.ownerName}</div>
+                            <div className="text-xs text-slate-400 font-mono">{acc.accountNumber} · {acc.ownerName} ({rowCurr})</div>
                           </td>
                           <td className="px-3 py-2.5 capitalize text-xs text-slate-300">{acc.role}</td>
-                          <td className="px-3 py-2.5 text-right font-mono">{formatCAD(acc.balanceBefore)}</td>
+                          <td className="px-3 py-2.5 text-right font-mono">{formatBalance(acc.balanceBefore, rowCurr)}</td>
                           <td className={`px-3 py-2.5 text-right font-mono font-semibold ${String(acc.delta).startsWith("+") ? "text-emerald-400" : "text-red-400"}`}>
-                            {acc.delta.startsWith("+") ? `+${formatCAD(acc.delta.slice(1))}` : `-${formatCAD(acc.delta.slice(1))}`}
+                            {acc.delta.startsWith("+") ? `+${formatBalance(acc.delta.slice(1), rowCurr)}` : `-${formatBalance(acc.delta.slice(1), rowCurr)}`}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono font-semibold text-white">
-                            {formatCAD(acc.balanceAfter)}
+                            {formatBalance(acc.balanceAfter, rowCurr)}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1743,15 +1830,43 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                 {txn.entryOrigin === "staff" ? "Staff" : "Client"}
                               </span>
                             </div>
-                            <span className="font-semibold text-white text-sm tabular-nums whitespace-nowrap shrink-0">
-                              {formatBalance(
-                                txn.amount,
-                                accountCurrency(
-                                  { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
-                                  { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
-                                ),
+                            <div className="flex flex-col items-end text-right shrink-0">
+                              <span className="font-semibold text-white text-sm tabular-nums whitespace-nowrap">
+                                {formatBalance(
+                                  txn.amount,
+                                  accountCurrency(
+                                    { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+                                    { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                                  ),
+                                )}
+                              </span>
+                              {txn.status === "completed" && Array.isArray(txn.cashPostings) && txn.cashPostings.length > 0 && (
+                                <div className="mt-0.5 space-y-0.5">
+                                  {(txn.cashPostings as CashPosting[]).map((posting) => {
+                                    const postingCurr = accountCurrency(
+                                      { currency: posting.currency },
+                                      { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                                    );
+                                    return (
+                                      <div
+                                        key={posting.accountId}
+                                        data-admin-balance-after={posting.accountId}
+                                        className="text-[11px] text-slate-400 font-mono tabular-nums"
+                                      >
+                                        <span>
+                                          {txn.cashPostings.length > 1 || posting.accountName
+                                            ? `Bal. after (${posting.accountName}): `
+                                            : "Bal. after: "}
+                                        </span>
+                                        <span className="text-emerald-300/90 font-medium whitespace-nowrap">
+                                          {formatBalance(posting.balanceAfter, postingCurr)}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
                               )}
-                            </span>
+                            </div>
                           </div>
 
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -1852,7 +1967,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                   kind: "transaction",
                                   id: txn.id,
                                   title: `Delete transaction TXN-${txn.id}?`,
-                                  summary: `Permanently delete TXN-${txn.id} (${formatCAD(txn.amount)} · ${txn.status}) along with linked audit trail, historical balance references, and fee assessment links.`,
+                                  summary: `Permanently delete TXN-${txn.id} (${formatBalance(txn.amount, resolveTxnCurrency(txn))} · ${txn.status}) along with linked audit trail, historical balance references, and fee assessment links.`,
                                   isCompletedTxn: txn.status === "completed",
                                 });
                               }}
@@ -1890,7 +2005,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                         <th className="text-left py-3 pr-3 font-medium">ID & Origin</th>
                         <th className="text-left py-3 pr-3 font-medium">Client & Accounts</th>
                         <th className="text-left py-3 pr-3 font-medium">Direction</th>
-                        <th className="text-right py-3 pr-3 font-medium">Amount</th>
+                        <th className="text-right py-3 pr-3 font-medium">Amount &amp; Bal. After</th>
                         <th className="text-left py-3 pr-3 font-medium">Status</th>
                         <th className="text-left py-3 pr-3 font-medium">Effective Date</th>
                         <th className="text-left py-3 pr-3 font-medium">Audit Summary</th>
@@ -1943,13 +2058,41 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                               <div className="text-slate-400 text-xs mt-0.5 max-w-[220px] truncate">{txn.description || "—"}</div>
                             </td>
                             <td className="py-3 pr-3 whitespace-nowrap">{directionBadge(txn.direction || txn.transactionType)}</td>
-                            <td className="py-3 pr-3 text-right font-semibold text-white whitespace-nowrap">
-                              {formatBalance(
-                                txn.amount,
-                                accountCurrency(
-                                  { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
-                                  { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
-                                ),
+                            <td className="py-3 pr-3 text-right whitespace-nowrap">
+                              <div className="font-semibold text-white tabular-nums">
+                                {formatBalance(
+                                  txn.amount,
+                                  accountCurrency(
+                                    { currency: txn.fromAccountCurrency ?? txn.toAccountCurrency },
+                                    { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                                  ),
+                                )}
+                              </div>
+                              {txn.status === "completed" && Array.isArray(txn.cashPostings) && txn.cashPostings.length > 0 && (
+                                <div className="mt-0.5 space-y-0.5">
+                                  {(txn.cashPostings as CashPosting[]).map((posting) => {
+                                    const postingCurr = accountCurrency(
+                                      { currency: posting.currency },
+                                      { displayCurrency: txn.fromUserDisplayCurrency ?? txn.toUserDisplayCurrency },
+                                    );
+                                    return (
+                                      <div
+                                        key={posting.accountId}
+                                        data-admin-balance-after={posting.accountId}
+                                        className="text-[11px] font-normal text-slate-400 font-mono tabular-nums"
+                                      >
+                                        <span>
+                                          {txn.cashPostings.length > 1 || posting.accountName
+                                            ? `Bal. after (${posting.accountName}): `
+                                            : "Bal. after: "}
+                                        </span>
+                                        <span className="text-emerald-300/90 font-medium">
+                                          {formatBalance(posting.balanceAfter, postingCurr)}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
                               )}
                             </td>
                             <td className="py-3 pr-3 whitespace-nowrap">
@@ -2069,7 +2212,7 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                                     kind: "transaction",
                                     id: txn.id,
                                     title: `Delete transaction TXN-${txn.id}?`,
-                                    summary: `Permanently delete TXN-${txn.id} (${formatCAD(txn.amount)} · ${txn.status}) along with linked audit trail, historical balance references, and fee assessment links.`,
+                                    summary: `Permanently delete TXN-${txn.id} (${formatBalance(txn.amount, resolveTxnCurrency(txn))} · ${txn.status}) along with linked audit trail, historical balance references, and fee assessment links.`,
                                     isCompletedTxn: txn.status === "completed",
                                   });
                                 }}
@@ -2807,7 +2950,30 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                 <p className="text-slate-400">Transaction Type: <span className="text-white font-medium">{transactionTypeLabel(approvePostingDialog?.transactionType)}</span></p>
               )}
               <p className="text-slate-400">Client: <span className="text-white">{approvePostingDialog?.clientName}</span></p>
-              <p className="text-slate-400">Amount: <span className="text-white font-semibold">{approvePostingDialog ? formatCAD(approvePostingDialog.amount) : ""}</span></p>
+              <p className="text-slate-400">
+                Amount:{" "}
+                <span className="text-white font-semibold">
+                  {approvePostingDialog
+                    ? formatBalance(
+                        approvePostingDialog.amount,
+                        accountCurrency(
+                          { currency: approvePostingDialog.fromAccountCurrency ?? approvePostingDialog.toAccountCurrency },
+                          { displayCurrency: approvePostingDialog.clientDisplayCurrency },
+                        ),
+                      )
+                    : ""}
+                </span>
+              </p>
+              {approvePostingDialog?.fromAccountId &&
+                approvePostingDialog?.toAccountId &&
+                accountCurrency({ currency: approvePostingDialog.fromAccountCurrency }, { displayCurrency: approvePostingDialog.clientDisplayCurrency }) !==
+                  accountCurrency({ currency: approvePostingDialog.toAccountCurrency }, { displayCurrency: approvePostingDialog.clientDisplayCurrency }) && (
+                  <p className="text-sky-300 text-[11px]">
+                    Cross-currency settlement:{" "}
+                    {accountCurrency({ currency: approvePostingDialog.fromAccountCurrency }, { displayCurrency: approvePostingDialog.clientDisplayCurrency })} →{" "}
+                    {accountCurrency({ currency: approvePostingDialog.toAccountCurrency }, { displayCurrency: approvePostingDialog.clientDisplayCurrency })} converts automatically at the live FX rate upon approval.
+                  </p>
+                )}
               <p className="text-slate-400">Created By: <span className="text-white">{approvePostingDialog?.createdByStaffName} (@{approvePostingDialog?.createdByStaffUsername})</span></p>
               <p className="text-slate-400">Evidence Ref: <span className="text-white font-mono">{approvePostingDialog?.evidenceRef}</span></p>
               <p className="text-slate-400">Reason: <span className="text-slate-200">{approvePostingDialog?.reason}</span></p>
@@ -2946,7 +3112,22 @@ export function AdminTransactions({ adminKey, currentStaff, allUsers }: AdminTra
                     </select>
                   </div>
                   <div>
-                    <label className="text-slate-400 block mb-1">Corrected Amount (CAD)</label>
+                    <label className="text-slate-400 block mb-1">
+                      Corrected Amount (
+                      {(() => {
+                        const targetAccId =
+                          reverseForm.postingType === "transfer" ? reverseForm.fromAccountId : reverseForm.toAccountId;
+                        const matchedAcc = Array.isArray(allAccounts)
+                          ? allAccounts.find((a: any) => String(a.id) === String(targetAccId))
+                          : null;
+                        return matchedAcc
+                          ? accountCurrency(matchedAcc, { displayCurrency: matchedAcc.displayCurrency })
+                          : reverseDialogTxn
+                            ? resolveTxnCurrency(reverseDialogTxn)
+                            : "CAD";
+                      })()}
+                      )
+                    </label>
                     <Input
                       value={reverseForm.amount}
                       onChange={(e) => setReverseForm(f => ({ ...f, amount: e.target.value }))}

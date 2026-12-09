@@ -15,7 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { invalidateAllAdminQueries } from "./admin-bulk-undo";
 import { accountLabel } from "@shared/account-display";
-import { formatBalance, type BalanceCurrency } from "@shared/balance-currency";
+import { accountCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 
 const TRANSACTION_TYPES = [
   { value: "transfer", label: "Transfer" },
@@ -57,8 +57,12 @@ export type EditableAdminTransaction = {
   userName?: string | null;
   fromAccountLabel?: string | null;
   fromAccountNumber?: string | null;
+  fromAccountCurrency?: string | null;
   toAccountLabel?: string | null;
   toAccountNumber?: string | null;
+  toAccountCurrency?: string | null;
+  fromUserDisplayCurrency?: string | null;
+  toUserDisplayCurrency?: string | null;
 };
 
 export type EditTransactionAccountOption = {
@@ -66,6 +70,8 @@ export type EditTransactionAccountOption = {
   accountNumber?: string;
   accountType: string;
   displayName?: string | null;
+  currency?: string | null;
+  displayCurrency?: string | null;
   userId?: number;
   userName?: string;
 };
@@ -170,6 +176,32 @@ export function EditTransactionDialog({
 
   const parsedFromId = fromAccountId ? Number(fromAccountId) : null;
   const parsedToId = toAccountId ? Number(toAccountId) : null;
+  const resolveAccountCurr = (accId: number | null): BalanceCurrency => {
+    if (accId != null) {
+      const accOpt = accounts.find((a) => a.id === accId);
+      if (accOpt) {
+        return accountCurrency(accOpt, { displayCurrency: accOpt.displayCurrency ?? currency });
+      }
+      if (transaction?.fromAccountId === accId) {
+        return accountCurrency(
+          { currency: transaction.fromAccountCurrency },
+          { displayCurrency: transaction.fromUserDisplayCurrency ?? currency },
+        );
+      }
+      if (transaction?.toAccountId === accId) {
+        return accountCurrency(
+          { currency: transaction.toAccountCurrency },
+          { displayCurrency: transaction.toUserDisplayCurrency ?? currency },
+        );
+      }
+    }
+    return currency;
+  };
+  const fromCurr = parsedFromId != null ? resolveAccountCurr(parsedFromId) : currency;
+  const toCurr = parsedToId != null ? resolveAccountCurr(parsedToId) : currency;
+  const activeEditCurrency =
+    parsedFromId != null ? fromCurr : parsedToId != null ? toCurr : currency;
+  const isCrossCurrencyPair = Boolean(parsedFromId != null && parsedToId != null && fromCurr !== toCurr);
   const cleanedAmount = amount.trim().replace(/[,\s]/g, "");
   const amountValid = /^\d+(\.\d{1,2})?$/.test(cleanedAmount) && Number(cleanedAmount) > 0;
   const accountsValid =
@@ -206,10 +238,11 @@ export function EditTransactionDialog({
       .map((id) => {
         const delta = (newEffects.get(id) ?? 0) - (oldEffects.get(id) ?? 0);
         const label = accountOptions.find((a) => a.id === id)?.label || `Account #${id}`;
-        return { id, label, delta };
+        const accCurrency = resolveAccountCurr(id);
+        return { id, label, delta, accCurrency };
       })
       .filter((item) => Math.abs(item.delta) >= 0.005);
-  }, [transaction, syncBalances, amountValid, accountsValid, status, cleanedAmount, parsedFromId, parsedToId, accountOptions]);
+  }, [transaction, syncBalances, amountValid, accountsValid, status, cleanedAmount, parsedFromId, parsedToId, accountOptions, accounts, currency]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -356,7 +389,7 @@ export function EditTransactionDialog({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label htmlFor="edit-txn-amount" className="text-slate-300 font-medium block">
-                  Amount ({currency})
+                  Amount ({activeEditCurrency})
                 </label>
                 <Input
                   id="edit-txn-amount"
@@ -498,7 +531,13 @@ export function EditTransactionDialog({
               </span>
             </label>
 
-            {previewDeltas.length > 0 && (
+            {isCrossCurrencyPair && syncBalances && (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                Source ({fromCurr}) and destination ({toCurr}) use different currencies. Disable automatic balance reconciliation below to edit metadata only, or adjust accounts separately via Staff Posting / FX reversal.
+              </div>
+            )}
+
+            {previewDeltas.length > 0 && !isCrossCurrencyPair && (
               <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3 space-y-1.5 text-[11px]">
                 <p className="font-medium text-slate-300">Projected Account Balance Impact</p>
                 {previewDeltas.map((item) => (
@@ -510,7 +549,7 @@ export function EditTransactionDialog({
                       }`}
                     >
                       {item.delta >= 0 ? "+" : "-"}
-                      {formatBalance(Math.abs(item.delta), currency)}
+                      {formatBalance(Math.abs(item.delta), item.accCurrency)}
                     </span>
                   </div>
                 ))}

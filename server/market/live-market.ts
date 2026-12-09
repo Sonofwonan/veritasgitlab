@@ -246,6 +246,53 @@ export function normalizeQuotePriceAndCurrency(
 
 const fxRateCache = new Map<string, CacheEntry<number>>();
 const FX_CACHE_TTL_MS = 60_000;
+let fallbackRatesInFlight: Promise<Map<string, number> | null> | null = null;
+
+async function fetchFallbackUsdRates(): Promise<Map<string, number> | null> {
+  if (fallbackRatesInFlight) return fallbackRatesInFlight;
+  fallbackRatesInFlight = (async () => {
+    const urls = [
+      "https://open.er-api.com/v6/latest/USD",
+      "https://api.frankfurter.dev/v1/latest?base=USD",
+    ];
+    for (const url of urls) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+      try {
+        const res = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!res.ok) continue;
+        const data: any = await res.json();
+        const rawRates = data?.rates;
+        if (!rawRates || typeof rawRates !== "object") continue;
+        const now = Date.now();
+        const map = new Map<string, number>([["USD", 1]]);
+        for (const [code, val] of Object.entries(rawRates)) {
+          const upper = String(code).trim().toUpperCase();
+          const num = Number(val);
+          if (upper && Number.isFinite(num) && num > 0) {
+            map.set(upper, num);
+            fxRateCache.set(`USD->${upper}`, { value: num, expiresAt: now + FX_CACHE_TTL_MS });
+          }
+        }
+        if (map.size > 1) return map;
+      } catch {
+        // Try next public FX feed
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  })();
+
+  try {
+    return await fallbackRatesInFlight;
+  } finally {
+    fallbackRatesInFlight = null;
+  }
+}
 
 async function fetchUsdToCurrencyRate(currency: string): Promise<number | null> {
   const code = currency.trim().toUpperCase();
@@ -263,6 +310,13 @@ async function fetchUsdToCurrencyRate(currency: string): Promise<number | null> 
     fxRateCache.set(cacheKey, { value: quote.price, expiresAt: now + FX_CACHE_TTL_MS });
     return quote.price;
   }
+
+  const fallbackRates = await fetchFallbackUsdRates();
+  const fallbackVal = fallbackRates?.get(code);
+  if (fallbackVal && Number.isFinite(fallbackVal) && fallbackVal > 0) {
+    return fallbackVal;
+  }
+
   return cached?.value ?? null;
 }
 
@@ -300,6 +354,27 @@ export async function fetchLiveFxRatesForTarget(
     }),
   );
   return result;
+}
+
+export async function convertAmountWithFx(
+  amount: string | number,
+  fromCurrency: string,
+  toCurrency: string,
+): Promise<{ rate: number; convertedAmount: string; fromCurrency: string; toCurrency: string } | null> {
+  const from = fromCurrency.trim().toUpperCase() || "USD";
+  const to = toCurrency.trim().toUpperCase() || "USD";
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) return null;
+  const rate = await fetchLiveFxRate(from, to);
+  if (!rate || !Number.isFinite(rate) || rate <= 0) return null;
+  const converted = (numericAmount * rate).toFixed(2);
+  if (!Number.isFinite(Number(converted)) || Number(converted) <= 0) return null;
+  return {
+    rate,
+    convertedAmount: converted,
+    fromCurrency: from,
+    toCurrency: to,
+  };
 }
 
 export async function searchLiveSymbols(rawQuery: string): Promise<LiveMarketSearchItem[]> {

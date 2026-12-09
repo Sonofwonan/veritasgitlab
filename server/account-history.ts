@@ -1,5 +1,7 @@
 import type { Pool } from "pg";
 import type { Transaction } from "@shared/schema";
+import type { CashPosting } from "@shared/account-display";
+import { accountCurrency } from "@shared/balance-currency";
 
 /** Metadata only: never adjusts cash, seeds history, or executes billing. */
 export async function initializeAccountHistory(pool: Pool) {
@@ -150,4 +152,90 @@ export async function ownedCashHistory(pool: Pool, userId: number, ledger: Trans
       ? "Account transfer" : t.description,
     cashPostings: t.status === "completed" ? byTransaction.get(t.id) ?? [] : [],
   })).sort((a,b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime() || b.id-a.id);
+}
+
+/**
+ * Loads verified post-transaction account balances (`balanceAfter`) from
+ * `account_cash_changes` (and `historical_balance_postings` fallback) for a list
+ * of transaction IDs, grouped by transactionId.
+ */
+export async function loadCashPostingsByTransactionIds(
+  pool: Pick<Pool, "query">,
+  transactionIds: number[],
+): Promise<Map<number, CashPosting[]>> {
+  const uniqueIds = Array.from(
+    new Set(transactionIds.filter((id) => Number.isInteger(id) && id > 0)),
+  );
+  const byTransaction = new Map<number, CashPosting[]>();
+  if (uniqueIds.length === 0) return byTransaction;
+
+  const baseSelect = (fromUnion: string) => `
+    SELECT p.transaction_id AS "transactionId",
+           a.id AS "accountId",
+           COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "accountName",
+           a.account_number AS "accountNumber",
+           a.currency AS "accountCurrency",
+           u.display_currency AS "ownerDisplayCurrency",
+           p.balance_after::text AS "balanceAfter"
+    FROM (${fromUnion}) p
+    JOIN accounts a ON a.id = p.account_id
+    LEFT JOIN users u ON u.id = a.user_id
+    JOIN transactions t ON t.id = p.transaction_id
+    WHERE t.status = 'completed'
+    ORDER BY p.source_order ASC, p.id ASC`;
+
+  let rows: any[] = [];
+  try {
+    const res = await pool.query(
+      baseSelect(`
+        SELECT transaction_id, account_id, balance_after, id, 0 AS source_order
+        FROM account_cash_changes
+        WHERE transaction_id = ANY($1::integer[])
+        UNION ALL
+        SELECT h.transaction_id, h.account_id, h.balance_after, h.id, 1 AS source_order
+        FROM historical_balance_postings h
+        WHERE h.transaction_id = ANY($1::integer[])
+          AND NOT EXISTS (
+            SELECT 1 FROM account_cash_changes live
+            WHERE live.transaction_id = h.transaction_id AND live.account_id = h.account_id
+          )
+      `),
+      [uniqueIds],
+    );
+    rows = res.rows;
+  } catch {
+    try {
+      const res = await pool.query(
+        baseSelect(`
+          SELECT transaction_id, account_id, balance_after, id, 0 AS source_order
+          FROM account_cash_changes
+          WHERE transaction_id = ANY($1::integer[])
+        `),
+        [uniqueIds],
+      );
+      rows = res.rows;
+    } catch {
+      rows = [];
+    }
+  }
+
+  for (const row of rows) {
+    const txnId = Number(row.transactionId);
+    if (!Number.isInteger(txnId) || txnId <= 0) continue;
+    const posting: CashPosting = {
+      accountId: Number(row.accountId),
+      accountName: row.accountName || "Account",
+      accountNumber: row.accountNumber || "",
+      balanceAfter: String(row.balanceAfter),
+      currency: accountCurrency(
+        { currency: row.accountCurrency },
+        { displayCurrency: row.ownerDisplayCurrency },
+      ),
+    };
+    const list = byTransaction.get(txnId) ?? [];
+    list.push(posting);
+    byTransaction.set(txnId, list);
+  }
+
+  return byTransaction;
 }

@@ -46,4 +46,122 @@ describe("Funds access policy",()=>{
     await assert.rejects(()=>approvePayment(pool,99),/Only pending/);
     assert.equal(credits,1); assert.equal(receipts,1);
   });
+
+  it("converts cross-currency pending transfers (EUR -> USD) using live FX rate and records paired debit/credit legs", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("EUR=X")) {
+        return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: 0.8 } }] } }), { status: 200 });
+      }
+      if (url.includes("open.er-api.com")) {
+        return new Response(JSON.stringify({ result: "success", rates: { USD: 1, EUR: 0.8 } }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const txnState: any = {
+        id: 205,
+        status: "pending",
+        cash_debit_deferred: true,
+        from_account_id: 101,
+        to_account_id: 102,
+        amount: "100.00",
+        description: "Client FX transfer",
+        transaction_type: "transfer",
+        entry_origin: "client",
+      };
+      const balances: Record<number, number> = { 101: 500, 102: 200 };
+      const recordedPostings: Array<{ tid: number; aid: number }> = [];
+      let insertedCreditTxn: any = null;
+
+      const client = {
+        release() {},
+        async query(sql: string, params: any[] = []) {
+          const q = sql.trim();
+          if (q.startsWith("SELECT * FROM transactions WHERE id=$1")) {
+            return { rows: [{ ...txnState }] };
+          }
+          if (q.includes("WITH latest_notice AS")) {
+            return {
+              rows: [
+                {
+                  requiresPayment: false,
+                  paymentRecorded: false,
+                  locked: false,
+                  debtRestrictionConfirmed: false,
+                  totalOwed: "0.00",
+                  paymentAccountId: null,
+                  paymentAccountName: null,
+                  latestNoticeId: null,
+                  latestNoticeConfirmed: null,
+                },
+              ],
+            };
+          }
+          if (q.includes("FROM accounts a") && q.includes("JOIN users u ON u.id = a.user_id")) {
+            return {
+              rows: [
+                { id: 101, currency: "EUR", ownerDisplayCurrency: "EUR" },
+                { id: 102, currency: "USD", ownerDisplayCurrency: "USD" },
+              ],
+            };
+          }
+          if (q.startsWith("SELECT user_id FROM accounts")) {
+            return { rows: [{ user_id: 42 }] };
+          }
+          if (q.startsWith("SELECT a.user_id,u.debt_clearance_required")) {
+            return { rows: [{ user_id: 42, debt_clearance_required: false, debt_payment_account_id: null }] };
+          }
+          if (q.startsWith("SELECT COALESCE(debt_clearance_required")) {
+            return { rows: [{ debt_clearance_required: false, debt_payment_account_id: null, debt_payment_confirmed_at: null }] };
+          }
+          if (q.startsWith("UPDATE accounts SET balance=balance-$2::numeric")) {
+            balances[params[0]] = Number((balances[params[0]] - Number(params[1])).toFixed(2));
+            return { rows: [{ id: params[0] }] };
+          }
+          if (q.startsWith("UPDATE accounts SET balance=balance+$2::numeric")) {
+            balances[params[0]] = Number((balances[params[0]] + Number(params[1])).toFixed(2));
+            return { rows: [{ id: params[0] }] };
+          }
+          if (q.startsWith("UPDATE transactions")) {
+            txnState.status = "completed";
+            txnState.cash_debit_deferred = false;
+            txnState.to_account_id = null;
+            txnState.description = params[1];
+            return { rows: [{ id: txnState.id }] };
+          }
+          if (q.startsWith("INSERT INTO transactions")) {
+            insertedCreditTxn = { id: 206, toAccountId: params[0], amount: params[1], description: params[2] };
+            return { rows: [{ id: 206 }] };
+          }
+          if (q.startsWith("SELECT record_cash_posting")) {
+            recordedPostings.push({ tid: params[0], aid: params[1] });
+            return { rows: [] };
+          }
+          return { rows: [] };
+        },
+      };
+
+      const pool = { connect: async () => client } as unknown as Pool;
+      const result = await approvePayment(pool, 205);
+
+      assert.equal(balances[101], 400, "EUR source account must be debited by €100.00");
+      assert.equal(balances[102], 325, "USD destination account must be credited by $125.00 at 1.2500 FX rate");
+      assert.equal(result.creditTransactionId, 206);
+      assert.equal(result.fxConversion?.fromCurrency, "EUR");
+      assert.equal(result.fxConversion?.toCurrency, "USD");
+      assert.equal(result.fxConversion?.creditAmount, "125.00");
+      assert.equal(txnState.to_account_id, null);
+      assert.match(txnState.description, /\(Debit\)$/);
+      assert.match(insertedCreditTxn.description, /\(Credit\)$/);
+      assert.deepEqual(recordedPostings, [
+        { tid: 205, aid: 101 },
+        { tid: 206, aid: 102 },
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

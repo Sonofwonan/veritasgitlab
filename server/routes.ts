@@ -15,11 +15,13 @@ import { moneyToCents } from "@shared/fees";
 import { approvePayment, FundsAccessError, fundsAccess, fundsAccessGuard, registerDebtRestrictionNoticeRoutes } from "./funds-access";
 import { accountLabel } from "@shared/account-display";
 import { registerDisplayCurrencyRoutes } from "./display-currency";
-import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency, formatBalance, isBalanceCurrency } from "@shared/balance-currency";
+import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency, formatBalance, isBalanceCurrency, type BalanceCurrency } from "@shared/balance-currency";
 import { MARKET_UNAVAILABLE } from "@shared/market";
 import {
+  convertAmountWithFx,
   fetchLiveChart,
   fetchLiveFxRate,
+  fetchLiveFxRatesForTarget,
   fetchLiveQuote,
   fetchLiveQuotesBatch,
   normalizeMarketRange,
@@ -29,7 +31,7 @@ import {
 } from "./market/live-market";
 import { syncHoldingsWithLiveMarket } from "./market/valuation";
 import { LIQUIDATION_STATUS_UNAVAILABLE } from "@shared/liquidation";
-import { ownedCashHistory } from "./account-history";
+import { loadCashPostingsByTransactionIds, ownedCashHistory } from "./account-history";
 import { registerHistoricalBalanceRoutes } from "./historical-balances-routes";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import type { ExtraVerificationMethod } from "@shared/security";
@@ -115,14 +117,24 @@ const adminWhatsappNumber = (process.env.ADMIN_WHATSAPP_NUMBER || "").trim();
 const twilioClient = accountSid && authToken ? twilio(accountSid, authToken) : null;
 
 // Send notification for external transfers (not internal transfers between same user's accounts)
-async function sendTransferNotification(transactionId: number, userName: string, amount: string, fromAccount: string, toAccountInfo: string) {
+async function sendTransferNotification(
+  transactionId: number,
+  userName: string,
+  amount: string,
+  fromAccount: string,
+  toAccountInfo: string,
+  currency: BalanceCurrency = "USD",
+  fxNote?: string,
+) {
   if (!twilioClient || !whatsappNumber || !adminWhatsappNumber) {
     console.warn('Twilio or ADMIN_WHATSAPP_NUMBER not configured. Skipping transfer WhatsApp notification.');
     return null;
   }
 
   try {
-    const message = `Transfer Initiated\n\nUser: ${userName}\nAmount: $${amount}\nFrom: ${fromAccount}\nTo: ${toAccountInfo}\nRef: TXN-${transactionId}\n\nStatus: Pending (15-30 minutes to process)`;
+    const formattedAmt = formatBalance(amount, currency);
+    const fxLine = fxNote ? `\nFX: ${fxNote}` : "";
+    const message = `Transfer Initiated\n\nUser: ${userName}\nAmount: ${formattedAmt}\nFrom: ${fromAccount}\nTo: ${toAccountInfo}${fxLine}\nRef: TXN-${transactionId}\n\nStatus: Pending (15-30 minutes to process)`;
     
     const result = await twilioClient.messages.create({
       from: `whatsapp:${whatsappNumber}`,
@@ -625,6 +637,41 @@ export async function registerRoutes(
     catch { res.status(503).json({ message: "Funds access status unavailable" }); }
   });
 
+  app.get("/api/fx/rate", requireAuth, async (req, res) => {
+    try {
+      const parsed = z
+        .object({
+          from: z.enum(BALANCE_CURRENCIES),
+          to: z.enum(BALANCE_CURRENCIES),
+          amount: z.union([z.string(), z.number()]).optional(),
+        })
+        .parse({
+          from: typeof req.query.from === "string" ? req.query.from.toUpperCase() : undefined,
+          to: typeof req.query.to === "string" ? req.query.to.toUpperCase() : undefined,
+          amount: req.query.amount,
+        });
+
+      const rate = await fetchLiveFxRate(parsed.from, parsed.to);
+      const rawAmt = parsed.amount !== undefined && String(parsed.amount).trim() !== ""
+        ? Number(String(parsed.amount).replace(/,/g, "").trim())
+        : null;
+      const convertedAmount =
+        rate !== null && rawAmt !== null && Number.isFinite(rawAmt) && rawAmt >= 0
+          ? Number((rawAmt * rate).toFixed(2))
+          : null;
+
+      res.set("Cache-Control", "no-store").json({
+        from: parsed.from,
+        to: parsed.to,
+        rate,
+        convertedAmount,
+        available: rate !== null && Number.isFinite(rate) && rate > 0,
+      });
+    } catch (err: any) {
+      res.status(400).json({ message: err?.issues?.[0]?.message || err?.message || "Invalid FX rate query" });
+    }
+  });
+
   app.post(api.accounts.create.path, requireAuth, (_req, res) => {
     return res.status(403).json({
       message: "Direct account creation is disabled. Please submit a formal Account Opening Request for compliance and administrative review.",
@@ -985,29 +1032,26 @@ export async function registerRoutes(
         }
       }
 
-      let fxConversion: { rate: number; creditedAmount: string; fromCurrency: string; toCurrency: string } | undefined;
-      if (isInternalTransfer) {
-        const fromCurr = accountCurrency(fromAccount, req.user as User);
-        const toCurr = accountCurrency(destAccount, req.user as User);
-        if (fromCurr !== toCurr) {
-          if (transferControls.effective.requireApprovalForInternalTransfers) {
-            return res.status(400).json({
-              message: "Cross-currency internal transfers cannot be held for delayed approval. Please contact Support.",
-            });
-          }
-          const fxRate = await fetchLiveFxRate(fromCurr, toCurr);
-          if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
-            return res.status(503).json({
-              message: `Live FX conversion rate for ${fromCurr}/${toCurr} is temporarily unavailable.`,
-            });
-          }
-          fxConversion = {
-            rate: fxRate,
-            creditedAmount: (Number(cleanAmount) * fxRate).toFixed(2),
-            fromCurrency: fromCurr,
-            toCurrency: toCurr,
-          };
+      const destOwner = destAccount.userId === (req.user as User).id
+        ? (req.user as User)
+        : ((await storage.getUser(destAccount.userId)) ?? (req.user as User));
+      const fromCurr = accountCurrency(fromAccount, req.user as User);
+      const toCurr = accountCurrency(destAccount, destOwner);
+
+      let fxConversion: { rate: number; creditedAmount: string; fromCurrency: BalanceCurrency; toCurrency: BalanceCurrency } | undefined;
+      if (fromCurr !== toCurr) {
+        const fxRate = await fetchLiveFxRate(fromCurr, toCurr);
+        if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
+          return res.status(503).json({
+            message: `Live FX conversion rate for ${fromCurr}/${toCurr} is temporarily unavailable.`,
+          });
         }
+        fxConversion = {
+          rate: fxRate,
+          creditedAmount: (Number(cleanAmount) * fxRate).toFixed(2),
+          fromCurrency: fromCurr,
+          toCurrency: toCurr,
+        };
       }
 
       const requirePendingInternal = Boolean(
@@ -1016,6 +1060,13 @@ export async function registerRoutes(
 
       let transaction: any;
       if (requirePendingInternal) {
+        const fxNoteSuffix = fxConversion
+          ? ` [FX pending: ${fxConversion.fromCurrency} ${cleanAmount} → ${fxConversion.toCurrency} ~${fxConversion.creditedAmount} @ ${fxConversion.rate.toFixed(4)} live on approval]`
+          : "";
+        const basePendingDesc = notes?.trim()
+          ? `Internal transfer request — ${notes.trim()}`
+          : "Internal transfer request (pending approval)";
+        const pendingDesc = `${basePendingDesc}${fxNoteSuffix}`.slice(0, 250);
         transaction = await db.transaction(async (tx) => {
           const [lockedFrom] = await tx
             .select()
@@ -1032,9 +1083,7 @@ export async function registerRoutes(
               fromAccountId,
               toAccountId,
               amount: cleanAmount,
-              description: notes?.trim()
-                ? `Internal transfer request — ${notes.trim()}`.slice(0, 250)
-                : "Internal transfer request (pending approval)",
+              description: pendingDesc,
               transactionType: "transfer",
               status: "pending",
               cashDebitDeferred: true,
@@ -1053,18 +1102,33 @@ export async function registerRoutes(
 
       // Only send notifications for external transfers, and set status to pending
       if (!isInternalTransfer && toAccount) {
-        // Update status to pending for external transfers
-        await db.update(transactions)
-          .set({ status: 'pending' })
-          .where(eq(transactions.id, transaction.id));
+        const pendingExtDesc = fxConversion
+          ? `Transfer request [FX pending: ${fxConversion.fromCurrency} ${cleanAmount} → ${fxConversion.toCurrency} ~${fxConversion.creditedAmount} @ ${fxConversion.rate.toFixed(4)} live on approval]`.slice(0, 250)
+          : undefined;
+        // Ensure status is pending and include cross-currency FX detail if applicable
+        const [updatedExt] = await db.update(transactions)
+          .set({
+            status: 'pending',
+            ...(pendingExtDesc ? { description: pendingExtDesc } : {}),
+          })
+          .where(eq(transactions.id, transaction.id))
+          .returning();
+        if (updatedExt) {
+          transaction = updatedExt;
+        }
 
         const toAccountInfo = `${toAccount.accountType} (ID: ${toAccountId})`;
+        const fxNote = fxConversion
+          ? `${fxConversion.fromCurrency} ${cleanAmount} → ${fxConversion.toCurrency} ~${fxConversion.creditedAmount} @ ${fxConversion.rate.toFixed(4)}`
+          : undefined;
         await sendTransferNotification(
           transaction.id,
           (req.user as User).name,
           cleanAmount,
           `${fromAccount.accountType} (ID: ${fromAccount.id})`,
-          toAccountInfo
+          toAccountInfo,
+          fromCurr,
+          fxNote,
         );
       }
 
@@ -1087,14 +1151,26 @@ export async function registerRoutes(
         actorType: "client",
         actorLabel: (req.user as User).clientRef || (req.user as User).name,
         targetClientRef: (req.user as User).clientRef ?? null,
-        metadata: { amount: cleanAmount, fromAccountId, toAccountId, internal: Boolean(isInternalTransfer), pendingApproval: requirePendingInternal },
+        metadata: {
+          amount: cleanAmount,
+          fromCurrency: fromCurr,
+          toCurrency: toCurr,
+          fxConversion: fxConversion ?? null,
+          fromAccountId,
+          toAccountId,
+          internal: Boolean(isInternalTransfer),
+          pendingApproval: requirePendingInternal,
+        },
       });
 
       res.status(201).json({
         ...transaction,
+        fxConversion: fxConversion ?? null,
         note: requirePendingInternal
-          ? "Internal transfer queued for administrative approval. Balances will update once reviewed."
-          : "Transfer Security Protocol Initiated. Status: PENDING. This transaction requires administrative verification and your subsequent attention to finalize. Please monitor your secure notifications for completion instructions.",
+          ? "Internal transfer queued for administrative approval. Balances will update at live FX rate once reviewed."
+          : isInternalTransfer && fxConversion
+            ? `Converted ${formatBalance(cleanAmount, fxConversion.fromCurrency)} to ${formatBalance(fxConversion.creditedAmount, fxConversion.toCurrency)} at live FX rate (${fxConversion.rate.toFixed(4)}).`
+            : "Transfer Security Protocol Initiated. Status: PENDING. This transaction requires administrative verification and your subsequent attention to finalize. Please monitor your secure notifications for completion instructions.",
       });
     } catch (err: any) {
       res.status(400).json({ message: err.message || "Transfer failed" });
@@ -1185,7 +1261,12 @@ export async function registerRoutes(
         }
       }
       const refQuote = REFERENCE_MARKET_QUOTES[normalizedSymbol];
-      const executionPrice = liveConvertedPrice ?? refQuote?.price;
+      let refConvertedPrice: number | null = null;
+      if (liveConvertedPrice === null && refQuote) {
+        const fxConverted = await convertAmountWithFx(refQuote.price, "USD", targetCurrency).catch(() => null);
+        refConvertedPrice = fxConverted ? Number((refQuote.price * fxConverted.rate).toFixed(4)) : refQuote.price;
+      }
+      const executionPrice = liveConvertedPrice ?? refConvertedPrice;
       if (!executionPrice || !Number.isFinite(executionPrice) || executionPrice <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
@@ -1245,9 +1326,14 @@ export async function registerRoutes(
         }
       }
       const quote = REFERENCE_MARKET_QUOTES[normalizedSymbol];
+      let refConvertedSellPrice: number | null = null;
+      if (liveConvertedPrice === null && quote) {
+        const fxConverted = await convertAmountWithFx(quote.price, "USD", targetCurrency).catch(() => null);
+        refConvertedSellPrice = fxConverted ? Number((quote.price * fxConverted.rate).toFixed(4)) : quote.price;
+      }
       const existingHoldings = await storage.getInvestments(accountId);
       const existing = existingHoldings.find((h) => h.symbol.toUpperCase() === normalizedSymbol);
-      const price = liveConvertedPrice ?? quote?.price ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
+      const price = liveConvertedPrice ?? refConvertedSellPrice ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
       if (!Number.isFinite(price) || price <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
@@ -1340,6 +1426,12 @@ export async function registerRoutes(
       const all = await db.select().from(transactions)
         .where(eq(transactions.transactionType, 'payment'))
         .orderBy(desc(transactions.createdAt));
+      const cashPostingsByTxn = hasDatabaseConfig
+        ? await loadCashPostingsByTransactionIds(
+            pool,
+            all.filter((t) => t.status === "completed").map((t) => t.id),
+          )
+        : new Map();
       const enriched = await Promise.all(all.map(async (t) => {
         let userName = "Unknown", userEmail = "", userClientRef: string | null = null, displayCurrency = "CAD";
         let fromAccountLabel: string | null = null;
@@ -1396,6 +1488,7 @@ export async function registerRoutes(
           payeeCountry,
           payeeCurrency,
           payeeRoutingNumber,
+          cashPostings: t.status === "completed" ? (cashPostingsByTxn.get(t.id) ?? []) : [],
         };
       }));
       res.json(enriched);
@@ -1746,9 +1839,24 @@ export async function registerRoutes(
         }
       }
 
+      // Compute indicative live FX outside the row-lock transaction when destination currency differs
+      const preWireSourceCurrency = accountCurrency(account, req.user as any);
+      let preWireFx: { fromCurrency: string; toCurrency: string; rate: number; payoutAmount: string } | null = null;
+      if (wireType === "international" && targetCurrency && targetCurrency !== preWireSourceCurrency) {
+        const wireFx = await convertAmountWithFx(Number(amount), preWireSourceCurrency, targetCurrency).catch(() => null);
+        if (wireFx) {
+          preWireFx = {
+            fromCurrency: preWireSourceCurrency,
+            toCurrency: targetCurrency,
+            rate: wireFx.rate,
+            payoutAmount: wireFx.convertedAmount,
+          };
+        }
+      }
+
       // A request is not a posting unless per-client wire auto-approval is active and all guards pass.
       if (moneyToCents(amount) <= 0n) throw new Error("Amount must be positive");
-      const { transaction, autoApproved } = await db.transaction(async (tx) => {
+      const { transaction, autoApproved, destCurrUsed } = await db.transaction(async (tx) => {
         if (wireControls.effective.autoApproveWires) {
           await tx.select({ id: users.id }).from(users).where(eq(users.id, currentUserId)).for("update");
         }
@@ -1815,9 +1923,13 @@ export async function registerRoutes(
         const countryLabel = wireType === "international" && payee.country && payee.country !== "Domestic"
           ? ` · ${payee.country}`
           : "";
+        const fxLabel =
+          preWireFx && currLabel === preWireFx.toCurrency
+            ? ` · Est. payout ${preWireFx.toCurrency} ${preWireFx.payoutAmount} @ ${preWireFx.rate.toFixed(4)}`
+            : "";
         const refSuffix = reference ? ` · Ref: ${reference}` : "";
         const descSuffix = description ? ` — ${description}` : "";
-        const finalDescription = `${scopeLabel} to ${payee.name}${countryLabel}${currLabel ? ` (${currLabel})` : ""}${descSuffix}${refSuffix}`.slice(0, 250);
+        const finalDescription = `${scopeLabel} to ${payee.name}${countryLabel}${currLabel ? ` (${currLabel})` : ""}${fxLabel}${descSuffix}${refSuffix}`.slice(0, 250);
 
         const [t] = await tx.insert(transactions).values({
           fromAccountId,
@@ -1836,7 +1948,7 @@ export async function registerRoutes(
           await tx.execute(sql`SELECT record_cash_posting(${t.id}::integer,${fromAccountId}::integer)`);
         }
 
-        return { transaction: t, autoApproved: shouldAutoApprove };
+        return { transaction: t, autoApproved: shouldAutoApprove, destCurrUsed: currLabel || accountWireCurrency };
       });
 
       await recordTransactionAudit(pool, {
@@ -1861,13 +1973,18 @@ export async function registerRoutes(
           transactionId: transaction?.id,
           wireType,
           amount,
+          sourceCurrency: preWireSourceCurrency,
+          targetCurrency: destCurrUsed ?? null,
+          fxConversion: preWireFx,
           payeeId,
-          targetCurrency: targetCurrency ?? null,
           autoApproved,
         },
       });
 
-      res.status(201).json(transaction);
+      res.status(201).json({
+        ...transaction,
+        fxConversion: preWireFx,
+      });
     } catch (err: any) {
       res.status(400).json({ message: err.message || "Payment failed" });
     }
@@ -2294,8 +2411,45 @@ export async function registerRoutes(
       const [userCount] = await db.select({ count: sql<number>`count(*)` }).from(users);
       const [txCount] = await db.select({ count: sql<number>`count(*)` }).from(transactions);
       const [pendingCount] = await db.select({ count: sql<number>`count(*)` }).from(transactions).where(eq(transactions.status, "pending"));
-      const [totalVolume] = await db.select({ sum: sql<string>`coalesce(sum(amount), 0)` }).from(transactions).where(eq(transactions.status, "completed"));
-      const [totalAssets] = await db.select({ sum: sql<string>`coalesce(sum(balance), 0)` }).from(accounts);
+      const { rows: assetBuckets } = await pool.query(
+        `SELECT COALESCE(NULLIF(a.currency, ''), NULLIF(u.display_currency, ''), 'CAD') AS currency,
+                COALESCE(SUM(a.balance), 0)::text AS total
+         FROM accounts a
+         LEFT JOIN users u ON u.id = a.user_id
+         GROUP BY 1`,
+      );
+      const { rows: volumeBuckets } = await pool.query(
+        `SELECT COALESCE(NULLIF(fa.currency, ''), NULLIF(ta.currency, ''), NULLIF(fu.display_currency, ''), NULLIF(tu.display_currency, ''), 'CAD') AS currency,
+                COALESCE(SUM(t.amount), 0)::text AS total
+         FROM transactions t
+         LEFT JOIN accounts fa ON fa.id = t.from_account_id
+         LEFT JOIN users fu ON fu.id = fa.user_id
+         LEFT JOIN accounts ta ON ta.id = t.to_account_id
+         LEFT JOIN users tu ON tu.id = ta.user_id
+         WHERE t.status = 'completed'
+         GROUP BY 1`,
+      );
+      const distinctNonCad = Array.from(
+        new Set(
+          [...assetBuckets, ...volumeBuckets]
+            .map((r: any) => String(r.currency || "CAD").toUpperCase())
+            .filter((c) => c !== "CAD" && isBalanceCurrency(c)),
+        ),
+      );
+      const fxRatesToCad =
+        distinctNonCad.length > 0
+          ? await fetchLiveFxRatesForTarget(distinctNonCad, "CAD").catch(() => new Map<string, number>())
+          : new Map<string, number>();
+
+      const sumBucketsInCad = (rows: any[]) =>
+        rows
+          .reduce((acc, r) => {
+            const curr = String(r.currency || "CAD").toUpperCase();
+            const rate = curr === "CAD" ? 1 : (fxRatesToCad.get(curr) ?? 1);
+            return acc + Number(r.total || 0) * rate;
+          }, 0)
+          .toFixed(2);
+
       let pendingSecondAdminCount = 0;
       let pendingAccountRequestsCount = 0;
       try {
@@ -2312,8 +2466,8 @@ export async function registerRoutes(
         pendingCount: Number(pendingCount?.count ?? 0),
         pendingSecondAdminCount,
         pendingAccountRequestsCount,
-        totalVolume: totalVolume?.sum ?? "0",
-        totalAssets: totalAssets?.sum ?? "0",
+        totalVolume: sumBucketsInCad(volumeBuckets),
+        totalAssets: sumBucketsInCad(assetBuckets),
       });
     } catch (err: any) {
       res.status(500).json({ message: err.message });
@@ -2546,7 +2700,26 @@ export async function registerRoutes(
       } catch { /* ignore when table unavailable */ }
       const result = await Promise.all(allUsers.map(async (u) => {
         const accs = await db.select().from(accounts).where(eq(accounts.userId, u.id));
-        const totalBalance = accs.reduce((sum, a) => sum + Number(a.balance), 0);
+        const targetCurr = clientBalanceCurrency(u);
+        const currenciesNeeded = Array.from(
+          new Set(
+            accs
+              .map((a) => accountCurrency(a, u))
+              .filter((curr) => curr !== targetCurr),
+          ),
+        );
+        let totalBalance = 0;
+        if (currenciesNeeded.length === 0) {
+          totalBalance = accs.reduce((sum, a) => sum + Number(a.balance || 0), 0);
+        } else {
+          const fxMap = await fetchLiveFxRatesForTarget(currenciesNeeded, targetCurr).catch(() => new Map<string, number>());
+          for (const a of accs) {
+            const curr = accountCurrency(a, u);
+            const rate = curr === targetCurr ? 1 : (fxMap.get(curr) ?? 1);
+            totalBalance += Number(a.balance || 0) * rate;
+          }
+          totalBalance = Number(totalBalance.toFixed(2));
+        }
         return {
           ...u,
           password: undefined,
@@ -2812,8 +2985,30 @@ export async function registerRoutes(
         maintenanceFeeExempt: exemptByAccountId.get(acc.id) ?? false,
       }));
 
-      const totalBalance = userAccounts.reduce((sum, acc) => sum + Number(acc.balance || 0), 0);
-      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy, extraVerification] = await Promise.all([
+      const userTargetCurrency = clientBalanceCurrency(userRow as any);
+      const mixedCurrencies = Array.from(
+        new Set(
+          userAccounts
+            .map((acc) => accountCurrency(acc, userRow as any))
+            .filter((curr) => curr !== userTargetCurrency),
+        ),
+      );
+      let totalBalance = 0;
+      if (mixedCurrencies.length === 0) {
+        totalBalance = userAccounts.reduce((sum, acc) => sum + Number(acc.balance || 0), 0);
+      } else {
+        const fxMap = await fetchLiveFxRatesForTarget(mixedCurrencies, userTargetCurrency).catch(() => new Map<string, number>());
+        for (const acc of userAccounts) {
+          const curr = accountCurrency(acc, userRow as any);
+          const rate = curr === userTargetCurrency ? 1 : (fxMap.get(curr) ?? 1);
+          totalBalance += Number(acc.balance || 0) * rate;
+        }
+        totalBalance = Number(totalBalance.toFixed(2));
+      }
+      const completedClientTxnIds = clientTransactions
+        .filter((t: any) => t.status === "completed")
+        .map((t: any) => Number(t.id));
+      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy, extraVerification, cashPostingsByTxn] = await Promise.all([
         getClientBankingPreferences(pool, userId),
         getClientControlRecord(pool, userId),
         getCardsForUser(pool, userId),
@@ -2821,7 +3016,12 @@ export async function registerRoutes(
         getClientKycBundle(pool, userId),
         resolveEffective2faPolicy(userId),
         getClientExtraVerificationConfig(userId),
+        loadCashPostingsByTransactionIds(pool, completedClientTxnIds),
       ]);
+      const enrichedClientTransactions = clientTransactions.map((t: any) => ({
+        ...t,
+        cashPostings: t.status === "completed" ? (cashPostingsByTxn.get(Number(t.id)) ?? []) : [],
+      }));
 
       res.json({
         user: {
@@ -2857,7 +3057,7 @@ export async function registerRoutes(
         accounts: enrichedAccounts,
         accountRequests: accountRequestRows,
         investments: userInvestments,
-        transactions: clientTransactions,
+        transactions: enrichedClientTransactions,
         payees: userPayees,
         institutionalTransfers: userTransfers,
         displayCurrencyAudit: currencyAuditRows,
@@ -3088,7 +3288,7 @@ export async function registerRoutes(
         }
       }
 
-      await approvePayment(pool, id);
+      const approvalResult = await approvePayment(pool, id);
 
       const staffName = req.adminStaff
         ? `${req.adminStaff.displayName} (@${req.adminStaff.username})`
@@ -3104,6 +3304,17 @@ export async function registerRoutes(
          WHERE id = $1`,
         [id, req.adminStaff?.id ?? null, staffName, reasonText],
       );
+      if (approvalResult.creditTransactionId) {
+        await pool.query(
+          `UPDATE transactions
+           SET approved_by_staff_id = $2,
+               approved_by_staff_name = $3,
+               approved_at = NOW(),
+               audit_reason = COALESCE(audit_reason, $4)
+           WHERE id = $1`,
+          [approvalResult.creditTransactionId, req.adminStaff?.id ?? null, staffName, reasonText],
+        );
+      }
 
       await pool.query(
         `UPDATE users u
@@ -3127,20 +3338,36 @@ export async function registerRoutes(
         actorName: staffName,
         reason: reasonText,
       });
+      if (approvalResult.creditTransactionId) {
+        await recordTransactionAudit(pool, {
+          transactionId: approvalResult.creditTransactionId,
+          entryOrigin: "client",
+          action: "request_approved",
+          actorType: "staff",
+          actorStaffId: req.adminStaff?.id ?? null,
+          actorName: staffName,
+          reason: `${reasonText} (FX credit leg paired with TXN-${id})`,
+        });
+      }
 
       let clientNotified = false;
       let notificationError: string | null = null;
       if (notifyClient) {
         try {
           const [txn] = await db.select().from(transactions).where(eq(transactions.id, id));
+          const creditTxn = approvalResult.creditTransactionId
+            ? (await db.select().from(transactions).where(eq(transactions.id, approvalResult.creditTransactionId)))[0]
+            : undefined;
           if (txn) {
             let ownerUserId: number | null = null;
             let fromAccountName: string | null = null;
             let toAccountName: string | null = null;
             let payeeName: string | null = null;
             let currencyAccount: any = null;
-            if (txn.fromAccountId) {
-              const [srcAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.fromAccountId));
+            const effectiveFromAccId = txn.fromAccountId;
+            const effectiveToAccId = creditTxn?.toAccountId ?? txn.toAccountId;
+            if (effectiveFromAccId) {
+              const [srcAcc] = await db.select().from(accounts).where(eq(accounts.id, effectiveFromAccId));
               if (srcAcc) {
                 ownerUserId = srcAcc.userId;
                 fromAccountName = srcAcc.accountNumber
@@ -3149,8 +3376,8 @@ export async function registerRoutes(
                 currencyAccount = srcAcc;
               }
             }
-            if (txn.toAccountId) {
-              const [destAcc] = await db.select().from(accounts).where(eq(accounts.id, txn.toAccountId));
+            if (effectiveToAccId) {
+              const [destAcc] = await db.select().from(accounts).where(eq(accounts.id, effectiveToAccId));
               if (destAcc) {
                 if (!ownerUserId) ownerUserId = destAcc.userId;
                 toAccountName = destAcc.accountNumber
@@ -3171,7 +3398,10 @@ export async function registerRoutes(
                 .from(users)
                 .where(eq(users.id, ownerUserId));
               const resolvedCurrency = accountCurrency(currencyAccount, ownerUser);
-              const formattedAmount = formatBalance(txn.amount, resolvedCurrency);
+              const fxInfo = approvalResult.fxConversion;
+              const formattedAmount = fxInfo
+                ? `${formatBalance(fxInfo.debitAmount, fxInfo.fromCurrency as BalanceCurrency)} → ${formatBalance(fxInfo.creditAmount, fxInfo.toCurrency as BalanceCurrency)} (Live FX @ ${fxInfo.fxRate.toFixed(4)})`
+                : formatBalance(txn.amount, resolvedCurrency);
               const notifRecord = await sendTransactionApprovedNotification(pool, ownerUserId, {
                 transactionId: id,
                 formattedAmount,
@@ -3201,6 +3431,8 @@ export async function registerRoutes(
                   targetClientRef: ownerUser?.clientRef ?? null,
                   metadata: {
                     transactionId: id,
+                    creditTransactionId: approvalResult.creditTransactionId ?? null,
+                    fxConversion: fxInfo ?? null,
                     channels: notifRecord.channelsRequested,
                     notificationId: notifRecord.id,
                   },
@@ -3215,6 +3447,8 @@ export async function registerRoutes(
 
       res.json({
         ok: true,
+        creditTransactionId: approvalResult.creditTransactionId ?? null,
+        fxConversion: approvalResult.fxConversion ?? null,
         message: clientNotified
           ? "Transaction approved and client notified"
           : notificationError

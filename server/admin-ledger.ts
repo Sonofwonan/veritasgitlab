@@ -4,10 +4,13 @@ import { z } from "zod";
 import { hasDatabaseConfig } from "./db";
 import { moneyToCents } from "@shared/fees";
 import { accountLabel } from "@shared/account-display";
+import { accountCurrency } from "@shared/balance-currency";
 import type { AdminStaffIdentity } from "./admin-auth";
 import { recordComplianceAudit } from "./security/store";
 import { dispatchNotificationToClient } from "./notifications";
 import { formatTransferDetailsBlock, notificationChannelSchema } from "@shared/notifications";
+import { fetchLiveFxRate } from "./market/live-market";
+import { loadCashPostingsByTransactionIds } from "./account-history";
 
 export class AdminLedgerError extends Error {
   constructor(public status: number, message: string) {
@@ -393,7 +396,8 @@ async function computePostingPreview(
   const accountIds = [input.fromAccountId, input.toAccountId].filter((id): id is number => id != null);
   const { rows: accountRows } = await client.query(
     `SELECT a.id, a.user_id AS "userId", a.account_number AS "accountNumber", a.account_type AS "accountType",
-       a.display_name AS "displayName", COALESCE(a.balance::text, '0') AS "balance", u.name AS "ownerName", u.email AS "ownerEmail"
+       a.display_name AS "displayName", COALESCE(a.balance::text, '0') AS "balance", a.currency,
+       u.name AS "ownerName", u.email AS "ownerEmail", u.display_currency AS "ownerDisplayCurrency"
      FROM accounts a
      JOIN users u ON u.id = a.user_id
      WHERE a.id = ANY($1::int[])`,
@@ -404,8 +408,14 @@ async function computePostingPreview(
   const toAcc = byId.get(input.toAccountId);
   if (!toAcc) throw new AdminLedgerError(404, "Destination account not found");
 
+  const toCurr = accountCurrency({ currency: toAcc.currency }, { displayCurrency: toAcc.ownerDisplayCurrency });
+  let fromCurr = toCurr;
+  let isCrossCurrency = false;
+  let fxRate: number | null = null;
+
   const amountCents = moneyToCents(input.amount);
   const amountStr = centsToMoney(amountCents);
+  let creditAmountStr = amountStr;
   const affectedAccounts: any[] = [];
   const warnings: string[] = [];
   let canSubmit = true;
@@ -421,6 +431,7 @@ async function computePostingPreview(
       accountLabel: accountLabel(toAcc),
       accountNumber: toAcc.accountNumber,
       ownerName: toAcc.ownerName,
+      currency: toCurr,
       role: "destination",
       balanceBefore: beforeFormatted,
       delta: `+${amountStr}`,
@@ -432,12 +443,27 @@ async function computePostingPreview(
     if (fromAcc.userId !== input.clientUserId) {
       throw new AdminLedgerError(400, "Source account does not belong to the selected client");
     }
+    fromCurr = accountCurrency({ currency: fromAcc.currency }, { displayCurrency: fromAcc.ownerDisplayCurrency });
+    if (fromCurr !== toCurr) {
+      const liveRate = await fetchLiveFxRate(fromCurr, toCurr);
+      if (!liveRate || !Number.isFinite(liveRate) || liveRate <= 0) {
+        throw new AdminLedgerError(503, `Live FX conversion rate for ${fromCurr}/${toCurr} is temporarily unavailable.`);
+      }
+      isCrossCurrency = true;
+      fxRate = liveRate;
+      const convertedNum = Number(amountStr) * liveRate;
+      creditAmountStr = centsToMoney(moneyToCents(convertedNum.toFixed(2)));
+      if (moneyToCents(creditAmountStr) <= 0n) {
+        throw new AdminLedgerError(400, "Converted credit amount must be positive");
+      }
+    }
+
     const fromBeforeFormatted = addDecimalStrings(fromAcc.balance, "0");
     const fromAfterFormatted = subtractDecimalStrings(fromAcc.balance, amountStr);
     if (compareDecimalStrings(fromAcc.balance, amountStr) < 0) {
       canSubmit = false;
       warnings.push(
-        `Insufficient balance in ${accountLabel(fromAcc)} (${fromBeforeFormatted} available, ${amountStr} required).`,
+        `Insufficient balance in ${accountLabel(fromAcc)} (${fromCurr} ${fromBeforeFormatted} available, ${fromCurr} ${amountStr} required).`,
       );
     }
     affectedAccounts.push({
@@ -445,6 +471,7 @@ async function computePostingPreview(
       accountLabel: accountLabel(fromAcc),
       accountNumber: fromAcc.accountNumber,
       ownerName: fromAcc.ownerName,
+      currency: fromCurr,
       role: "source",
       balanceBefore: fromBeforeFormatted,
       delta: `-${amountStr}`,
@@ -452,7 +479,7 @@ async function computePostingPreview(
     });
 
     const toBeforeFormatted = addDecimalStrings(toAcc.balance, "0");
-    const toAfterFormatted = addDecimalStrings(toAcc.balance, amountStr);
+    const toAfterFormatted = addDecimalStrings(toAcc.balance, creditAmountStr);
     if (toAcc.userId !== input.clientUserId) {
       warnings.push(`Cross-client transfer: destination account belongs to ${toAcc.ownerName} (${toAcc.ownerEmail}).`);
     }
@@ -461,29 +488,40 @@ async function computePostingPreview(
       accountLabel: accountLabel(toAcc),
       accountNumber: toAcc.accountNumber,
       ownerName: toAcc.ownerName,
+      currency: toCurr,
       role: "destination",
       balanceBefore: toBeforeFormatted,
-      delta: `+${amountStr}`,
+      delta: `+${creditAmountStr}`,
       balanceAfter: toAfterFormatted,
     });
   }
+
+  const baseDesc =
+    input.description?.trim() ||
+    (input.postingType === "deposit"
+      ? `Staff-posted deposit to ${accountLabel(toAcc)}`
+      : `Staff-posted transfer`);
+  const description = isCrossCurrency && fxRate
+    ? `${baseDesc} [FX: ${fromCurr} ${amountStr} → ${toCurr} ${creditAmountStr} @ ${fxRate.toFixed(4)}]`.slice(0, 250)
+    : baseDesc;
 
   return {
     canSubmit,
     warnings,
     postingType: input.postingType,
     transactionType: input.transactionType,
+    fromCurrency: fromCurr,
+    toCurrency: toCurr,
+    isCrossCurrency,
+    fxRate,
+    creditAmount: creditAmountStr,
     client: clientUser,
     affectedAccounts,
     amount: centsToMoney(amountCents),
     effectiveDate: new Date(input.effectiveDate).toISOString(),
     reason: input.reason,
     evidenceRef: input.evidenceRef,
-    description:
-      input.description?.trim() ||
-      (input.postingType === "deposit"
-        ? `Staff-posted deposit to ${accountLabel(toAcc)}`
-        : `Staff-posted transfer`),
+    description,
   };
 }
 
@@ -513,6 +551,7 @@ async function resolveTransferRecipientByAccount(
                 u.phone_number AS "phoneNumber",
                 u.client_ref AS "clientRef",
                 u.display_currency AS "displayCurrency",
+                a.currency AS "accountCurrency",
                 COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "destinationLabel"
          FROM accounts a
          JOIN users u ON u.id = a.user_id
@@ -528,7 +567,10 @@ async function resolveTransferRecipientByAccount(
             phoneNumber: rows[0].phoneNumber ?? null,
             clientRef: rows[0].clientRef ?? null,
           },
-          displayCurrency: String(rows[0].displayCurrency || "CAD"),
+          displayCurrency: accountCurrency(
+            { currency: rows[0].accountCurrency },
+            { displayCurrency: rows[0].displayCurrency },
+          ),
           destinationLabel: String(rows[0].destinationLabel || fallbackDestLabel || "Account"),
         };
       }
@@ -559,6 +601,7 @@ async function notifyClientPendingTransfer(
     fallbackDestLabel?: string | null;
     amount: string;
     transactionId: number;
+    fxSummary?: string | null;
   },
 ) {
   try {
@@ -572,6 +615,7 @@ async function notifyClientPendingTransfer(
     );
     const formattedAmount = formatTransferAmountDisplay(params.amount, resolved.displayCurrency);
     const refTag = `TXN-${params.transactionId}`;
+    const fxNote = params.fxSummary ? ` (${params.fxSummary})` : "";
 
     await dispatchNotificationToClient(pool, resolved.user, {
       channels: ["in_app"],
@@ -579,7 +623,7 @@ async function notifyClientPendingTransfer(
       priority: "high",
       templateKey: "transfer_incoming_pending",
       subject: `Incoming Transfer — ${formattedAmount}`,
-      body: `An incoming transfer of ${formattedAmount} to your ${resolved.destinationLabel} has been initiated (Ref: ${refTag}).`,
+      body: `An incoming transfer of ${formattedAmount}${fxNote} to your ${resolved.destinationLabel} has been initiated (Ref: ${refTag}).`,
       sentByStaffName: "Veritas Support",
     });
 
@@ -589,7 +633,7 @@ async function notifyClientPendingTransfer(
       priority: "normal",
       templateKey: "transfer_pending_review",
       subject: `Transfer Pending Review — ${formattedAmount}`,
-      body: `Your incoming transfer of ${formattedAmount} for ${resolved.destinationLabel} (${refTag}) is currently pending review. You will be notified once it is posted and available in your account.`,
+      body: `Your incoming transfer of ${formattedAmount}${fxNote} for ${resolved.destinationLabel} (${refTag}) is currently pending review. You will be notified once it is posted and available in your account.`,
       sentByStaffName: "Veritas Support",
     });
   } catch (err) {
@@ -603,6 +647,7 @@ type PostedTransferNotificationContext = {
   fallbackDestLabel?: string | null;
   amount: string;
   transactionId: number;
+  fxSummary?: string | null;
 };
 
 async function notifyClientTransferPosted(
@@ -624,7 +669,7 @@ async function notifyClientTransferPosted(
 
     let detailsBlock = formatTransferDetailsBlock({
       reference: refTag,
-      amount: formattedAmount,
+      amount: params.fxSummary ? `${formattedAmount} (${params.fxSummary})` : formattedAmount,
       toAccountName: resolved.destinationLabel,
     });
     if (hasDatabaseConfig) {
@@ -646,7 +691,7 @@ async function notifyClientTransferPosted(
         if (rows[0]) {
           detailsBlock = formatTransferDetailsBlock({
             reference: refTag,
-            amount: formattedAmount,
+            amount: params.fxSummary ? `${formattedAmount} (${params.fxSummary})` : formattedAmount,
             transactionType: rows[0].transactionType ?? null,
             fromAccountName: rows[0].fromAccountName ?? null,
             toAccountName: rows[0].toAccountName ?? resolved.destinationLabel,
@@ -667,7 +712,7 @@ async function notifyClientTransferPosted(
       templateKey: "transfer_posted_available",
       subject: `Transfer Posted & Available — ${formattedAmount}`,
       body:
-        `Your transfer of ${formattedAmount} (${refTag}) has been reviewed and posted. The funds are now available in your ${resolved.destinationLabel}.\n\n` +
+        `Your transfer of ${formattedAmount}${params.fxSummary ? ` (${params.fxSummary})` : ""} (${refTag}) has been reviewed and posted. The funds are now available in your ${resolved.destinationLabel}.\n\n` +
         detailsBlock,
       sentByStaffName: "Veritas Support",
     });
@@ -788,8 +833,12 @@ export async function createStaffPostingRequest(
     fallbackName: destSummary?.ownerName || preview.client.name,
     fallbackEmail: preview.client.email,
     fallbackDestLabel: destSummary?.accountLabel || null,
-    amount: preview.amount,
+    amount: preview.isCrossCurrency ? preview.creditAmount : preview.amount,
     transactionId: pendingTxnId,
+    fxSummary:
+      preview.isCrossCurrency && preview.fxRate
+        ? `FX ${preview.fromCurrency} ${preview.amount} → ${preview.toCurrency} ~${preview.creditAmount} @ ${preview.fxRate.toFixed(4)}`
+        : null,
   });
 
   return created;
@@ -806,11 +855,55 @@ async function approvePostingRequestTx(
     .filter((id): id is number => id != null)
     .sort((a, b) => a - b);
   const { rows: lockedAccounts } = await client.query(
-    `SELECT id, user_id, account_number, account_type, display_name, balance::text
+    `SELECT id, user_id, account_number, account_type, display_name, balance::text, currency
      FROM accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
     [accountIds],
   );
   const byId = new Map<number, any>(lockedAccounts.map(a => [a.id, a]));
+
+  let fxConversion:
+    | { fromCurrency: string; toCurrency: string; fxRate: number; debitAmount: string; creditAmount: string }
+    | undefined;
+  if (request.from_account_id != null && request.to_account_id != null && request.from_account_id !== request.to_account_id) {
+    const { rows: currRows } = await client.query(
+      `SELECT a.id, a.currency, u.display_currency AS "ownerDisplayCurrency"
+       FROM accounts a
+       JOIN users u ON u.id = a.user_id
+       WHERE a.id = ANY($1::int[])`,
+      [[request.from_account_id, request.to_account_id]],
+    );
+    const currById = new Map<number, any>((currRows || []).map((r: any) => [Number(r.id), r]));
+    const fromMeta = currById.get(Number(request.from_account_id));
+    const toMeta = currById.get(Number(request.to_account_id));
+    const fromCurr = accountCurrency(
+      { currency: fromMeta?.currency ?? byId.get(request.from_account_id)?.currency },
+      { displayCurrency: fromMeta?.ownerDisplayCurrency },
+    );
+    const toCurr = accountCurrency(
+      { currency: toMeta?.currency ?? byId.get(request.to_account_id)?.currency },
+      { displayCurrency: toMeta?.ownerDisplayCurrency },
+    );
+    if (fromCurr !== toCurr) {
+      const rate = await fetchLiveFxRate(fromCurr, toCurr);
+      if (!rate || !Number.isFinite(rate) || rate <= 0) {
+        throw new AdminLedgerError(503, `Live FX conversion rate for ${fromCurr}/${toCurr} is temporarily unavailable.`);
+      }
+      const debitAmount = addDecimalStrings(String(request.amount), "0");
+      const creditAmount = centsToMoney(moneyToCents((Number(debitAmount) * rate).toFixed(2)));
+      if (moneyToCents(creditAmount) <= 0n) {
+        throw new AdminLedgerError(400, "Converted transfer credit amount must be positive");
+      }
+      fxConversion = {
+        fromCurrency: fromCurr,
+        toCurrency: toCurr,
+        fxRate: rate,
+        debitAmount,
+        creditAmount,
+      };
+    }
+  }
+
+  const creditAmountToPost = fxConversion ? fxConversion.creditAmount : String(request.amount);
 
   if (request.from_account_id != null) {
     const fromAcc = byId.get(request.from_account_id);
@@ -829,85 +922,186 @@ async function approvePostingRequestTx(
     if (!toAcc) throw new AdminLedgerError(404, "Destination account unavailable");
     await client.query(
       `UPDATE accounts SET balance = balance + $2::numeric WHERE id = $1`,
-      [request.to_account_id, request.amount],
+      [request.to_account_id, creditAmountToPost],
     );
   }
 
   let postedTxnId: number | null = null;
-  if (request.posted_transaction_id != null) {
-    const { rows: [existingTxn] } = await client.query(
-      `SELECT id, status FROM transactions WHERE id = $1 FOR UPDATE`,
-      [request.posted_transaction_id],
-    );
-    if (existingTxn) {
-      if (existingTxn.status !== "pending") {
-        throw new AdminLedgerError(409, `Linked transaction TXN-${existingTxn.id} is already ${existingTxn.status}`);
+  let creditTxnId: number | null = null;
+
+  if (fxConversion && request.from_account_id != null && request.to_account_id != null) {
+    const fxSummary = `FX: ${fxConversion.fromCurrency} ${fxConversion.debitAmount} → ${fxConversion.toCurrency} ${fxConversion.creditAmount} @ ${fxConversion.fxRate.toFixed(4)}`;
+    const cleanBaseDesc = String(request.description || "Staff-posted FX transfer")
+      .replace(/\s*\[FX:[^\]]*\]/i, "")
+      .trim();
+    const debitDesc = `${cleanBaseDesc} [${fxSummary}] (Debit)`.slice(0, 250);
+    const creditDesc = `${cleanBaseDesc} [${fxSummary}] (Credit)`.slice(0, 250);
+
+    if (request.posted_transaction_id != null) {
+      const { rows: [existingTxn] } = await client.query(
+        `SELECT id, status FROM transactions WHERE id = $1 FOR UPDATE`,
+        [request.posted_transaction_id],
+      );
+      if (existingTxn) {
+        if (existingTxn.status !== "pending") {
+          throw new AdminLedgerError(409, `Linked transaction TXN-${existingTxn.id} is already ${existingTxn.status}`);
+        }
+        await client.query(
+          `UPDATE transactions
+           SET status = 'completed',
+               cash_debit_deferred = FALSE,
+               to_account_id = NULL,
+               description = $2,
+               approved_by_staff_id = $3,
+               approved_by_staff_name = $4,
+               approved_at = NOW(),
+               evidence_ref = COALESCE($5, evidence_ref),
+               audit_reason = COALESCE($6, audit_reason)
+           WHERE id = $1
+           RETURNING id`,
+          [
+            existingTxn.id,
+            debitDesc,
+            checker.id,
+            staffLabel(checker),
+            request.evidence_ref,
+            reviewNote?.trim() || request.reason,
+          ],
+        );
+        postedTxnId = existingTxn.id;
       }
-      const { rows: [updatedTxn] } = await client.query(
-        `UPDATE transactions
-         SET status = 'completed',
-             cash_debit_deferred = FALSE,
-             approved_by_staff_id = $2,
-             approved_by_staff_name = $3,
-             approved_at = NOW(),
-             evidence_ref = COALESCE($4, evidence_ref),
-             audit_reason = COALESCE($5, audit_reason)
-         WHERE id = $1
+    }
+
+    if (postedTxnId == null) {
+      const { rows: [insertedDebit] } = await client.query(
+        `INSERT INTO transactions
+           (from_account_id, to_account_id, amount, description, transaction_type, status,
+            cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
+            approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
+            is_demo, created_at)
+         VALUES ($1, NULL, $2, $3, $4, 'completed',
+                 FALSE, 'staff', $5, $6, $7, $8, NOW(), $9, $10, FALSE, $11)
          RETURNING id`,
         [
-          existingTxn.id,
+          request.from_account_id,
+          fxConversion.debitAmount,
+          debitDesc,
+          request.transaction_type || "transfer",
+          request.created_by_staff_id,
+          `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
           checker.id,
           staffLabel(checker),
           request.evidence_ref,
           reviewNote?.trim() || request.reason,
+          request.effective_date,
         ],
       );
-      postedTxnId = updatedTxn.id;
+      postedTxnId = insertedDebit.id;
     }
-  }
 
-  if (postedTxnId == null) {
-    const { rows: [insertedTxn] } = await client.query(
+    const { rows: [insertedCredit] } = await client.query(
       `INSERT INTO transactions
          (from_account_id, to_account_id, amount, description, transaction_type, status,
           cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
           approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
           is_demo, created_at)
-       VALUES ($1, $2, $3, $4, $5, 'completed',
-               FALSE, 'staff', $6, $7, $8, $9, NOW(), $10, $11, FALSE, $12)
+       VALUES (NULL, $1, $2, $3, $4, 'completed',
+               FALSE, 'staff', $5, $6, $7, $8, NOW(), $9, $10, FALSE, $11)
        RETURNING id`,
       [
-        request.from_account_id ?? null,
         request.to_account_id,
-        request.amount,
-        request.description || `Staff-posted ${request.posting_type}`,
+        fxConversion.creditAmount,
+        creditDesc,
         request.transaction_type || "transfer",
         request.created_by_staff_id,
         `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
         checker.id,
         staffLabel(checker),
         request.evidence_ref,
-        request.reason,
+        reviewNote?.trim() || request.reason,
         request.effective_date,
       ],
     );
-    postedTxnId = insertedTxn.id;
-  }
+    creditTxnId = insertedCredit.id;
 
-  if (request.from_account_id != null) {
     await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxnId, request.from_account_id]);
-  }
-  if (request.to_account_id != null) {
-    await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxnId, request.to_account_id]);
-    if (request.from_account_id == null) {
-      const destAcc = byId.get(request.to_account_id);
-      if (destAcc?.user_id) {
-        await client.query(
-          `UPDATE users
-           SET initial_deposit_status = 'completed'
-           WHERE id = $1 AND initial_deposit_status IN ('required', 'pending_review')`,
-          [destAcc.user_id],
+    await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [creditTxnId, request.to_account_id]);
+  } else {
+    if (request.posted_transaction_id != null) {
+      const { rows: [existingTxn] } = await client.query(
+        `SELECT id, status FROM transactions WHERE id = $1 FOR UPDATE`,
+        [request.posted_transaction_id],
+      );
+      if (existingTxn) {
+        if (existingTxn.status !== "pending") {
+          throw new AdminLedgerError(409, `Linked transaction TXN-${existingTxn.id} is already ${existingTxn.status}`);
+        }
+        const { rows: [updatedTxn] } = await client.query(
+          `UPDATE transactions
+           SET status = 'completed',
+               cash_debit_deferred = FALSE,
+               approved_by_staff_id = $2,
+               approved_by_staff_name = $3,
+               approved_at = NOW(),
+               evidence_ref = COALESCE($4, evidence_ref),
+               audit_reason = COALESCE($5, audit_reason)
+           WHERE id = $1
+           RETURNING id`,
+          [
+            existingTxn.id,
+            checker.id,
+            staffLabel(checker),
+            request.evidence_ref,
+            reviewNote?.trim() || request.reason,
+          ],
         );
+        postedTxnId = updatedTxn.id;
+      }
+    }
+
+    if (postedTxnId == null) {
+      const { rows: [insertedTxn] } = await client.query(
+        `INSERT INTO transactions
+           (from_account_id, to_account_id, amount, description, transaction_type, status,
+            cash_debit_deferred, entry_origin, created_by_staff_id, created_by_staff_name,
+            approved_by_staff_id, approved_by_staff_name, approved_at, evidence_ref, audit_reason,
+            is_demo, created_at)
+         VALUES ($1, $2, $3, $4, $5, 'completed',
+                 FALSE, 'staff', $6, $7, $8, $9, NOW(), $10, $11, FALSE, $12)
+         RETURNING id`,
+        [
+          request.from_account_id ?? null,
+          request.to_account_id,
+          request.amount,
+          request.description || `Staff-posted ${request.posting_type}`,
+          request.transaction_type || "transfer",
+          request.created_by_staff_id,
+          `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
+          checker.id,
+          staffLabel(checker),
+          request.evidence_ref,
+          request.reason,
+          request.effective_date,
+        ],
+      );
+      postedTxnId = insertedTxn.id;
+    }
+
+    if (request.from_account_id != null) {
+      await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxnId, request.from_account_id]);
+    }
+    if (request.to_account_id != null) {
+      await client.query(`SELECT record_cash_posting($1::integer, $2::integer)`, [postedTxnId, request.to_account_id]);
+      if (request.from_account_id == null) {
+        const destAcc = byId.get(request.to_account_id);
+        if (destAcc?.user_id) {
+          await client.query(
+            `UPDATE users
+             SET initial_deposit_status = 'completed'
+             WHERE id = $1 AND initial_deposit_status IN ('required', 'pending_review')`,
+            [destAcc.user_id],
+          );
+        }
       }
     }
   }
@@ -938,6 +1132,8 @@ async function approvePostingRequestTx(
       createdBy: `${request.created_by_staff_name} (@${request.created_by_staff_username})`,
       transactionType: request.transaction_type || "transfer",
       amount: request.amount,
+      creditTransactionId: creditTxnId,
+      fxConversion: fxConversion ?? null,
       effectiveDate: request.effective_date,
     },
   });
@@ -952,15 +1148,22 @@ async function approvePostingRequestTx(
           accountType: destAcc.account_type,
         })
       : null,
-    amount: String(request.amount),
-    transactionId: Number(postedTxnId),
+    amount: creditAmountToPost,
+    transactionId: Number(creditTxnId ?? postedTxnId),
+    fxSummary: fxConversion
+      ? `${fxConversion.fromCurrency} ${fxConversion.debitAmount} → ${fxConversion.toCurrency} ${fxConversion.creditAmount} @ ${fxConversion.fxRate.toFixed(4)}`
+      : null,
   };
 
   return {
     result: {
       ok: true,
-      message: `Posting approved and recorded as TXN-${postedTxnId}`,
+      message: creditTxnId
+        ? `Posting approved and recorded as TXN-${postedTxnId} (Debit) & TXN-${creditTxnId} (Credit)`
+        : `Posting approved and recorded as TXN-${postedTxnId}`,
       transactionId: postedTxnId,
+      creditTransactionId: creditTxnId ?? undefined,
+      fxConversion,
     },
     postedNotification,
   };
@@ -1226,6 +1429,14 @@ export function registerAdminLedgerRoutes(
       if (originFilter) {
         result = result.filter((r) => r.entryOrigin === originFilter);
       }
+      const completedIds = result
+        .filter((r) => r.status === "completed")
+        .map((r) => Number(r.id));
+      const cashPostingsByTxn = await loadCashPostingsByTransactionIds(pool, completedIds);
+      result = result.map((r) => ({
+        ...r,
+        cashPostings: r.status === "completed" ? (cashPostingsByTxn.get(Number(r.id)) ?? []) : [],
+      }));
       res.json(result);
     } catch (err) {
       handleError(res, err, "Failed to fetch transactions");
@@ -1349,11 +1560,14 @@ export function registerAdminLedgerRoutes(
            u.name AS "clientName",
            u.email AS "clientEmail",
            u.client_ref AS "clientRef",
+           u.display_currency AS "clientDisplayCurrency",
            fa.account_number AS "fromAccountNumber",
            COALESCE(NULLIF(fa.display_name, ''), fa.account_type) AS "fromAccountLabel",
+           fa.currency AS "fromAccountCurrency",
            fa.balance::text AS "fromAccountBalance",
            ta.account_number AS "toAccountNumber",
            COALESCE(NULLIF(ta.display_name, ''), ta.account_type) AS "toAccountLabel",
+           ta.currency AS "toAccountCurrency",
            ta.balance::text AS "toAccountBalance"
          FROM admin_posting_requests r
          LEFT JOIN users u ON u.id = r.client_user_id
@@ -1863,13 +2077,16 @@ export function registerAdminLedgerRoutes(
 
         const { rows: lockedAccounts } = allAccountIds.length
           ? await client.query(
-              `SELECT id, user_id, balance::text AS balance
-               FROM accounts WHERE id = ANY($1::int[]) ORDER BY id ASC FOR UPDATE`,
+              `SELECT a.id, a.user_id, a.balance::text AS balance, a.currency, u.display_currency AS "ownerDisplayCurrency"
+               FROM accounts a
+               LEFT JOIN users u ON u.id = a.user_id
+               WHERE a.id = ANY($1::int[])
+               ORDER BY a.id ASC FOR UPDATE OF a`,
               [allAccountIds],
             )
-          : { rows: [] as Array<{ id: number; user_id: number; balance: string }> };
+          : { rows: [] as Array<{ id: number; user_id: number; balance: string; currency: string | null; ownerDisplayCurrency: string | null }> };
 
-        const accountById = new Map<number, { id: number; user_id: number; balance: string }>(
+        const accountById = new Map<number, { id: number; user_id: number; balance: string; currency: string | null; ownerDisplayCurrency: string | null }>(
           lockedAccounts.map((a) => [a.id, a]),
         );
 
@@ -1878,6 +2095,25 @@ export function registerAdminLedgerRoutes(
         }
         if (newToId != null && !accountById.has(newToId)) {
           throw new AdminLedgerError(404, "Selected destination account was not found");
+        }
+
+        if (input.syncBalances && financialChanged) {
+          const checkSameCurrencyPair = (fromAccId: number | null, toAccId: number | null, ctxLabel: string) => {
+            if (fromAccId == null || toAccId == null) return;
+            const fa = accountById.get(fromAccId);
+            const ta = accountById.get(toAccId);
+            if (!fa || !ta) return;
+            const fc = accountCurrency({ currency: fa.currency }, { displayCurrency: fa.ownerDisplayCurrency });
+            const tc = accountCurrency({ currency: ta.currency }, { displayCurrency: ta.ownerDisplayCurrency });
+            if (fc !== tc) {
+              throw new AdminLedgerError(
+                409,
+                `Cannot auto-reconcile 1:1 balances on ${ctxLabel} because accounts have different currencies (${fc} vs ${tc}). Edit metadata with balance sync disabled or post a reversal.`,
+              );
+            }
+          };
+          checkSameCurrencyPair(oldFromId, oldToId, "the original transaction");
+          checkSameCurrencyPair(newFromId, newToId, "the updated transaction");
         }
 
         const ownerUserId =

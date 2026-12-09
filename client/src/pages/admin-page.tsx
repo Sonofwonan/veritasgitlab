@@ -61,7 +61,8 @@ import {
 } from "@/components/ui/dialog";
 import { AdminFees } from "@/components/fees/admin-fees";
 import { formatCAD } from "@shared/fees";
-import { BALANCE_CURRENCIES, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountCurrency, BALANCE_CURRENCIES, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import type { CashPosting } from "@shared/account-display";
 import { DEFAULT_PLATFORM_SETTINGS, type PlatformSettings } from "@shared/client-controls";
 import {
   buildTransferApprovedMessage,
@@ -4835,6 +4836,26 @@ function AdminDashboard({
                                 <span className="font-mono tabular-nums">
                                   <strong className="text-white">{formatBalance(t.amount, wireDisplayCurrency)}</strong>
                                 </span>
+                                {t.status === "completed" && Array.isArray(t.cashPostings) && t.cashPostings.length > 0 && (
+                                  (t.cashPostings as CashPosting[]).map((posting) => (
+                                    <span
+                                      key={posting.accountId}
+                                      data-admin-balance-after={posting.accountId}
+                                      className="font-mono tabular-nums text-slate-300"
+                                    >
+                                      Bal. after ({posting.accountName}):{" "}
+                                      <strong className="text-emerald-300">
+                                        {formatBalance(
+                                          posting.balanceAfter,
+                                          accountCurrency(
+                                            { currency: posting.currency },
+                                            { displayCurrency: wireDisplayCurrency },
+                                          ),
+                                        )}
+                                      </strong>
+                                    </span>
+                                  ))
+                                )}
                                 {t.payeeRoutingNumber && (
                                   <span className="font-mono text-slate-300">SWIFT: {t.payeeRoutingNumber}</span>
                                 )}
@@ -4875,7 +4896,7 @@ function AdminDashboard({
                                     kind: "wire",
                                     id: t.id,
                                     title: `Delete wire disbursement WT-${t.id}?`,
-                                    description: `Permanently delete wire transfer WT-${t.id} (${fmt(t.amount)} to ${t.payeeName || "recipient"}) and linked audit entries.`,
+                                    description: `Permanently delete wire transfer WT-${t.id} (${formatBalance(t.amount, wireDisplayCurrency)} to ${t.payeeName || "recipient"}) and linked audit entries.`,
                                     isCompletedTxn: t.status === "completed",
                                   });
                                 }}
