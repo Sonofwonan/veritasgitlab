@@ -60,9 +60,6 @@ function useVisibleRoutes() {
     advisorName: platform.advisorName || "Private Advisor",
     advisorEmail: platform.advisorEmail || "veritaswealth@accountant.com",
     showAdvisorContactCard: features.showAdvisorContactCard,
-    showQuickMoveFunds:
-      features.showQuickMoveFunds &&
-      (features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer),
   };
 }
 
@@ -151,7 +148,7 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
   const previousLocation = useRef(location);
   const { user } = useAuth();
   const { features } = useClientControls();
-  const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard, showQuickMoveFunds } = useVisibleRoutes();
+  const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard } = useVisibleRoutes();
   const canOpenAlertsInbox = features.canViewInboxTab || features.canEditPreferences;
   const { totalUnread } = useClientUnreadCounts(Boolean(user && canOpenAlertsInbox));
 
@@ -197,17 +194,6 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
           </div>
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
-          {showQuickMoveFunds && (
-            <button
-              type="button"
-              onClick={() => navigate("/transfers")}
-              data-funds-action=""
-              className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted text-slate-800 dark:text-foreground text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <ArrowLeftRight size={13} aria-hidden="true" />
-              <span>Move funds</span>
-            </button>
-          )}
           {canOpenAlertsInbox && (
             <button
               type="button"
