@@ -49,6 +49,7 @@ import {
   MessageSquare,
   Unlock,
   ArchiveRestore,
+  Landmark,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
@@ -106,6 +107,7 @@ import { ClientDetailView, type ResetLinkResult } from "@/components/admin/clien
 import { PlatformControlsPanel } from "@/components/admin/platform-controls";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { HoldingsAndCardsPanel } from "@/components/admin/holdings-cards-panel";
+import { AdminFixedTermsPanel } from "@/components/admin/admin-fixed-terms";
 import { AdminKycPanel } from "@/components/admin/admin-kyc-panel";
 import { NotificationCenterPanel, type NotificationSubTab } from "@/components/admin/notification-center-panel";
 import { useAdminChatSocket, useAdminChatThreads } from "@/hooks/use-chat";
@@ -153,6 +155,7 @@ type AdminSection =
   | "inst-transfers"
   | "wire"
   | "holdings-cards"
+  | "fixed-terms"
   | "fees"
   | "historical-balances"
   | "security"
@@ -731,6 +734,16 @@ function AdminDashboard({
     queryFn: () => adminGet("/api/admin/kyc"),
     refetchInterval: refreshIntervalMs,
   });
+
+  const { data: adminFixedTermPositions = [] } = useQuery({
+    queryKey: ["/api/admin/fixed-terms/positions"],
+    queryFn: () => adminGet("/api/admin/fixed-terms/positions"),
+    refetchInterval: refreshIntervalMs,
+  });
+
+  const pendingFixedTermExitCount = Array.isArray(adminFixedTermPositions)
+    ? adminFixedTermPositions.filter((p: any) => p.status === "early_exit_requested").length
+    : 0;
 
   const toggleKillSwitchMutation = useMutation({
     mutationFn: async (patch: Partial<PlatformSettings>) => {
@@ -1681,6 +1694,14 @@ function AdminDashboard({
           testId: "tab-admin-holdings-cards",
           accent: "indigo",
         },
+        {
+          id: "fixed-terms",
+          label: "Fixed Terms (7M+)",
+          icon: Landmark,
+          badge: pendingFixedTermExitCount > 0 ? pendingFixedTermExitCount : undefined,
+          testId: "tab-admin-fixed-terms",
+          accent: "emerald",
+        },
         { id: "fees", label: "Service & Mgmt Fees", icon: DollarSign, accent: "amber" },
         { id: "historical-balances", label: "Historical Balances", icon: History, accent: "sky" },
       ],
@@ -1705,6 +1726,7 @@ function AdminDashboard({
     "inst-transfers": "Institutional Transfers",
     wire: "Wire Disbursements & Beneficiaries",
     "holdings-cards": "Holdings & Cards Control",
+    "fixed-terms": "Fixed-Term & Locked Investments (7M–30Y+)",
     fees: "Service & Management Fees",
     "historical-balances": "Historical Balances",
     security: "Security, Compliance Audit & 2FA Recovery",
@@ -4917,6 +4939,15 @@ function AdminDashboard({
           {/* ── VIEW 6B: HOLDINGS & CARDS CONTROL ── */}
           {activeSection === "holdings-cards" && (
             <HoldingsAndCardsPanel
+              adminKey={adminKey}
+              allUsers={Array.isArray(allUsers) ? allUsers : []}
+              onOpenClient={openClientProfile}
+            />
+          )}
+
+          {/* ── VIEW 6C: FIXED-TERM & LOCKED INVESTMENTS (7M+) ── */}
+          {activeSection === "fixed-terms" && (
+            <AdminFixedTermsPanel
               adminKey={adminKey}
               allUsers={Array.isArray(allUsers) ? allUsers : []}
               onOpenClient={openClientProfile}

@@ -122,17 +122,17 @@ export default function HomePage() {
   if (hasSessionError) return <SessionLoadError onRetry={retrySession} />;
 
   return (
-    <div className="min-h-screen bg-cream text-foreground">
+    <div className="min-h-screen bg-cream text-foreground overflow-x-clip">
       {/* 3-Zone Top Navigation Bar */}
       <header className="fixed top-0 left-0 right-0 z-50 border-b border-ink/10 bg-cream/95 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6 lg:gap-8">
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left"
+            className="flex items-center gap-2 sm:gap-2.5 min-w-0 text-left"
           >
-            <VeritasLogo tone="on-light" className="w-9 h-9" />
-            <span className="font-sans text-[1.0625rem] font-semibold tracking-tight text-ink">
+            <VeritasLogo tone="on-light" className="w-7 h-7 sm:w-9 sm:h-9 shrink-0" />
+            <span className="font-sans text-[15px] sm:text-[1.0625rem] font-semibold tracking-tight text-ink truncate">
               Veritas Wealth
             </span>
           </button>
@@ -162,21 +162,22 @@ export default function HomePage() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setLocation("/auth")}
-              className="text-[13px] font-medium text-ink hover:text-ink/75 px-3 py-2 transition-colors whitespace-nowrap shrink-0"
+              className="text-xs sm:text-[13px] font-medium text-ink hover:text-ink/75 px-2 sm:px-3 py-2 transition-colors whitespace-nowrap shrink-0"
             >
-              Client login
+              <span className="sm:hidden">Login</span>
+              <span className="hidden sm:inline">Client login</span>
             </button>
             <button
               type="button"
               onClick={() => setLocation("/auth")}
               data-testid="button-get-started"
-              className="flex items-center gap-1.5 bg-[var(--site-brand)] text-white border border-[var(--site-accent)]/40 text-[13px] font-medium px-4 py-2 hover:bg-[var(--site-brand-hover)] transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 sm:gap-1.5 bg-[var(--site-brand)] text-white border border-[var(--site-accent)]/40 text-xs sm:text-[13px] font-medium px-2.5 sm:px-4 py-1.5 sm:py-2 hover:bg-[var(--site-brand-hover)] transition-colors whitespace-nowrap shrink-0"
             >
-              Apply now <ArrowRight className="w-3.5 h-3.5 text-[var(--site-accent-on-dark)]" />
+              Apply now <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[var(--site-accent-on-dark)]" />
             </button>
           </div>
         </div>
@@ -393,7 +394,7 @@ export default function HomePage() {
                 { v: "0.32%", l: "All-in annual fee", sub: "Transparent schedule" },
                 { v: "38+", l: "Global jurisdictions", sub: "18 settlement currencies" },
               ].map(s => (
-                <div key={s.l} className="min-w-0 px-6 sm:px-8 first:pl-0 space-y-2 py-2">
+                <div key={s.l} className="min-w-0 px-4 sm:px-8 first:pl-0 space-y-2 py-2">
                   <p className="font-sans tabular-nums text-[var(--site-accent-on-dark)] text-3xl sm:text-4xl font-semibold tracking-tight">{s.v}</p>
                   <p className="text-white/90 text-sm leading-snug">{s.l}</p>
                   <p className="label-caps text-white/65">{s.sub}</p>

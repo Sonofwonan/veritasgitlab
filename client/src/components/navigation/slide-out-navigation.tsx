@@ -1,7 +1,7 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import {
   ArrowLeftRight, Bell, ChartNoAxesCombined, ChevronRight, CircleHelp, Clock3, CreditCard,
-  LayoutDashboard, LogOut, Mail, Menu, Settings, Wallet, X,
+  LayoutDashboard, Lock, LogOut, Mail, Menu, Settings, Wallet, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { useAuth } from "@/hooks/use-auth";
@@ -14,6 +14,7 @@ export const accountRoutes = [
   { icon: LayoutDashboard, label: "Dashboard", href: "/dashboard" },
   { icon: Wallet, label: "Accounts", href: "/accounts" },
   { icon: ChartNoAxesCombined, label: "Investments", href: "/investments" },
+  { icon: Lock, label: "Fixed Terms", href: "/fixed-terms" },
   { icon: ArrowLeftRight, label: "Transfers", href: "/transfers" },
   { icon: CreditCard, label: "Cards", href: "/cards" },
   { icon: Clock3, label: "Transaction history", href: "/transactions" },
@@ -44,6 +45,7 @@ function useVisibleRoutes() {
     return accountRoutes.filter((route) => {
       if (route.href === "/accounts") return features.canViewAccounts;
       if (route.href === "/investments") return features.canViewInvestments;
+      if (route.href === "/fixed-terms") return features.canViewFixedTerms;
       if (route.href === "/transfers") {
         return features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer;
       }

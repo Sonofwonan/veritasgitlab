@@ -1,0 +1,2146 @@
+import type { Express, RequestHandler } from "express";
+import type { Pool } from "pg";
+import { z } from "zod";
+import {
+  DEFAULT_FIXED_TERM_PRODUCTS,
+  FIXED_TERM_CATEGORIES,
+  FIXED_TERM_COMPOUNDING_MODES,
+  FIXED_TERM_CURRENCY_OPTIONS,
+  FIXED_TERM_POSITION_STATUSES,
+  MAX_FIXED_TERM_MONTHS,
+  MIN_FIXED_TERM_MONTHS,
+  addMonthsUtc,
+  calculateMaturityValue,
+  calculatePositionAccrualAndEarlyExit,
+  fixedTermProductInputSchema,
+  formatTermDurationLabel,
+  type FixedTermCategory,
+  type FixedTermCompounding,
+  type FixedTermPosition,
+  type FixedTermPositionStatus,
+  type FixedTermProduct,
+} from "@shared/fixed-terms";
+import { accountCurrency, formatBalance } from "@shared/balance-currency";
+import { accountLabel } from "@shared/account-display";
+import { validatePositiveAmount } from "@shared/banking-validation";
+import { centsToMoney, moneyToCents } from "@shared/fees";
+import type { User } from "@shared/schema";
+import { hasDatabaseConfig } from "./db";
+import { getEffectiveClientControls } from "./admin-controls";
+import { recordTransactionAudit } from "./admin-ledger";
+import { dispatchNotificationToClient } from "./notifications";
+import { audit, rateLimit, recordComplianceAudit } from "./security/store";
+
+// ── In-memory fallback stores (used when DATABASE_URL is absent / test sandbox) ──
+const memoryProducts = new Map<number, FixedTermProduct>();
+let memoryProductNextId = 1;
+const memoryPositions = new Map<number, FixedTermPosition>();
+let memoryPositionNextId = 1;
+
+// Optional in-memory account/user hooks for isolated tests without DATABASE_URL
+export type InMemoryFixedTermContext = {
+  users: Map<number, any>;
+  accounts: Map<number, any>;
+  transactions: Map<number, any>;
+  nextTransactionId: () => number;
+};
+
+let memoryContext: InMemoryFixedTermContext | null = null;
+
+export function setInMemoryFixedTermContext(ctx: InMemoryFixedTermContext | null) {
+  memoryContext = ctx;
+}
+
+export function resetInMemoryFixedTerms() {
+  memoryProducts.clear();
+  memoryPositions.clear();
+  memoryProductNextId = 1;
+  memoryPositionNextId = 1;
+  seedMemoryFixedTermProducts();
+}
+
+function seedMemoryFixedTermProducts() {
+  if (memoryProducts.size > 0) return;
+  const nowIso = new Date().toISOString();
+  for (const item of DEFAULT_FIXED_TERM_PRODUCTS) {
+    const id = memoryProductNextId++;
+    memoryProducts.set(id, {
+      ...item,
+      id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+}
+
+seedMemoryFixedTermProducts();
+
+function staffLabel(req: any): string {
+  if (req?.adminStaff) {
+    return `${req.adminStaff.displayName} (@${req.adminStaff.username})`;
+  }
+  return "Configured Administrator";
+}
+
+function slugifyProductName(name: string, termMonths: number): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56);
+  return `${base || `term-${termMonths}m`}-${Date.now().toString(36).slice(-4)}`;
+}
+
+function mapProductRow(r: any): FixedTermProduct {
+  return {
+    id: Number(r.id),
+    slug: String(r.slug),
+    name: String(r.name),
+    category: (FIXED_TERM_CATEGORIES.includes(r.category) ? r.category : "term_deposit") as FixedTermCategory,
+    termMonths: Number(r.term_months ?? r.termMonths),
+    apyPercent: String(r.apy_percent ?? r.apyPercent),
+    compounding: (FIXED_TERM_COMPOUNDING_MODES.includes(r.compounding) ? r.compounding : "annual") as FixedTermCompounding,
+    payoutFrequency: (r.payout_frequency ?? r.payoutFrequency ?? "at_maturity") as any,
+    currency: (FIXED_TERM_CURRENCY_OPTIONS.includes(r.currency) ? r.currency : "MULTI") as any,
+    minAmount: String(r.min_amount ?? r.minAmount ?? "1000.00"),
+    maxAmount: r.max_amount != null ? String(r.max_amount) : r.maxAmount != null ? String(r.maxAmount) : null,
+    earlyWithdrawalAllowed: Boolean(r.early_withdrawal_allowed ?? r.earlyWithdrawalAllowed),
+    earlyPenaltyPercent: String(r.early_penalty_percent ?? r.earlyPenaltyPercent ?? "2.50"),
+    autoRenewAllowed: Boolean(r.auto_renew_allowed ?? r.autoRenewAllowed ?? true),
+    riskRating: (r.risk_rating ?? r.riskRating ?? "Low") as any,
+    summary: String(r.summary ?? ""),
+    agreementText: String(r.agreement_text ?? r.agreementText ?? ""),
+    isActive: Boolean(r.is_active ?? r.isActive ?? true),
+    sortOrder: Number(r.sort_order ?? r.sortOrder ?? 100),
+    createdAt: new Date(r.created_at ?? r.createdAt ?? Date.now()).toISOString(),
+    updatedAt: new Date(r.updated_at ?? r.updatedAt ?? Date.now()).toISOString(),
+  };
+}
+
+function enrichPosition(raw: any): FixedTermPosition {
+  const startDate = new Date(raw.start_date ?? raw.startDate ?? Date.now()).toISOString();
+  const maturityDate = new Date(raw.maturity_date ?? raw.maturityDate ?? Date.now()).toISOString();
+  const compounding = (
+    FIXED_TERM_COMPOUNDING_MODES.includes(raw.compounding) ? raw.compounding : "annual"
+  ) as FixedTermCompounding;
+  const status = (
+    FIXED_TERM_POSITION_STATUSES.includes(raw.status) ? raw.status : "active"
+  ) as FixedTermPositionStatus;
+  const principalAmount = String(raw.principal_amount ?? raw.principalAmount ?? "0.00");
+  const apyPercent = String(raw.apy_percent ?? raw.apyPercent ?? "0.00");
+  const termMonths = Number(raw.term_months ?? raw.termMonths ?? 12);
+  const payoutOverride =
+    raw.payout_override != null
+      ? String(raw.payout_override)
+      : raw.payoutOverride != null
+        ? String(raw.payoutOverride)
+        : null;
+  const earlyPenaltyPercent = String(raw.early_penalty_percent ?? raw.earlyPenaltyPercent ?? "2.50");
+
+  const metrics = calculatePositionAccrualAndEarlyExit({
+    principalAmount,
+    apyPercent,
+    termMonths,
+    compounding,
+    payoutOverride,
+    earlyPenaltyPercent,
+    startDate,
+    maturityDate,
+    status,
+  });
+
+  const accLabel = raw.account_label ?? raw.accountLabel ?? (raw.account_type ? accountLabel({ accountType: raw.account_type, displayName: raw.account_display_name }) : null);
+
+  return {
+    id: Number(raw.id),
+    userId: Number(raw.user_id ?? raw.userId),
+    accountId: raw.account_id != null ? Number(raw.account_id) : raw.accountId != null ? Number(raw.accountId) : null,
+    productId: raw.product_id != null ? Number(raw.product_id) : raw.productId != null ? Number(raw.productId) : null,
+    productName: String(raw.product_name ?? raw.productName ?? "Fixed-Term Position"),
+    category: (FIXED_TERM_CATEGORIES.includes(raw.category) ? raw.category : "term_deposit") as FixedTermCategory,
+    currency: String(raw.currency ?? "CAD"),
+    principalAmount,
+    apyPercent,
+    termMonths,
+    compounding,
+    payoutOverride,
+    earlyWithdrawalAllowed: Boolean(raw.early_withdrawal_allowed ?? raw.earlyWithdrawalAllowed),
+    earlyPenaltyPercent,
+    autoRenew: Boolean(raw.auto_renew ?? raw.autoRenew),
+    lockedByAdmin: Boolean(raw.locked_by_admin ?? raw.lockedByAdmin),
+    status,
+    startDate,
+    maturityDate,
+    redeemedAt: raw.redeemed_at || raw.redeemedAt ? new Date(raw.redeemed_at ?? raw.redeemedAt).toISOString() : null,
+    redeemedAmount:
+      raw.redeemed_amount != null
+        ? String(raw.redeemed_amount)
+        : raw.redeemedAmount != null
+          ? String(raw.redeemedAmount)
+          : null,
+    sourceTransactionId:
+      raw.source_transaction_id != null
+        ? Number(raw.source_transaction_id)
+        : raw.sourceTransactionId != null
+          ? Number(raw.sourceTransactionId)
+          : null,
+    payoutTransactionId:
+      raw.payout_transaction_id != null
+        ? Number(raw.payout_transaction_id)
+        : raw.payoutTransactionId != null
+          ? Number(raw.payoutTransactionId)
+          : null,
+    agreementAcceptedAt:
+      raw.agreement_accepted_at || raw.agreementAcceptedAt
+        ? new Date(raw.agreement_accepted_at ?? raw.agreementAcceptedAt).toISOString()
+        : null,
+    agreementSnapshot: raw.agreement_snapshot ?? raw.agreementSnapshot ?? null,
+    earlyExitReason: raw.early_exit_reason ?? raw.earlyExitReason ?? null,
+    earlyExitRequestedAt:
+      raw.early_exit_requested_at || raw.earlyExitRequestedAt
+        ? new Date(raw.early_exit_requested_at ?? raw.earlyExitRequestedAt).toISOString()
+        : null,
+    adminNotes: raw.admin_notes ?? raw.adminNotes ?? null,
+    createdByStaffName: raw.created_by_staff_name ?? raw.createdByStaffName ?? null,
+    updatedByStaffName: raw.updated_by_staff_name ?? raw.updatedByStaffName ?? null,
+    createdAt: new Date(raw.created_at ?? raw.createdAt ?? Date.now()).toISOString(),
+    updatedAt: new Date(raw.updated_at ?? raw.updatedAt ?? Date.now()).toISOString(),
+    userName: raw.user_name ?? raw.userName ?? undefined,
+    userEmail: raw.user_email ?? raw.userEmail ?? undefined,
+    userClientRef: raw.user_client_ref ?? raw.userClientRef ?? undefined,
+    accountLabel: accLabel ?? undefined,
+    accountNumber: raw.account_number ?? raw.accountNumber ?? undefined,
+    ...metrics,
+  };
+}
+
+export async function ensureFixedTermTables(pool: Pool): Promise<void> {
+  if (!hasDatabaseConfig) {
+    seedMemoryFixedTermProducts();
+    return;
+  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS fixed_term_products (
+      id SERIAL PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'term_deposit',
+      term_months INTEGER NOT NULL,
+      apy_percent NUMERIC NOT NULL,
+      compounding TEXT NOT NULL DEFAULT 'annual',
+      payout_frequency TEXT NOT NULL DEFAULT 'at_maturity',
+      currency TEXT NOT NULL DEFAULT 'MULTI',
+      min_amount NUMERIC NOT NULL DEFAULT 1000,
+      max_amount NUMERIC,
+      early_withdrawal_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+      early_penalty_percent NUMERIC NOT NULL DEFAULT 2.50,
+      auto_renew_allowed BOOLEAN NOT NULL DEFAULT TRUE,
+      risk_rating TEXT NOT NULL DEFAULT 'Low',
+      summary TEXT NOT NULL,
+      agreement_text TEXT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      sort_order INTEGER NOT NULL DEFAULT 100,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS fixed_term_positions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+      product_id INTEGER REFERENCES fixed_term_products(id) ON DELETE SET NULL,
+      product_name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'term_deposit',
+      currency TEXT NOT NULL DEFAULT 'CAD',
+      principal_amount NUMERIC NOT NULL,
+      apy_percent NUMERIC NOT NULL,
+      term_months INTEGER NOT NULL,
+      compounding TEXT NOT NULL DEFAULT 'annual',
+      payout_override NUMERIC,
+      early_withdrawal_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+      early_penalty_percent NUMERIC NOT NULL DEFAULT 2.50,
+      auto_renew BOOLEAN NOT NULL DEFAULT FALSE,
+      locked_by_admin BOOLEAN NOT NULL DEFAULT FALSE,
+      status TEXT NOT NULL DEFAULT 'active',
+      start_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      maturity_date TIMESTAMPTZ NOT NULL,
+      redeemed_at TIMESTAMPTZ,
+      redeemed_amount NUMERIC,
+      source_transaction_id INTEGER,
+      payout_transaction_id INTEGER,
+      agreement_accepted_at TIMESTAMPTZ,
+      agreement_snapshot TEXT,
+      early_exit_reason TEXT,
+      early_exit_requested_at TIMESTAMPTZ,
+      admin_notes TEXT,
+      created_by_staff_name TEXT,
+      updated_by_staff_name TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS fixed_term_positions_user_idx ON fixed_term_positions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS fixed_term_positions_status_idx ON fixed_term_positions(status, maturity_date);
+  `);
+
+  const { rows: countRows } = await pool.query(`SELECT COUNT(*)::int AS count FROM fixed_term_products`);
+  if ((countRows[0]?.count ?? 0) === 0) {
+    for (const item of DEFAULT_FIXED_TERM_PRODUCTS) {
+      await pool.query(
+        `INSERT INTO fixed_term_products (
+          slug, name, category, term_months, apy_percent, compounding, payout_frequency,
+          currency, min_amount, max_amount, early_withdrawal_allowed, early_penalty_percent,
+          auto_renew_allowed, risk_rating, summary, agreement_text, is_active, sort_order
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ON CONFLICT (slug) DO NOTHING`,
+        [
+          item.slug,
+          item.name,
+          item.category,
+          item.termMonths,
+          item.apyPercent,
+          item.compounding,
+          item.payoutFrequency,
+          item.currency,
+          item.minAmount,
+          item.maxAmount,
+          item.earlyWithdrawalAllowed,
+          item.earlyPenaltyPercent,
+          item.autoRenewAllowed,
+          item.riskRating,
+          item.summary,
+          item.agreementText,
+          item.isActive,
+          item.sortOrder,
+        ],
+      );
+    }
+  }
+}
+
+export async function listFixedTermProducts(
+  pool: Pool,
+  options: { includeInactive?: boolean } = {},
+): Promise<FixedTermProduct[]> {
+  if (!hasDatabaseConfig) {
+    seedMemoryFixedTermProducts();
+    return Array.from(memoryProducts.values())
+      .filter((p) => options.includeInactive || p.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.termMonths - b.termMonths || a.id - b.id);
+  }
+  const where = options.includeInactive ? "" : "WHERE is_active = TRUE";
+  const { rows } = await pool.query(
+    `SELECT * FROM fixed_term_products ${where} ORDER BY sort_order ASC, term_months ASC, id ASC`,
+  );
+  return rows.map(mapProductRow);
+}
+
+export async function listClientFixedTermPositions(pool: Pool, userId: number): Promise<FixedTermPosition[]> {
+  if (!hasDatabaseConfig) {
+    return Array.from(memoryPositions.values())
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((p) => enrichPosition(p));
+  }
+  const { rows } = await pool.query(
+    `SELECT fp.*,
+            a.account_type,
+            a.display_name AS account_display_name,
+            a.account_number
+     FROM fixed_term_positions fp
+     LEFT JOIN accounts a ON a.id = fp.account_id
+     WHERE fp.user_id = $1
+     ORDER BY fp.created_at DESC, fp.id DESC`,
+    [userId],
+  );
+  return rows.map(enrichPosition);
+}
+
+export async function listAllFixedTermPositions(
+  pool: Pool,
+  filters: { userId?: number; status?: string } = {},
+): Promise<FixedTermPosition[]> {
+  if (!hasDatabaseConfig) {
+    return Array.from(memoryPositions.values())
+      .filter((p) => {
+        if (filters.userId && p.userId !== filters.userId) return false;
+        if (filters.status && filters.status !== "all" && p.status !== filters.status) return false;
+        return true;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((p) => enrichPosition(p));
+  }
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (filters.userId) {
+    params.push(filters.userId);
+    clauses.push(`fp.user_id = $${params.length}`);
+  }
+  if (filters.status && filters.status !== "all") {
+    params.push(filters.status);
+    clauses.push(`fp.status = $${params.length}`);
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const { rows } = await pool.query(
+    `SELECT fp.*,
+            u.name AS user_name,
+            u.email AS user_email,
+            u.client_ref AS user_client_ref,
+            a.account_type,
+            a.display_name AS account_display_name,
+            a.account_number
+     FROM fixed_term_positions fp
+     LEFT JOIN users u ON u.id = fp.user_id
+     LEFT JOIN accounts a ON a.id = fp.account_id
+     ${where}
+     ORDER BY CASE WHEN fp.status = 'early_exit_requested' THEN 0 ELSE 1 END, fp.created_at DESC, fp.id DESC`,
+    params,
+  );
+  return rows.map(enrichPosition);
+}
+
+const subscribeInputSchema = z.object({
+  productId: z.coerce.number().int().positive(),
+  accountId: z.coerce.number().int().positive(),
+  amount: z.union([z.string(), z.number()]),
+  autoRenew: z.boolean().optional().default(false),
+  agreedToTerms: z.literal(true, {
+    errorMap: () => ({ message: "You must review and accept the Fixed-Term Investment Agreement before locking funds." }),
+  }),
+});
+
+export async function subscribeClientFixedTerm(
+  pool: Pool,
+  user: User,
+  input: z.infer<typeof subscribeInputSchema>,
+): Promise<FixedTermPosition> {
+  const amtCheck = validatePositiveAmount(String(input.amount), { label: "Lock-up amount" });
+  if (!amtCheck.valid) {
+    throw Object.assign(new Error(amtCheck.message), { status: 400 });
+  }
+  const principalCents = moneyToCents(amtCheck.canonical);
+  if (principalCents <= 0n) {
+    throw Object.assign(new Error("Amount must be greater than zero."), { status: 400 });
+  }
+
+  if (!hasDatabaseConfig) {
+    seedMemoryFixedTermProducts();
+    const product = memoryProducts.get(input.productId);
+    if (!product || !product.isActive) {
+      throw Object.assign(new Error("Selected fixed-term offering is unavailable."), { status: 404 });
+    }
+    const minCents = moneyToCents(product.minAmount);
+    if (principalCents < minCents) {
+      throw Object.assign(new Error(`Minimum commitment for ${product.name} is ${product.minAmount}.`), { status: 400 });
+    }
+    if (product.maxAmount && principalCents > moneyToCents(product.maxAmount)) {
+      throw Object.assign(new Error(`Maximum commitment for ${product.name} is ${product.maxAmount}.`), { status: 400 });
+    }
+    const account = memoryContext?.accounts.get(input.accountId);
+    if (!account || account.userId !== user.id) {
+      throw Object.assign(new Error("Selected funding account not found."), { status: 404 });
+    }
+    if (account.isFrozen || account.blockOutgoingTransfers || account.blockTrading) {
+      throw Object.assign(new Error("Selected account is restricted from locking funds."), { status: 403 });
+    }
+    const accCurrency = accountCurrency(account, user);
+    if (product.currency !== "MULTI" && product.currency !== accCurrency) {
+      throw Object.assign(new Error(`This product requires a ${product.currency} account (selected account is ${accCurrency}).`), { status: 400 });
+    }
+    const balCents = moneyToCents(String(account.balance ?? "0"));
+    if (balCents < principalCents) {
+      throw Object.assign(new Error("Insufficient available cash balance in the selected account."), { status: 400 });
+    }
+    account.balance = centsToMoney(balCents - principalCents);
+    const txnId = memoryContext ? memoryContext.nextTransactionId() : memoryPositionNextId + 5000;
+    if (memoryContext) {
+      memoryContext.transactions.set(txnId, {
+        id: txnId,
+        fromAccountId: account.id,
+        toAccountId: null,
+        amount: amtCheck.canonical,
+        transactionType: "buy",
+        status: "completed",
+        description: `Fixed-Term Lock · ${product.name} (${formatTermDurationLabel(product.termMonths)})`,
+        createdAt: new Date(),
+      });
+    }
+    const now = new Date();
+    const maturityDate = addMonthsUtc(now, product.termMonths);
+    const id = memoryPositionNextId++;
+    const pos: FixedTermPosition = enrichPosition({
+      id,
+      userId: user.id,
+      accountId: account.id,
+      productId: product.id,
+      productName: product.name,
+      category: product.category,
+      currency: accCurrency,
+      principalAmount: amtCheck.canonical,
+      apyPercent: product.apyPercent,
+      termMonths: product.termMonths,
+      compounding: product.compounding,
+      payoutOverride: null,
+      earlyWithdrawalAllowed: product.earlyWithdrawalAllowed,
+      earlyPenaltyPercent: product.earlyPenaltyPercent,
+      autoRenew: product.autoRenewAllowed ? Boolean(input.autoRenew) : false,
+      lockedByAdmin: false,
+      status: "active",
+      startDate: now.toISOString(),
+      maturityDate: maturityDate.toISOString(),
+      redeemedAt: null,
+      redeemedAmount: null,
+      sourceTransactionId: txnId,
+      payoutTransactionId: null,
+      agreementAcceptedAt: now.toISOString(),
+      agreementSnapshot: product.agreementText,
+      earlyExitReason: null,
+      earlyExitRequestedAt: null,
+      adminNotes: null,
+      createdByStaffName: null,
+      updatedByStaffName: null,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      accountLabel: accountLabel(account),
+      accountNumber: account.accountNumber ?? null,
+    });
+    memoryPositions.set(id, pos);
+    return pos;
+  }
+
+  const c = await pool.connect();
+  let createdId = 0;
+  let txnId = 0;
+  let lockedCurrency = "CAD";
+  let accDisplayLabel = "";
+  let selectedProductName = "";
+  let selectedTermMonths = 7;
+  let formattedLockAmount = amtCheck.canonical;
+
+  try {
+    await c.query("BEGIN");
+    const { rows: prodRows } = await c.query(
+      `SELECT * FROM fixed_term_products WHERE id = $1 FOR SHARE`,
+      [input.productId],
+    );
+    if (prodRows.length === 0 || !prodRows[0].is_active) {
+      throw Object.assign(new Error("Selected fixed-term offering is currently unavailable."), { status: 404 });
+    }
+    const product = mapProductRow(prodRows[0]);
+    selectedProductName = product.name;
+    selectedTermMonths = product.termMonths;
+
+    const minCents = moneyToCents(product.minAmount);
+    if (principalCents < minCents) {
+      throw Object.assign(new Error(`Minimum commitment for ${product.name} is ${product.minAmount}.`), { status: 400 });
+    }
+    if (product.maxAmount && principalCents > moneyToCents(product.maxAmount)) {
+      throw Object.assign(new Error(`Maximum commitment for ${product.name} is ${product.maxAmount}.`), { status: 400 });
+    }
+
+    const { rows: accRows } = await c.query(
+      `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+      [input.accountId, user.id],
+    );
+    if (accRows.length === 0) {
+      throw Object.assign(new Error("Selected funding account not found."), { status: 404 });
+    }
+    const acc = accRows[0];
+    if (acc.is_frozen || acc.block_outgoing_transfers || acc.block_trading) {
+      throw Object.assign(new Error("Selected account is currently restricted from committing funds to fixed terms."), { status: 403 });
+    }
+    lockedCurrency = accountCurrency({ currency: acc.currency }, user);
+    if (product.currency !== "MULTI" && product.currency !== lockedCurrency) {
+      throw Object.assign(
+        new Error(`This fixed-term offering requires a ${product.currency} account (selected account is ${lockedCurrency}).`),
+        { status: 400 },
+      );
+    }
+
+    const balCents = moneyToCents(String(acc.balance ?? "0"));
+    if (balCents < principalCents) {
+      throw Object.assign(new Error("Insufficient available cash balance in the selected account."), { status: 400 });
+    }
+
+    accDisplayLabel = accountLabel({ accountType: acc.account_type, displayName: acc.display_name });
+    formattedLockAmount = formatBalance(amtCheck.canonical, lockedCurrency as any);
+    const nextBalance = centsToMoney(balCents - principalCents);
+    await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBalance, acc.id]);
+
+    const desc = `Fixed-Term Lock · ${product.name} (${formatTermDurationLabel(product.termMonths)})`;
+    const { rows: txnRows } = await c.query(
+      `INSERT INTO transactions (
+        from_account_id, to_account_id, amount, description, transaction_type, status, entry_origin, is_demo
+      ) VALUES ($1, NULL, $2, $3, 'buy', 'completed', 'client', FALSE)
+      RETURNING id`,
+      [acc.id, amtCheck.canonical, desc],
+    );
+    txnId = Number(txnRows[0].id);
+    await c.query(`SELECT record_cash_posting($1, $2)`, [txnId, acc.id]);
+
+    const now = new Date();
+    const maturityDate = addMonthsUtc(now, product.termMonths);
+    const { rows: posRows } = await c.query(
+      `INSERT INTO fixed_term_positions (
+        user_id, account_id, product_id, product_name, category, currency,
+        principal_amount, apy_percent, term_months, compounding,
+        early_withdrawal_allowed, early_penalty_percent, auto_renew, locked_by_admin,
+        status, start_date, maturity_date, source_transaction_id,
+        agreement_accepted_at, agreement_snapshot
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,
+        $7,$8,$9,$10,
+        $11,$12,$13,FALSE,
+        'active',$14,$15,$16,
+        $14,$17
+      ) RETURNING id`,
+      [
+        user.id,
+        acc.id,
+        product.id,
+        product.name,
+        product.category,
+        lockedCurrency,
+        amtCheck.canonical,
+        product.apyPercent,
+        product.termMonths,
+        product.compounding,
+        product.earlyWithdrawalAllowed,
+        product.earlyPenaltyPercent,
+        product.autoRenewAllowed ? Boolean(input.autoRenew) : false,
+        now,
+        maturityDate,
+        txnId,
+        product.agreementText,
+      ],
+    );
+    createdId = Number(posRows[0].id);
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+
+  await recordTransactionAudit(pool, {
+    transactionId: txnId,
+    entryOrigin: "client",
+    action: "fixed_term_subscribed",
+    actorType: "client",
+    actorName: user.name,
+    reason: `Locked ${formattedLockAmount} in ${selectedProductName} (${formatTermDurationLabel(selectedTermMonths)})`,
+    metadata: { fixedTermPositionId: createdId, productId: input.productId },
+  });
+
+  await dispatchNotificationToClient(pool, user, {
+    channels: ["in_app", "email"],
+    category: "account",
+    priority: "normal",
+    templateKey: "fixed_term_locked",
+    subject: `Fixed-Term Custody Confirmation · ${selectedProductName}`,
+    body: `Your fixed-term allocation of ${formattedLockAmount} from ${accDisplayLabel} has been locked in "${selectedProductName}" for ${formatTermDurationLabel(selectedTermMonths)} (Reference FT-${createdId}).`,
+    amount: formattedLockAmount,
+    accountName: accDisplayLabel,
+    reference: `FT-${createdId}`,
+  }).catch(() => {});
+
+  const positions = await listClientFixedTermPositions(pool, user.id);
+  const created = positions.find((p) => p.id === createdId);
+  if (!created) throw new Error("Fixed-term position created but could not be retrieved.");
+  return created;
+}
+
+export async function redeemClientMaturedPosition(
+  pool: Pool,
+  user: User,
+  positionId: number,
+  destinationAccountId?: number,
+): Promise<FixedTermPosition> {
+  if (!hasDatabaseConfig) {
+    const pos = memoryPositions.get(positionId);
+    if (!pos || pos.userId !== user.id) {
+      throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+    }
+    if (pos.lockedByAdmin || pos.status === "paused") {
+      throw Object.assign(new Error("This position is locked by administration and cannot be self-redeemed."), { status: 403 });
+    }
+    if (!["active", "matured"].includes(pos.status)) {
+      throw Object.assign(new Error(`Position cannot be redeemed from status "${pos.status}".`), { status: 400 });
+    }
+    const matured = pos.status === "matured" || new Date(pos.maturityDate).getTime() <= Date.now();
+    if (!matured) {
+      throw Object.assign(new Error("Position has not reached its maturity date yet."), { status: 400 });
+    }
+    const targetAccId = destinationAccountId || pos.accountId;
+    const acc = targetAccId ? memoryContext?.accounts.get(targetAccId) : null;
+    if (!acc || acc.userId !== user.id) {
+      throw Object.assign(new Error("Valid destination account required for maturity payout."), { status: 400 });
+    }
+    if (acc.isFrozen) {
+      throw Object.assign(new Error("Destination account is frozen."), { status: 403 });
+    }
+    const calc = calculateMaturityValue({
+      principalAmount: pos.principalAmount,
+      apyPercent: pos.apyPercent,
+      termMonths: pos.termMonths,
+      compounding: pos.compounding,
+      payoutOverride: pos.payoutOverride,
+    });
+    const payoutAmt = calc.maturityValueFormatted;
+    const balCents = moneyToCents(String(acc.balance ?? "0"));
+    acc.balance = centsToMoney(balCents + calc.maturityValueCents);
+    const txnId = memoryContext ? memoryContext.nextTransactionId() : memoryPositionNextId + 5000;
+    if (memoryContext) {
+      memoryContext.transactions.set(txnId, {
+        id: txnId,
+        fromAccountId: null,
+        toAccountId: acc.id,
+        amount: payoutAmt,
+        transactionType: "sell",
+        status: "completed",
+        description: `Fixed-Term Maturity Payout · ${pos.productName}`,
+        createdAt: new Date(),
+      });
+    }
+    const updated = enrichPosition({
+      ...pos,
+      status: "redeemed",
+      redeemedAt: new Date().toISOString(),
+      redeemedAmount: payoutAmt,
+      payoutTransactionId: txnId,
+      updatedAt: new Date().toISOString(),
+    });
+    memoryPositions.set(positionId, updated);
+    return updated;
+  }
+
+  const c = await pool.connect();
+  let txnId = 0;
+  let payoutFormatted = "0.00";
+  let payoutCurrency = "CAD";
+  let destAccLabel = "";
+  let posName = "";
+  try {
+    await c.query("BEGIN");
+    const { rows: posRows } = await c.query(
+      `SELECT * FROM fixed_term_positions WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+      [positionId, user.id],
+    );
+    if (posRows.length === 0) {
+      throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+    }
+    const pos = enrichPosition(posRows[0]);
+    posName = pos.productName;
+    if (pos.lockedByAdmin || pos.status === "paused") {
+      throw Object.assign(new Error("This position is currently locked by administration."), { status: 403 });
+    }
+    if (!["active", "matured"].includes(pos.status)) {
+      throw Object.assign(new Error(`Position cannot be redeemed while status is "${pos.status}".`), { status: 400 });
+    }
+    if (!pos.isMaturedByDate) {
+      throw Object.assign(new Error("This fixed-term investment has not yet reached maturity."), { status: 400 });
+    }
+    const targetAccId = destinationAccountId || pos.accountId;
+    if (!targetAccId) {
+      throw Object.assign(new Error("Please select a destination account for maturity payout."), { status: 400 });
+    }
+    const { rows: accRows } = await c.query(
+      `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+      [targetAccId, user.id],
+    );
+    if (accRows.length === 0) {
+      throw Object.assign(new Error("Destination account not found."), { status: 404 });
+    }
+    const acc = accRows[0];
+    if (acc.is_frozen) {
+      throw Object.assign(new Error("Destination account is currently frozen."), { status: 403 });
+    }
+    const accCurr = accountCurrency({ currency: acc.currency }, user);
+    if (accCurr !== pos.currency) {
+      throw Object.assign(
+        new Error(`Maturity payout must settle into a ${pos.currency} account (selected account is ${accCurr}).`),
+        { status: 400 },
+      );
+    }
+
+    const calc = calculateMaturityValue({
+      principalAmount: pos.principalAmount,
+      apyPercent: pos.apyPercent,
+      termMonths: pos.termMonths,
+      compounding: pos.compounding,
+      payoutOverride: pos.payoutOverride,
+    });
+    const nextBalance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + calc.maturityValueCents);
+    await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBalance, acc.id]);
+
+    const { rows: txnRows } = await c.query(
+      `INSERT INTO transactions (
+        from_account_id, to_account_id, amount, description, transaction_type, status, entry_origin, is_demo
+      ) VALUES (NULL, $1, $2, $3, 'sell', 'completed', 'client', FALSE)
+      RETURNING id`,
+      [acc.id, calc.maturityValueFormatted, `Fixed-Term Maturity Payout · ${pos.productName}`],
+    );
+    txnId = Number(txnRows[0].id);
+    await c.query(`SELECT record_cash_posting($1, $2)`, [txnId, acc.id]);
+
+    await c.query(
+      `UPDATE fixed_term_positions
+       SET status = 'redeemed',
+           redeemed_at = NOW(),
+           redeemed_amount = $1,
+           payout_transaction_id = $2,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [calc.maturityValueFormatted, txnId, positionId],
+    );
+    payoutCurrency = pos.currency;
+    payoutFormatted = formatBalance(calc.maturityValueFormatted, payoutCurrency as any);
+    destAccLabel = accountLabel({ accountType: acc.account_type, displayName: acc.display_name });
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+
+  await recordTransactionAudit(pool, {
+    transactionId: txnId,
+    entryOrigin: "client",
+    action: "fixed_term_redeemed",
+    actorType: "client",
+    actorName: user.name,
+    reason: `Matured fixed-term ${posName} redeemed for ${payoutFormatted}`,
+    metadata: { fixedTermPositionId: positionId },
+  });
+
+  await dispatchNotificationToClient(pool, user, {
+    channels: ["in_app", "email"],
+    category: "account",
+    priority: "high",
+    templateKey: "fixed_term_matured_settled",
+    subject: `Fixed-Term Maturity Credited · ${posName}`,
+    body: `Your matured fixed-term position "${posName}" (FT-${positionId}) has settled ${payoutFormatted} into ${destAccLabel}.`,
+    amount: payoutFormatted,
+    accountName: destAccLabel,
+    reference: `FT-${positionId}`,
+  }).catch(() => {});
+
+  const list = await listClientFixedTermPositions(pool, user.id);
+  const found = list.find((p) => p.id === positionId);
+  if (!found) throw new Error("Position redeemed but could not be loaded.");
+  return found;
+}
+
+export async function adminCreateFixedTermPosition(
+  pool: Pool,
+  payload: {
+    userId: number;
+    accountId?: number | null;
+    productId?: number | null;
+    productName: string;
+    category: FixedTermCategory;
+    currency: string;
+    principalAmount: string;
+    apyPercent: string;
+    termMonths: number;
+    compounding: FixedTermCompounding;
+    payoutOverride?: string | null;
+    earlyWithdrawalAllowed: boolean;
+    earlyPenaltyPercent: string;
+    autoRenew: boolean;
+    lockedByAdmin: boolean;
+    status: FixedTermPositionStatus;
+    startDate?: string;
+    maturityDate?: string;
+    adminNotes?: string | null;
+    agreementSnapshot?: string | null;
+    debitAccount?: boolean;
+    notifyClient?: boolean;
+  },
+  staffName: string,
+): Promise<FixedTermPosition> {
+  const amtCheck = validatePositiveAmount(payload.principalAmount, { label: "Principal amount" });
+  if (!amtCheck.valid) {
+    throw Object.assign(new Error(amtCheck.message), { status: 400 });
+  }
+  const principalCents = moneyToCents(amtCheck.canonical);
+  const startDt = payload.startDate ? new Date(payload.startDate) : new Date();
+  if (Number.isNaN(startDt.getTime())) {
+    throw Object.assign(new Error("Invalid start date."), { status: 400 });
+  }
+  const matDt = payload.maturityDate ? new Date(payload.maturityDate) : addMonthsUtc(startDt, payload.termMonths);
+  if (Number.isNaN(matDt.getTime())) {
+    throw Object.assign(new Error("Invalid maturity date."), { status: 400 });
+  }
+
+  if (!hasDatabaseConfig) {
+    let sourceTxnId: number | null = null;
+    let accLabel: string | null = null;
+    let accNum: string | null = null;
+    if (payload.debitAccount && payload.accountId) {
+      const acc = memoryContext?.accounts.get(payload.accountId);
+      if (!acc || acc.userId !== payload.userId) {
+        throw Object.assign(new Error("Selected funding account not found for client."), { status: 404 });
+      }
+      const balCents = moneyToCents(String(acc.balance ?? "0"));
+      if (balCents < principalCents) {
+        throw Object.assign(new Error("Insufficient cash balance in account to debit."), { status: 400 });
+      }
+      acc.balance = centsToMoney(balCents - principalCents);
+      accLabel = accountLabel(acc);
+      accNum = acc.accountNumber ?? null;
+      sourceTxnId = memoryContext ? memoryContext.nextTransactionId() : memoryPositionNextId + 5000;
+      if (memoryContext) {
+        memoryContext.transactions.set(sourceTxnId, {
+          id: sourceTxnId,
+          fromAccountId: acc.id,
+          toAccountId: null,
+          amount: amtCheck.canonical,
+          transactionType: "buy",
+          status: "completed",
+          description: `Admin Fixed-Term Allocation · ${payload.productName}`,
+          createdAt: new Date(),
+        });
+      }
+    }
+    const id = memoryPositionNextId++;
+    const nowIso = new Date().toISOString();
+    const pos = enrichPosition({
+      id,
+      userId: payload.userId,
+      accountId: payload.accountId ?? null,
+      productId: payload.productId ?? null,
+      productName: payload.productName,
+      category: payload.category,
+      currency: payload.currency,
+      principalAmount: amtCheck.canonical,
+      apyPercent: payload.apyPercent,
+      termMonths: payload.termMonths,
+      compounding: payload.compounding,
+      payoutOverride: payload.payoutOverride ?? null,
+      earlyWithdrawalAllowed: payload.earlyWithdrawalAllowed,
+      earlyPenaltyPercent: payload.earlyPenaltyPercent,
+      autoRenew: payload.autoRenew,
+      lockedByAdmin: payload.lockedByAdmin,
+      status: payload.status,
+      startDate: startDt.toISOString(),
+      maturityDate: matDt.toISOString(),
+      redeemedAt: null,
+      redeemedAmount: null,
+      sourceTransactionId: sourceTxnId,
+      payoutTransactionId: null,
+      agreementAcceptedAt: nowIso,
+      agreementSnapshot: payload.agreementSnapshot ?? null,
+      earlyExitReason: null,
+      earlyExitRequestedAt: null,
+      adminNotes: payload.adminNotes ?? null,
+      createdByStaffName: staffName,
+      updatedByStaffName: staffName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      accountLabel: accLabel,
+      accountNumber: accNum,
+    });
+    memoryPositions.set(id, pos);
+    return pos;
+  }
+
+  const c = await pool.connect();
+  let createdId = 0;
+  let sourceTxnId: number | null = null;
+  let userRow: any = null;
+  let accDisplayLabel = "Custody Allocation";
+  try {
+    await c.query("BEGIN");
+    const { rows: uRows } = await c.query(`SELECT * FROM users WHERE id = $1`, [payload.userId]);
+    if (uRows.length === 0) {
+      throw Object.assign(new Error("Target client not found."), { status: 404 });
+    }
+    userRow = uRows[0];
+
+    let effectiveCurrency = payload.currency;
+    if (payload.accountId) {
+      const { rows: accRows } = await c.query(
+        `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [payload.accountId, payload.userId],
+      );
+      if (accRows.length === 0) {
+        throw Object.assign(new Error("Selected account does not belong to this client."), { status: 404 });
+      }
+      const acc = accRows[0];
+      accDisplayLabel = accountLabel({ accountType: acc.account_type, displayName: acc.display_name });
+      effectiveCurrency = accountCurrency({ currency: acc.currency }, userRow);
+      if (payload.debitAccount) {
+        const balCents = moneyToCents(String(acc.balance ?? "0"));
+        if (balCents < principalCents) {
+          throw Object.assign(new Error("Insufficient cash balance in selected account to debit."), { status: 400 });
+        }
+        const nextBal = centsToMoney(balCents - principalCents);
+        await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBal, acc.id]);
+        const { rows: tRows } = await c.query(
+          `INSERT INTO transactions (
+            from_account_id, to_account_id, amount, description, transaction_type, status,
+            entry_origin, created_by_staff_name, audit_reason, is_demo
+          ) VALUES ($1, NULL, $2, $3, 'buy', 'completed', 'staff', $4, $5, FALSE)
+          RETURNING id`,
+          [
+            acc.id,
+            amtCheck.canonical,
+            `Fixed-Term Lock · ${payload.productName} (${formatTermDurationLabel(payload.termMonths)})`,
+            staffName,
+            payload.adminNotes || "Admin fixed-term allocation",
+          ],
+        );
+        sourceTxnId = Number(tRows[0].id);
+        await c.query(`SELECT record_cash_posting($1, $2)`, [sourceTxnId, acc.id]);
+      }
+    }
+
+    const { rows: pRows } = await c.query(
+      `INSERT INTO fixed_term_positions (
+        user_id, account_id, product_id, product_name, category, currency,
+        principal_amount, apy_percent, term_months, compounding, payout_override,
+        early_withdrawal_allowed, early_penalty_percent, auto_renew, locked_by_admin,
+        status, start_date, maturity_date, source_transaction_id,
+        agreement_accepted_at, agreement_snapshot, admin_notes,
+        created_by_staff_name, updated_by_staff_name
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,
+        $7,$8,$9,$10,$11,
+        $12,$13,$14,$15,
+        $16,$17,$18,$19,
+        NOW(),$20,$21,
+        $22,$22
+      ) RETURNING id`,
+      [
+        payload.userId,
+        payload.accountId ?? null,
+        payload.productId ?? null,
+        payload.productName,
+        payload.category,
+        effectiveCurrency,
+        amtCheck.canonical,
+        payload.apyPercent,
+        payload.termMonths,
+        payload.compounding,
+        payload.payoutOverride ?? null,
+        payload.earlyWithdrawalAllowed,
+        payload.earlyPenaltyPercent,
+        payload.autoRenew,
+        payload.lockedByAdmin,
+        payload.status,
+        startDt,
+        matDt,
+        sourceTxnId,
+        payload.agreementSnapshot ?? null,
+        payload.adminNotes ?? null,
+        staffName,
+      ],
+    );
+    createdId = Number(pRows[0].id);
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+
+  await recordComplianceAudit({
+    targetUserId: payload.userId,
+    targetClientRef: userRow?.client_ref ?? null,
+    actorType: "admin",
+    actorLabel: staffName,
+    action: "admin_fixed_term_created",
+    category: "money_movement",
+    outcome: "success",
+    metadata: {
+      positionId: createdId,
+      productName: payload.productName,
+      principalAmount: amtCheck.canonical,
+      termMonths: payload.termMonths,
+      debitAccount: Boolean(payload.debitAccount),
+    },
+  });
+
+  if (payload.notifyClient && userRow) {
+    const fmtAmt = formatBalance(amtCheck.canonical, payload.currency as any);
+    await dispatchNotificationToClient(pool, userRow, {
+      channels: ["in_app", "email"],
+      category: "account",
+      priority: "normal",
+      templateKey: "fixed_term_assigned",
+      subject: `Fixed-Term Investment Placed · ${payload.productName}`,
+      body: `An institutional fixed-term allocation of ${fmtAmt} (${formatTermDurationLabel(payload.termMonths)} @ ${payload.apyPercent}% APY) has been placed in "${payload.productName}" (Ref FT-${createdId}).`,
+      amount: fmtAmt,
+      accountName: accDisplayLabel,
+      reference: `FT-${createdId}`,
+      sentByStaffName: staffName,
+    }).catch(() => {});
+  }
+
+  const all = await listAllFixedTermPositions(pool, { userId: payload.userId });
+  const created = all.find((p) => p.id === createdId);
+  if (!created) throw new Error("Position created but not found.");
+  return created;
+}
+
+export async function adminReleaseFixedTermPosition(
+  pool: Pool,
+  positionId: number,
+  options: {
+    mode: "maturity" | "early_exit" | "custom";
+    destinationAccountId?: number | null;
+    customPayoutAmount?: string | null;
+    waivePenalty?: boolean;
+    adminNotes?: string | null;
+    notifyClient?: boolean;
+    channels?: Array<"in_app" | "email" | "sms" | "whatsapp">;
+  },
+  staffName: string,
+): Promise<FixedTermPosition> {
+  if (!hasDatabaseConfig) {
+    const pos = memoryPositions.get(positionId);
+    if (!pos) throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+    if (["redeemed", "early_redeemed", "cancelled"].includes(pos.status)) {
+      throw Object.assign(new Error(`Position is already closed (${pos.status}).`), { status: 400 });
+    }
+    const targetAccId = options.destinationAccountId ?? pos.accountId;
+    const acc = targetAccId ? memoryContext?.accounts.get(targetAccId) : null;
+    if (!acc || acc.userId !== pos.userId) {
+      throw Object.assign(new Error("Valid destination account required to release funds."), { status: 400 });
+    }
+    let payoutCents: bigint;
+    if (options.mode === "custom" && options.customPayoutAmount) {
+      const check = validatePositiveAmount(options.customPayoutAmount, { label: "Release payout" });
+      if (!check.valid) throw Object.assign(new Error(check.message), { status: 400 });
+      payoutCents = moneyToCents(check.canonical);
+    } else if (options.mode === "early_exit") {
+      if (options.waivePenalty) {
+        payoutCents = moneyToCents(pos.principalAmount) + moneyToCents(pos.accruedInterestToDate ?? "0");
+      } else {
+        payoutCents = moneyToCents(pos.estimatedEarlyExitPayout ?? pos.principalAmount);
+      }
+    } else {
+      payoutCents = moneyToCents(pos.projectedMaturityValue ?? pos.principalAmount);
+    }
+    const payoutFormatted = centsToMoney(payoutCents);
+    acc.balance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + payoutCents);
+    const txnId = memoryContext ? memoryContext.nextTransactionId() : memoryPositionNextId + 5000;
+    if (memoryContext) {
+      memoryContext.transactions.set(txnId, {
+        id: txnId,
+        fromAccountId: null,
+        toAccountId: acc.id,
+        amount: payoutFormatted,
+        transactionType: "sell",
+        status: "completed",
+        description:
+          options.mode === "early_exit"
+            ? `Fixed-Term Early Redemption · ${pos.productName}`
+            : `Fixed-Term Maturity Release · ${pos.productName}`,
+        createdAt: new Date(),
+      });
+    }
+    const nextStatus: FixedTermPositionStatus = options.mode === "early_exit" ? "early_redeemed" : "redeemed";
+    const updated = enrichPosition({
+      ...pos,
+      status: nextStatus,
+      redeemedAt: new Date().toISOString(),
+      redeemedAmount: payoutFormatted,
+      payoutTransactionId: txnId,
+      adminNotes: options.adminNotes !== undefined ? options.adminNotes : pos.adminNotes,
+      updatedByStaffName: staffName,
+      updatedAt: new Date().toISOString(),
+    });
+    memoryPositions.set(positionId, updated);
+    return updated;
+  }
+
+  const c = await pool.connect();
+  let txnId = 0;
+  let userRow: any = null;
+  let payoutFormatted = "0.00";
+  let posCurrency = "CAD";
+  let posName = "";
+  let destAccLabel = "";
+  let nextStatus: FixedTermPositionStatus = "redeemed";
+
+  try {
+    await c.query("BEGIN");
+    const { rows: posRows } = await c.query(
+      `SELECT * FROM fixed_term_positions WHERE id = $1 FOR UPDATE`,
+      [positionId],
+    );
+    if (posRows.length === 0) {
+      throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+    }
+    const pos = enrichPosition(posRows[0]);
+    posCurrency = pos.currency;
+    posName = pos.productName;
+
+    if (["redeemed", "early_redeemed", "cancelled"].includes(pos.status)) {
+      throw Object.assign(new Error(`Position is already finalized (${pos.status}).`), { status: 400 });
+    }
+
+    const { rows: uRows } = await c.query(`SELECT * FROM users WHERE id = $1`, [pos.userId]);
+    userRow = uRows[0] ?? null;
+
+    const targetAccId = options.destinationAccountId ?? pos.accountId;
+    if (!targetAccId) {
+      throw Object.assign(new Error("Select a destination account for this client before releasing funds."), { status: 400 });
+    }
+    const { rows: accRows } = await c.query(
+      `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+      [targetAccId, pos.userId],
+    );
+    if (accRows.length === 0) {
+      throw Object.assign(new Error("Destination account does not belong to this client."), { status: 404 });
+    }
+    const acc = accRows[0];
+    destAccLabel = accountLabel({ accountType: acc.account_type, displayName: acc.display_name });
+
+    let payoutCents: bigint;
+    if (options.mode === "custom" && options.customPayoutAmount) {
+      const check = validatePositiveAmount(options.customPayoutAmount, { label: "Release payout" });
+      if (!check.valid) throw Object.assign(new Error(check.message), { status: 400 });
+      payoutCents = moneyToCents(check.canonical);
+      nextStatus = pos.isMaturedByDate ? "redeemed" : "early_redeemed";
+    } else if (options.mode === "early_exit") {
+      if (options.waivePenalty) {
+        payoutCents = moneyToCents(pos.principalAmount) + moneyToCents(pos.accruedInterestToDate ?? "0");
+      } else {
+        payoutCents = moneyToCents(pos.estimatedEarlyExitPayout ?? pos.principalAmount);
+      }
+      nextStatus = "early_redeemed";
+    } else {
+      payoutCents = moneyToCents(pos.projectedMaturityValue ?? pos.principalAmount);
+      nextStatus = "redeemed";
+    }
+
+    payoutFormatted = centsToMoney(payoutCents);
+    const nextBalance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + payoutCents);
+    await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBalance, acc.id]);
+
+    const txnDesc =
+      nextStatus === "early_redeemed"
+        ? `Fixed-Term Early Redemption · ${pos.productName}`
+        : `Fixed-Term Maturity Release · ${pos.productName}`;
+    const { rows: txnRows } = await c.query(
+      `INSERT INTO transactions (
+        from_account_id, to_account_id, amount, description, transaction_type, status,
+        entry_origin, created_by_staff_name, approved_by_staff_name, approved_at, audit_reason, is_demo
+      ) VALUES (NULL, $1, $2, $3, 'sell', 'completed', 'staff', $4, $4, NOW(), $5, FALSE)
+      RETURNING id`,
+      [acc.id, payoutFormatted, txnDesc, staffName, options.adminNotes || `Admin release (${options.mode})`],
+    );
+    txnId = Number(txnRows[0].id);
+    await c.query(`SELECT record_cash_posting($1, $2)`, [txnId, acc.id]);
+
+    await c.query(
+      `UPDATE fixed_term_positions
+       SET status = $1,
+           redeemed_at = NOW(),
+           redeemed_amount = $2,
+           payout_transaction_id = $3,
+           locked_by_admin = FALSE,
+           admin_notes = COALESCE($4, admin_notes),
+           updated_by_staff_name = $5,
+           updated_at = NOW()
+       WHERE id = $6`,
+      [nextStatus, payoutFormatted, txnId, options.adminNotes ?? null, staffName, positionId],
+    );
+
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+
+  await recordTransactionAudit(pool, {
+    transactionId: txnId,
+    entryOrigin: "staff",
+    action: nextStatus === "early_redeemed" ? "fixed_term_early_released" : "fixed_term_matured_released",
+    actorType: "staff",
+    actorName: staffName,
+    reason: options.adminNotes || `Released fixed-term position FT-${positionId} (${options.mode})`,
+    metadata: { fixedTermPositionId: positionId, payoutAmount: payoutFormatted },
+  });
+
+  if (options.notifyClient !== false && userRow) {
+    const fmtPayout = formatBalance(payoutFormatted, posCurrency as any);
+    await dispatchNotificationToClient(pool, userRow, {
+      channels: options.channels && options.channels.length > 0 ? options.channels : ["in_app", "email"],
+      category: "account",
+      priority: "high",
+      templateKey: nextStatus === "early_redeemed" ? "fixed_term_early_released" : "fixed_term_matured_settled",
+      subject:
+        nextStatus === "early_redeemed"
+          ? `Early Redemption Settled · ${posName}`
+          : `Fixed-Term Released & Credited · ${posName}`,
+      body:
+        nextStatus === "early_redeemed"
+          ? `Your early redemption request for "${posName}" (FT-${positionId}) has been approved and ${fmtPayout} has been credited to ${destAccLabel}.`
+          : `Your fixed-term investment "${posName}" (FT-${positionId}) has been released and ${fmtPayout} has been credited to ${destAccLabel}.`,
+      amount: fmtPayout,
+      accountName: destAccLabel,
+      reference: `FT-${positionId}`,
+      sentByStaffName: staffName,
+    }).catch(() => {});
+  }
+
+  const all = await listAllFixedTermPositions(pool, { userId: userRow?.id });
+  const updated = all.find((p) => p.id === positionId);
+  if (!updated) throw new Error("Position released but could not be retrieved.");
+  return updated;
+}
+
+export function registerFixedTermRoutes(
+  app: Express,
+  pool: Pool,
+  requireAdmin: RequestHandler,
+  requireAuth: RequestHandler,
+  guards: {
+    requireActivatedClient: RequestHandler;
+    requireFundsAccess: RequestHandler;
+    requireNoLiquidation: RequestHandler;
+  },
+) {
+  // ── Client Routes ────────────────────────────────────────────────────────────
+  app.get("/api/fixed-terms/products", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const user = req.user as User;
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canViewFixedTerms) {
+        return res.json([]);
+      }
+      const products = await listFixedTermProducts(pool, { includeInactive: false });
+      res.json(products);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load fixed-term products." });
+    }
+  });
+
+  app.get("/api/fixed-terms/positions", requireAuth, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const user = req.user as User;
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canViewFixedTerms) {
+        return res.json([]);
+      }
+      const positions = await listClientFixedTermPositions(pool, user.id);
+      res.json(positions);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load fixed-term positions." });
+    }
+  });
+
+  app.post(
+    "/api/fixed-terms/subscribe",
+    requireAuth,
+    guards.requireActivatedClient,
+    guards.requireFundsAccess,
+    guards.requireNoLiquidation,
+    async (req, res) => {
+      try {
+        const user = req.user as User;
+        await rateLimit(`fixed-term-sub:${user.id}`, 30);
+        const controls = await getEffectiveClientControls(pool, user.id);
+        if (!controls.effective.canSubscribeFixedTerms) {
+          return res.status(403).json({ message: "Fixed-term subscriptions are currently disabled for your profile." });
+        }
+        const parsed = subscribeInputSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({ message: parsed.error.issues[0]?.message || "Invalid subscription request." });
+        }
+        const created = await subscribeClientFixedTerm(pool, user, parsed.data);
+        res.status(201).json(created);
+      } catch (err: any) {
+        const status = err?.status || 500;
+        res.status(status).json({ message: err?.message || "Failed to lock fixed-term investment." });
+      }
+    },
+  );
+
+  app.patch("/api/fixed-terms/positions/:id/auto-renew", requireAuth, async (req, res) => {
+    try {
+      const user = req.user as User;
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const { autoRenew } = z.object({ autoRenew: z.boolean() }).parse(req.body);
+      const controls = await getEffectiveClientControls(pool, user.id);
+      if (!controls.effective.canViewFixedTerms) {
+        return res.status(403).json({ message: "Fixed-term management is disabled." });
+      }
+      if (!hasDatabaseConfig) {
+        const pos = memoryPositions.get(id);
+        if (!pos || pos.userId !== user.id) return res.status(404).json({ message: "Position not found." });
+        if (pos.lockedByAdmin) return res.status(403).json({ message: "Position settings are locked by administrator." });
+        const updated = enrichPosition({ ...pos, autoRenew, updatedAt: new Date().toISOString() });
+        memoryPositions.set(id, updated);
+        return res.json(updated);
+      }
+      const { rows } = await pool.query(
+        `SELECT id, locked_by_admin, status, product_id FROM fixed_term_positions WHERE id = $1 AND user_id = $2`,
+        [id, user.id],
+      );
+      if (rows.length === 0) return res.status(404).json({ message: "Position not found." });
+      if (rows[0].locked_by_admin) {
+        return res.status(403).json({ message: "Auto-renew settings for this position are locked by your advisor." });
+      }
+      if (!["active", "matured"].includes(rows[0].status)) {
+        return res.status(400).json({ message: "Auto-renew can only be changed on active or matured positions." });
+      }
+      await pool.query(
+        `UPDATE fixed_term_positions SET auto_renew = $1, updated_at = NOW() WHERE id = $2`,
+        [autoRenew, id],
+      );
+      const list = await listClientFixedTermPositions(pool, user.id);
+      res.json(list.find((p) => p.id === id));
+    } catch (err: any) {
+      res.status(err?.status || 400).json({ message: err?.message || "Failed to update auto-renew." });
+    }
+  });
+
+  app.post(
+    "/api/fixed-terms/positions/:id/request-early-exit",
+    requireAuth,
+    guards.requireActivatedClient,
+    guards.requireFundsAccess,
+    async (req, res) => {
+      try {
+        const user = req.user as User;
+        const id = z.coerce.number().int().positive().parse(req.params.id);
+        const { reason } = z
+          .object({ reason: z.string().trim().min(5, "Please explain the reason for early exit (minimum 5 characters).").max(500) })
+          .parse(req.body);
+        const controls = await getEffectiveClientControls(pool, user.id);
+        if (!controls.effective.canRequestEarlyFixedTermExit) {
+          return res.status(403).json({ message: "Early redemption requests are disabled for your profile." });
+        }
+
+        if (!hasDatabaseConfig) {
+          const pos = memoryPositions.get(id);
+          if (!pos || pos.userId !== user.id) return res.status(404).json({ message: "Position not found." });
+          if (pos.lockedByAdmin || !pos.earlyWithdrawalAllowed) {
+            return res.status(403).json({ message: "Early withdrawal is locked on this fixed-term contract. Contact your advisor." });
+          }
+          if (pos.status !== "active") {
+            return res.status(400).json({ message: `Cannot request early exit from status "${pos.status}".` });
+          }
+          const updated = enrichPosition({
+            ...pos,
+            status: "early_exit_requested",
+            earlyExitReason: reason,
+            earlyExitRequestedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+          memoryPositions.set(id, updated);
+          return res.json(updated);
+        }
+
+        const { rows } = await pool.query(
+          `SELECT * FROM fixed_term_positions WHERE id = $1 AND user_id = $2`,
+          [id, user.id],
+        );
+        if (rows.length === 0) return res.status(404).json({ message: "Position not found." });
+        const pos = enrichPosition(rows[0]);
+        if (pos.lockedByAdmin || !pos.earlyWithdrawalAllowed) {
+          return res.status(403).json({ message: "Early withdrawal is not permitted on this locked investment. Please contact your advisor." });
+        }
+        if (pos.status !== "active") {
+          return res.status(400).json({ message: `Early exit cannot be requested while status is "${pos.status}".` });
+        }
+        await pool.query(
+          `UPDATE fixed_term_positions
+           SET status = 'early_exit_requested',
+               early_exit_reason = $1,
+               early_exit_requested_at = NOW(),
+               updated_at = NOW()
+           WHERE id = $2`,
+          [reason, id],
+        );
+        await audit(pool, user.id, "fixed_term_early_exit_requested", {
+          req,
+          category: "money_movement",
+          actorType: "client",
+          actorLabel: user.clientRef || user.name,
+          targetClientRef: user.clientRef ?? null,
+          metadata: { positionId: id, reason },
+        });
+        const list = await listClientFixedTermPositions(pool, user.id);
+        res.json(list.find((p) => p.id === id));
+      } catch (err: any) {
+        if (err instanceof z.ZodError) {
+          return res.status(400).json({ message: err.issues[0]?.message || "Invalid request." });
+        }
+        res.status(err?.status || 500).json({ message: err?.message || "Failed to submit early exit request." });
+      }
+    },
+  );
+
+  app.post(
+    "/api/fixed-terms/positions/:id/redeem",
+    requireAuth,
+    guards.requireActivatedClient,
+    guards.requireFundsAccess,
+    guards.requireNoLiquidation,
+    async (req, res) => {
+      try {
+        const user = req.user as User;
+        const id = z.coerce.number().int().positive().parse(req.params.id);
+        const { destinationAccountId } = z
+          .object({ destinationAccountId: z.coerce.number().int().positive().optional() })
+          .parse(req.body || {});
+        const controls = await getEffectiveClientControls(pool, user.id);
+        if (!controls.effective.canRedeemMaturedFixedTerms) {
+          return res.status(403).json({ message: "Self-service maturity redemption is currently restricted. Contact your advisor." });
+        }
+        const redeemed = await redeemClientMaturedPosition(pool, user, id, destinationAccountId);
+        res.json(redeemed);
+      } catch (err: any) {
+        res.status(err?.status || 500).json({ message: err?.message || "Failed to redeem matured fixed-term position." });
+      }
+    },
+  );
+
+  // ── Admin Routes (Full Control Over Everything) ──────────────────────────────
+  app.get("/api/admin/fixed-terms/products", requireAdmin, async (_req, res) => {
+    try {
+      const products = await listFixedTermProducts(pool, { includeInactive: true });
+      res.json(products);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load fixed-term products." });
+    }
+  });
+
+  app.post("/api/admin/fixed-terms/products", requireAdmin, async (req, res) => {
+    try {
+      const parsed = fixedTermProductInputSchema.parse(req.body);
+      const slug = parsed.slug || slugifyProductName(parsed.name, parsed.termMonths);
+      const actor = staffLabel(req);
+
+      if (!hasDatabaseConfig) {
+        const id = memoryProductNextId++;
+        const nowIso = new Date().toISOString();
+        const product: FixedTermProduct = {
+          id,
+          slug,
+          name: parsed.name,
+          category: parsed.category,
+          termMonths: parsed.termMonths,
+          apyPercent: Number(parsed.apyPercent).toFixed(2),
+          compounding: parsed.compounding,
+          payoutFrequency: parsed.payoutFrequency,
+          currency: parsed.currency,
+          minAmount: Number(parsed.minAmount).toFixed(2),
+          maxAmount: parsed.maxAmount != null ? Number(parsed.maxAmount).toFixed(2) : null,
+          earlyWithdrawalAllowed: parsed.earlyWithdrawalAllowed,
+          earlyPenaltyPercent: Number(parsed.earlyPenaltyPercent).toFixed(2),
+          autoRenewAllowed: parsed.autoRenewAllowed,
+          riskRating: parsed.riskRating,
+          summary: parsed.summary,
+          agreementText: parsed.agreementText,
+          isActive: parsed.isActive,
+          sortOrder: parsed.sortOrder,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        memoryProducts.set(id, product);
+        return res.status(201).json(product);
+      }
+
+      const { rows } = await pool.query(
+        `INSERT INTO fixed_term_products (
+          slug, name, category, term_months, apy_percent, compounding, payout_frequency,
+          currency, min_amount, max_amount, early_withdrawal_allowed, early_penalty_percent,
+          auto_renew_allowed, risk_rating, summary, agreement_text, is_active, sort_order
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        RETURNING *`,
+        [
+          slug,
+          parsed.name,
+          parsed.category,
+          parsed.termMonths,
+          Number(parsed.apyPercent).toFixed(2),
+          parsed.compounding,
+          parsed.payoutFrequency,
+          parsed.currency,
+          Number(parsed.minAmount).toFixed(2),
+          parsed.maxAmount != null ? Number(parsed.maxAmount).toFixed(2) : null,
+          parsed.earlyWithdrawalAllowed,
+          Number(parsed.earlyPenaltyPercent).toFixed(2),
+          parsed.autoRenewAllowed,
+          parsed.riskRating,
+          parsed.summary,
+          parsed.agreementText,
+          parsed.isActive,
+          parsed.sortOrder,
+        ],
+      );
+      await recordComplianceAudit({
+        req,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_fixed_term_product_created",
+        category: "admin_control",
+        outcome: "success",
+        metadata: { productId: rows[0].id, name: parsed.name, termMonths: parsed.termMonths },
+      });
+      res.status(201).json(mapProductRow(rows[0]));
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid product configuration." });
+      }
+      res.status(500).json({ message: err?.message || "Failed to create fixed-term product." });
+    }
+  });
+
+  app.patch("/api/admin/fixed-terms/products/:id", requireAdmin, async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const partial = fixedTermProductInputSchema.partial().parse(req.body);
+      const actor = staffLabel(req);
+
+      if (!hasDatabaseConfig) {
+        const existing = memoryProducts.get(id);
+        if (!existing) return res.status(404).json({ message: "Product not found." });
+        const merged: FixedTermProduct = {
+          ...existing,
+          ...(partial.name !== undefined ? { name: partial.name } : {}),
+          ...(partial.category !== undefined ? { category: partial.category } : {}),
+          ...(partial.termMonths !== undefined ? { termMonths: partial.termMonths } : {}),
+          ...(partial.apyPercent !== undefined ? { apyPercent: Number(partial.apyPercent).toFixed(2) } : {}),
+          ...(partial.compounding !== undefined ? { compounding: partial.compounding } : {}),
+          ...(partial.payoutFrequency !== undefined ? { payoutFrequency: partial.payoutFrequency } : {}),
+          ...(partial.currency !== undefined ? { currency: partial.currency } : {}),
+          ...(partial.minAmount !== undefined ? { minAmount: Number(partial.minAmount).toFixed(2) } : {}),
+          ...(partial.maxAmount !== undefined ? { maxAmount: partial.maxAmount != null ? Number(partial.maxAmount).toFixed(2) : null } : {}),
+          ...(partial.earlyWithdrawalAllowed !== undefined ? { earlyWithdrawalAllowed: partial.earlyWithdrawalAllowed } : {}),
+          ...(partial.earlyPenaltyPercent !== undefined ? { earlyPenaltyPercent: Number(partial.earlyPenaltyPercent).toFixed(2) } : {}),
+          ...(partial.autoRenewAllowed !== undefined ? { autoRenewAllowed: partial.autoRenewAllowed } : {}),
+          ...(partial.riskRating !== undefined ? { riskRating: partial.riskRating } : {}),
+          ...(partial.summary !== undefined ? { summary: partial.summary } : {}),
+          ...(partial.agreementText !== undefined ? { agreementText: partial.agreementText } : {}),
+          ...(partial.isActive !== undefined ? { isActive: partial.isActive } : {}),
+          ...(partial.sortOrder !== undefined ? { sortOrder: partial.sortOrder } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        memoryProducts.set(id, merged);
+        return res.json(merged);
+      }
+
+      const { rows: existingRows } = await pool.query(`SELECT * FROM fixed_term_products WHERE id = $1`, [id]);
+      if (existingRows.length === 0) return res.status(404).json({ message: "Product not found." });
+      const cur = mapProductRow(existingRows[0]);
+      const next = {
+        name: partial.name ?? cur.name,
+        category: partial.category ?? cur.category,
+        termMonths: partial.termMonths ?? cur.termMonths,
+        apyPercent: partial.apyPercent !== undefined ? Number(partial.apyPercent).toFixed(2) : cur.apyPercent,
+        compounding: partial.compounding ?? cur.compounding,
+        payoutFrequency: partial.payoutFrequency ?? cur.payoutFrequency,
+        currency: partial.currency ?? cur.currency,
+        minAmount: partial.minAmount !== undefined ? Number(partial.minAmount).toFixed(2) : cur.minAmount,
+        maxAmount:
+          partial.maxAmount !== undefined
+            ? partial.maxAmount != null
+              ? Number(partial.maxAmount).toFixed(2)
+              : null
+            : cur.maxAmount,
+        earlyWithdrawalAllowed: partial.earlyWithdrawalAllowed ?? cur.earlyWithdrawalAllowed,
+        earlyPenaltyPercent:
+          partial.earlyPenaltyPercent !== undefined
+            ? Number(partial.earlyPenaltyPercent).toFixed(2)
+            : cur.earlyPenaltyPercent,
+        autoRenewAllowed: partial.autoRenewAllowed ?? cur.autoRenewAllowed,
+        riskRating: partial.riskRating ?? cur.riskRating,
+        summary: partial.summary ?? cur.summary,
+        agreementText: partial.agreementText ?? cur.agreementText,
+        isActive: partial.isActive ?? cur.isActive,
+        sortOrder: partial.sortOrder ?? cur.sortOrder,
+      };
+      const { rows } = await pool.query(
+        `UPDATE fixed_term_products
+         SET name=$1, category=$2, term_months=$3, apy_percent=$4, compounding=$5, payout_frequency=$6,
+             currency=$7, min_amount=$8, max_amount=$9, early_withdrawal_allowed=$10, early_penalty_percent=$11,
+             auto_renew_allowed=$12, risk_rating=$13, summary=$14, agreement_text=$15, is_active=$16,
+             sort_order=$17, updated_at=NOW()
+         WHERE id=$18 RETURNING *`,
+        [
+          next.name,
+          next.category,
+          next.termMonths,
+          next.apyPercent,
+          next.compounding,
+          next.payoutFrequency,
+          next.currency,
+          next.minAmount,
+          next.maxAmount,
+          next.earlyWithdrawalAllowed,
+          next.earlyPenaltyPercent,
+          next.autoRenewAllowed,
+          next.riskRating,
+          next.summary,
+          next.agreementText,
+          next.isActive,
+          next.sortOrder,
+          id,
+        ],
+      );
+      await recordComplianceAudit({
+        req,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_fixed_term_product_updated",
+        category: "admin_control",
+        outcome: "success",
+        metadata: { productId: id, termMonths: next.termMonths, isActive: next.isActive },
+      });
+      res.json(mapProductRow(rows[0]));
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid update payload." });
+      }
+      res.status(500).json({ message: err?.message || "Failed to update fixed-term product." });
+    }
+  });
+
+  app.delete("/api/admin/fixed-terms/products/:id", requireAdmin, async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const actor = staffLabel(req);
+      if (!hasDatabaseConfig) {
+        if (!memoryProducts.has(id)) return res.status(404).json({ message: "Product not found." });
+        memoryProducts.delete(id);
+        return res.json({ ok: true });
+      }
+      const { rowCount } = await pool.query(`DELETE FROM fixed_term_products WHERE id = $1`, [id]);
+      if (!rowCount) return res.status(404).json({ message: "Product not found." });
+      await recordComplianceAudit({
+        req,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_fixed_term_product_deleted",
+        category: "admin_control",
+        outcome: "success",
+        metadata: { productId: id },
+      });
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to delete product." });
+    }
+  });
+
+  app.get("/api/admin/fixed-terms/positions", requireAdmin, async (req, res) => {
+    try {
+      const userId = req.query.userId ? z.coerce.number().int().positive().parse(req.query.userId) : undefined;
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const positions = await listAllFixedTermPositions(pool, { userId, status });
+      res.json(positions);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load fixed-term positions." });
+    }
+  });
+
+  app.post("/api/admin/fixed-terms/positions", requireAdmin, async (req, res) => {
+    try {
+      const schema = z.object({
+        userId: z.coerce.number().int().positive(),
+        accountId: z.coerce.number().int().positive().nullable().optional().default(null),
+        productId: z.coerce.number().int().positive().nullable().optional().default(null),
+        productName: z.string().trim().min(2).max(120),
+        category: z.enum(FIXED_TERM_CATEGORIES).default("term_deposit"),
+        currency: z.string().trim().min(3).max(6).default("CAD"),
+        principalAmount: z.union([z.string(), z.number()]).transform((v) => String(v)),
+        apyPercent: z.union([z.string(), z.number()]).transform((v) => Number(v).toFixed(2)),
+        termMonths: z.coerce.number().int().min(MIN_FIXED_TERM_MONTHS).max(MAX_FIXED_TERM_MONTHS),
+        compounding: z.enum(FIXED_TERM_COMPOUNDING_MODES).default("annual"),
+        payoutOverride: z.union([z.string(), z.number(), z.null()]).optional().default(null),
+        earlyWithdrawalAllowed: z.boolean().default(false),
+        earlyPenaltyPercent: z.union([z.string(), z.number()]).optional().default("2.50").transform((v) => Number(v).toFixed(2)),
+        autoRenew: z.boolean().default(false),
+        lockedByAdmin: z.boolean().default(false),
+        status: z.enum(FIXED_TERM_POSITION_STATUSES).default("active"),
+        startDate: z.string().optional(),
+        maturityDate: z.string().optional(),
+        adminNotes: z.string().max(1000).nullable().optional().default(null),
+        agreementSnapshot: z.string().max(4000).nullable().optional().default(null),
+        debitAccount: z.boolean().default(false),
+        notifyClient: z.boolean().default(true),
+      });
+      const parsed = schema.parse(req.body);
+      const payoutOverride =
+        parsed.payoutOverride !== null && parsed.payoutOverride !== undefined && String(parsed.payoutOverride).trim() !== ""
+          ? Number(parsed.payoutOverride).toFixed(2)
+          : null;
+      const created = await adminCreateFixedTermPosition(
+        pool,
+        { ...parsed, payoutOverride },
+        staffLabel(req),
+      );
+      res.status(201).json(created);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid position payload." });
+      }
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to create position." });
+    }
+  });
+
+  app.patch("/api/admin/fixed-terms/positions/:id", requireAdmin, async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const actor = staffLabel(req);
+      const schema = z.object({
+        productName: z.string().trim().min(2).max(120).optional(),
+        category: z.enum(FIXED_TERM_CATEGORIES).optional(),
+        currency: z.string().trim().min(3).max(6).optional(),
+        accountId: z.coerce.number().int().positive().nullable().optional(),
+        principalAmount: z.union([z.string(), z.number()]).optional(),
+        apyPercent: z.union([z.string(), z.number()]).optional(),
+        termMonths: z.coerce.number().int().min(MIN_FIXED_TERM_MONTHS).max(MAX_FIXED_TERM_MONTHS).optional(),
+        compounding: z.enum(FIXED_TERM_COMPOUNDING_MODES).optional(),
+        payoutOverride: z.union([z.string(), z.number(), z.null()]).optional(),
+        earlyWithdrawalAllowed: z.boolean().optional(),
+        earlyPenaltyPercent: z.union([z.string(), z.number()]).optional(),
+        autoRenew: z.boolean().optional(),
+        lockedByAdmin: z.boolean().optional(),
+        status: z.enum(FIXED_TERM_POSITION_STATUSES).optional(),
+        startDate: z.string().optional(),
+        maturityDate: z.string().optional(),
+        recalculateMaturityFromTerm: z.boolean().optional(),
+        adminNotes: z.string().max(1000).nullable().optional(),
+        agreementSnapshot: z.string().max(4000).nullable().optional(),
+        notifyClient: z.boolean().optional(),
+      });
+      const patch = schema.parse(req.body);
+
+      if (!hasDatabaseConfig) {
+        const existing = memoryPositions.get(id);
+        if (!existing) return res.status(404).json({ message: "Position not found." });
+        const nextStart = patch.startDate ? new Date(patch.startDate).toISOString() : existing.startDate;
+        const nextTerm = patch.termMonths ?? existing.termMonths;
+        let nextMat = existing.maturityDate;
+        if (patch.maturityDate) {
+          nextMat = new Date(patch.maturityDate).toISOString();
+        } else if (patch.recalculateMaturityFromTerm || patch.termMonths !== undefined || patch.startDate !== undefined) {
+          nextMat = addMonthsUtc(new Date(nextStart), nextTerm).toISOString();
+        }
+        const nextPrincipal =
+          patch.principalAmount !== undefined ? Number(patch.principalAmount).toFixed(2) : existing.principalAmount;
+        const nextOverride =
+          patch.payoutOverride !== undefined
+            ? patch.payoutOverride === null || String(patch.payoutOverride).trim() === ""
+              ? null
+              : Number(patch.payoutOverride).toFixed(2)
+            : existing.payoutOverride;
+        const updated = enrichPosition({
+          ...existing,
+          ...(patch.productName !== undefined ? { productName: patch.productName } : {}),
+          ...(patch.category !== undefined ? { category: patch.category } : {}),
+          ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
+          ...(patch.accountId !== undefined ? { accountId: patch.accountId } : {}),
+          principalAmount: nextPrincipal,
+          apyPercent: patch.apyPercent !== undefined ? Number(patch.apyPercent).toFixed(2) : existing.apyPercent,
+          termMonths: nextTerm,
+          compounding: patch.compounding ?? existing.compounding,
+          payoutOverride: nextOverride,
+          earlyWithdrawalAllowed: patch.earlyWithdrawalAllowed ?? existing.earlyWithdrawalAllowed,
+          earlyPenaltyPercent:
+            patch.earlyPenaltyPercent !== undefined
+              ? Number(patch.earlyPenaltyPercent).toFixed(2)
+              : existing.earlyPenaltyPercent,
+          autoRenew: patch.autoRenew ?? existing.autoRenew,
+          lockedByAdmin: patch.lockedByAdmin ?? existing.lockedByAdmin,
+          status: patch.status ?? existing.status,
+          startDate: nextStart,
+          maturityDate: nextMat,
+          adminNotes: patch.adminNotes !== undefined ? patch.adminNotes : existing.adminNotes,
+          agreementSnapshot:
+            patch.agreementSnapshot !== undefined ? patch.agreementSnapshot : existing.agreementSnapshot,
+          updatedByStaffName: actor,
+          updatedAt: new Date().toISOString(),
+        });
+        memoryPositions.set(id, updated);
+        return res.json(updated);
+      }
+
+      const { rows } = await pool.query(`SELECT * FROM fixed_term_positions WHERE id = $1`, [id]);
+      if (rows.length === 0) return res.status(404).json({ message: "Position not found." });
+      const cur = enrichPosition(rows[0]);
+
+      const nextStartDt = patch.startDate ? new Date(patch.startDate) : new Date(cur.startDate);
+      const nextTermMonths = patch.termMonths ?? cur.termMonths;
+      let nextMatDt = new Date(cur.maturityDate);
+      if (patch.maturityDate) {
+        nextMatDt = new Date(patch.maturityDate);
+      } else if (patch.recalculateMaturityFromTerm || patch.termMonths !== undefined || patch.startDate !== undefined) {
+        nextMatDt = addMonthsUtc(nextStartDt, nextTermMonths);
+      }
+
+      const nextPrincipal =
+        patch.principalAmount !== undefined
+          ? validatePositiveAmount(String(patch.principalAmount), { label: "Principal amount" })
+          : null;
+      if (nextPrincipal && !nextPrincipal.valid) {
+        return res.status(400).json({ message: nextPrincipal.message });
+      }
+
+      const nextOverride =
+        patch.payoutOverride !== undefined
+          ? patch.payoutOverride === null || String(patch.payoutOverride).trim() === ""
+            ? null
+            : Number(patch.payoutOverride).toFixed(2)
+          : cur.payoutOverride;
+
+      await pool.query(
+        `UPDATE fixed_term_positions
+         SET product_name=$1, category=$2, currency=$3, account_id=$4, principal_amount=$5,
+             apy_percent=$6, term_months=$7, compounding=$8, payout_override=$9,
+             early_withdrawal_allowed=$10, early_penalty_percent=$11, auto_renew=$12,
+             locked_by_admin=$13, status=$14, start_date=$15, maturity_date=$16,
+             admin_notes=$17, agreement_snapshot=$18, updated_by_staff_name=$19, updated_at=NOW()
+         WHERE id=$20`,
+        [
+          patch.productName ?? cur.productName,
+          patch.category ?? cur.category,
+          patch.currency ?? cur.currency,
+          patch.accountId !== undefined ? patch.accountId : cur.accountId,
+          nextPrincipal ? nextPrincipal.canonical : cur.principalAmount,
+          patch.apyPercent !== undefined ? Number(patch.apyPercent).toFixed(2) : cur.apyPercent,
+          nextTermMonths,
+          patch.compounding ?? cur.compounding,
+          nextOverride,
+          patch.earlyWithdrawalAllowed ?? cur.earlyWithdrawalAllowed,
+          patch.earlyPenaltyPercent !== undefined
+            ? Number(patch.earlyPenaltyPercent).toFixed(2)
+            : cur.earlyPenaltyPercent,
+          patch.autoRenew ?? cur.autoRenew,
+          patch.lockedByAdmin ?? cur.lockedByAdmin,
+          patch.status ?? cur.status,
+          nextStartDt,
+          nextMatDt,
+          patch.adminNotes !== undefined ? patch.adminNotes : cur.adminNotes,
+          patch.agreementSnapshot !== undefined ? patch.agreementSnapshot : cur.agreementSnapshot,
+          actor,
+          id,
+        ],
+      );
+
+      await recordComplianceAudit({
+        req,
+        targetUserId: cur.userId,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_fixed_term_updated",
+        category: "admin_control",
+        outcome: "success",
+        metadata: { positionId: id, status: patch.status ?? cur.status, termMonths: nextTermMonths },
+      });
+
+      if (patch.notifyClient) {
+        const { rows: uRows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [cur.userId]);
+        if (uRows[0]) {
+          await dispatchNotificationToClient(pool, uRows[0], {
+            channels: ["in_app", "email"],
+            category: "account",
+            priority: "normal",
+            templateKey: "fixed_term_updated",
+            subject: `Fixed-Term Terms Updated · ${patch.productName ?? cur.productName}`,
+            body: `Your fixed-term position FT-${id} (${patch.productName ?? cur.productName}) has been updated by administration. Review the current maturity date and terms in your Fixed-Term Investments portal.`,
+            reference: `FT-${id}`,
+            sentByStaffName: actor,
+          }).catch(() => {});
+        }
+      }
+
+      const list = await listAllFixedTermPositions(pool, { userId: cur.userId });
+      res.json(list.find((p) => p.id === id));
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid update payload." });
+      }
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to update position." });
+    }
+  });
+
+  app.post("/api/admin/fixed-terms/positions/:id/release", requireAdmin, async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const body = z
+        .object({
+          mode: z.enum(["maturity", "early_exit", "custom"]).default("maturity"),
+          destinationAccountId: z.coerce.number().int().positive().nullable().optional(),
+          customPayoutAmount: z.union([z.string(), z.number(), z.null()]).optional().transform((v) => (v == null ? null : String(v))),
+          waivePenalty: z.boolean().optional().default(false),
+          adminNotes: z.string().max(1000).nullable().optional(),
+          notifyClient: z.boolean().optional().default(true),
+          channels: z.array(z.enum(["in_app", "email", "sms", "whatsapp"])).optional(),
+        })
+        .parse(req.body || {});
+      const released = await adminReleaseFixedTermPosition(pool, id, body, staffLabel(req));
+      res.json(released);
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid release payload." });
+      }
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to release fixed-term position." });
+    }
+  });
+
+  app.post("/api/admin/fixed-terms/positions/:id/reject-early-exit", requireAdmin, async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const { reason, notifyClient } = z
+        .object({
+          reason: z.string().trim().min(3).max(500).default("Early redemption declined under lock-up agreement."),
+          notifyClient: z.boolean().optional().default(true),
+        })
+        .parse(req.body || {});
+      const actor = staffLabel(req);
+
+      if (!hasDatabaseConfig) {
+        const pos = memoryPositions.get(id);
+        if (!pos) return res.status(404).json({ message: "Position not found." });
+        const updated = enrichPosition({
+          ...pos,
+          status: "active",
+          adminNotes: reason,
+          updatedByStaffName: actor,
+          updatedAt: new Date().toISOString(),
+        });
+        memoryPositions.set(id, updated);
+        return res.json(updated);
+      }
+
+      const { rows } = await pool.query(`SELECT * FROM fixed_term_positions WHERE id = $1`, [id]);
+      if (rows.length === 0) return res.status(404).json({ message: "Position not found." });
+      const cur = enrichPosition(rows[0]);
+      await pool.query(
+        `UPDATE fixed_term_positions
+         SET status = 'active', admin_notes = $1, updated_by_staff_name = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [reason, actor, id],
+      );
+      await recordComplianceAudit({
+        req,
+        targetUserId: cur.userId,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_fixed_term_early_exit_rejected",
+        category: "admin_control",
+        outcome: "success",
+        metadata: { positionId: id, reason },
+      });
+      if (notifyClient) {
+        const { rows: uRows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [cur.userId]);
+        if (uRows[0]) {
+          await dispatchNotificationToClient(pool, uRows[0], {
+            channels: ["in_app", "email"],
+            category: "account",
+            priority: "high",
+            templateKey: "fixed_term_early_exit_declined",
+            subject: `Early Exit Request Declined · ${cur.productName}`,
+            body: `Your early redemption request for "${cur.productName}" (FT-${id}) could not be approved. Reason: ${reason}. Your position remains active until ${new Date(cur.maturityDate).toLocaleDateString("en-CA")}.`,
+            reference: `FT-${id}`,
+            sentByStaffName: actor,
+          }).catch(() => {});
+        }
+      }
+      const list = await listAllFixedTermPositions(pool, { userId: cur.userId });
+      res.json(list.find((p) => p.id === id));
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to decline early exit request." });
+    }
+  });
+
+  app.delete("/api/admin/fixed-terms/positions/:id", requireAdmin, async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const refundAccount = req.query.refundAccount === "true" || req.body?.refundAccount === true;
+      const actor = staffLabel(req);
+
+      if (!hasDatabaseConfig) {
+        const pos = memoryPositions.get(id);
+        if (!pos) return res.status(404).json({ message: "Position not found." });
+        if (refundAccount && pos.accountId && ["active", "paused", "early_exit_requested", "matured"].includes(pos.status)) {
+          const acc = memoryContext?.accounts.get(pos.accountId);
+          if (acc && acc.userId === pos.userId) {
+            acc.balance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + moneyToCents(pos.principalAmount));
+          }
+        }
+        memoryPositions.delete(id);
+        return res.json({ ok: true, refunded: refundAccount });
+      }
+
+      const c = await pool.connect();
+      let userIdForAudit: number | null = null;
+      let refunded = false;
+      try {
+        await c.query("BEGIN");
+        const { rows } = await c.query(`SELECT * FROM fixed_term_positions WHERE id = $1 FOR UPDATE`, [id]);
+        if (rows.length === 0) {
+          throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+        }
+        const pos = enrichPosition(rows[0]);
+        userIdForAudit = pos.userId;
+        if (refundAccount && pos.accountId && ["active", "paused", "early_exit_requested", "matured"].includes(pos.status)) {
+          const { rows: accRows } = await c.query(
+            `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+            [pos.accountId, pos.userId],
+          );
+          if (accRows.length > 0) {
+            const acc = accRows[0];
+            const refundCents = moneyToCents(pos.principalAmount);
+            const nextBal = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + refundCents);
+            await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBal, acc.id]);
+            const { rows: tRows } = await c.query(
+              `INSERT INTO transactions (
+                from_account_id, to_account_id, amount, description, transaction_type, status,
+                entry_origin, created_by_staff_name, approved_by_staff_name, approved_at, audit_reason, is_demo
+              ) VALUES (NULL, $1, $2, $3, 'fee_refund', 'completed', 'staff', $4, $4, NOW(), $5, FALSE)
+              RETURNING id`,
+              [
+                acc.id,
+                pos.principalAmount,
+                `Fixed-Term Cancelled & Principal Refunded · ${pos.productName}`,
+                actor,
+                `Admin voided/deleted FT-${id} with principal refund`,
+              ],
+            );
+            await c.query(`SELECT record_cash_posting($1, $2)`, [tRows[0].id, acc.id]);
+            refunded = true;
+          }
+        }
+        await c.query(`DELETE FROM fixed_term_positions WHERE id = $1`, [id]);
+        await c.query("COMMIT");
+      } catch (err) {
+        await c.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        c.release();
+      }
+
+      if (userIdForAudit) {
+        await recordComplianceAudit({
+          req,
+          targetUserId: userIdForAudit,
+          actorType: "admin",
+          actorLabel: actor,
+          action: "admin_fixed_term_deleted",
+          category: "admin_control",
+          outcome: "success",
+          metadata: { positionId: id, refunded },
+        });
+      }
+      res.json({ ok: true, refunded });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to delete position." });
+    }
+  });
+}

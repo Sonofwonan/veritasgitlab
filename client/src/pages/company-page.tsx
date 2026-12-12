@@ -122,17 +122,17 @@ export default function CompanyPage() {
   };
 
   return (
-    <div className="min-h-screen bg-cream text-foreground">
+    <div className="min-h-screen bg-cream text-foreground overflow-x-clip">
       {/* Unified 3-Zone Top Bar Matching Landing Page */}
       <header className="fixed top-0 left-0 right-0 z-50 border-b border-ink/10 bg-cream/95 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-8">
           <button
             type="button"
             onClick={() => setLocation("/")}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left"
+            className="flex items-center gap-2 sm:gap-2.5 min-w-0 text-left"
           >
-            <VeritasLogo tone="on-light" className="w-9 h-9" />
-            <span className="font-sans text-[1.0625rem] font-semibold tracking-tight text-ink">
+            <VeritasLogo tone="on-light" className="w-7 h-7 sm:w-9 sm:h-9 shrink-0" />
+            <span className="font-sans text-[15px] sm:text-[1.0625rem] font-semibold tracking-tight text-ink truncate">
               Veritas Wealth
             </span>
           </button>

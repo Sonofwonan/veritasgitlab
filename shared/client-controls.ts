@@ -25,6 +25,10 @@ export const clientFeatureFlagsSchema = z.object({
   canOpenAccounts: z.boolean().default(true),
   canViewTransactions: z.boolean().default(true),
   canViewInvestments: z.boolean().default(true),
+  canViewFixedTerms: z.boolean().default(true),
+  canSubscribeFixedTerms: z.boolean().default(true),
+  canRequestEarlyFixedTermExit: z.boolean().default(true),
+  canRedeemMaturedFixedTerms: z.boolean().default(true),
   canViewMarketWatch: z.boolean().default(true),
   canAccessCards: z.boolean().default(true),
   canViewKycTab: z.boolean().default(true),
@@ -96,6 +100,10 @@ export const DEFAULT_CLIENT_FEATURE_FLAGS: ClientFeatureFlags = {
   canCloseOwnAccounts: true,
   canViewTransactions: true,
   canViewInvestments: true,
+  canViewFixedTerms: true,
+  canSubscribeFixedTerms: true,
+  canRequestEarlyFixedTermExit: true,
+  canRedeemMaturedFixedTerms: true,
   canViewMarketWatch: true,
   canViewPortfolioPerformance: true,
   canAccessCards: true,
@@ -229,6 +237,8 @@ export const platformSettingsSchema = z.object({
   applicationsOpen: z.boolean().default(true),
   cardsFeatureEnabled: z.boolean().default(true),
   investmentsFeatureEnabled: z.boolean().default(true),
+  fixedTermsFeatureEnabled: z.boolean().default(true),
+  fixedTermSubscriptionsEnabled: z.boolean().default(true),
   wiresFeatureEnabled: z.boolean().default(true),
   institutionalTransfersEnabled: z.boolean().default(true),
   accountOpeningEnabled: z.boolean().default(true),
@@ -262,6 +272,8 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   applicationsOpen: true,
   cardsFeatureEnabled: true,
   investmentsFeatureEnabled: true,
+  fixedTermsFeatureEnabled: true,
+  fixedTermSubscriptionsEnabled: true,
   wiresFeatureEnabled: true,
   institutionalTransfersEnabled: true,
   accountOpeningEnabled: true,
@@ -319,6 +331,11 @@ export function resolveEffectiveFeatures(
   const canWireExternal = canWireDomestic || canWireInternational;
 
   const canViewInvestments = platform.investmentsFeatureEnabled && features.canViewInvestments;
+  const canViewFixedTerms = platform.fixedTermsFeatureEnabled && features.canViewFixedTerms;
+  const canSubscribeFixedTerms =
+    canViewFixedTerms && platform.fixedTermSubscriptionsEnabled && features.canSubscribeFixedTerms;
+  const canRequestEarlyFixedTermExit = canViewFixedTerms && features.canRequestEarlyFixedTermExit;
+  const canRedeemMaturedFixedTerms = canViewFixedTerms && features.canRedeemMaturedFixedTerms;
   const canBuyInvestments =
     platform.investmentsFeatureEnabled &&
     platform.marketTradingEnabled &&
@@ -342,6 +359,10 @@ export function resolveEffectiveFeatures(
     canCloseOwnAccounts: features.canCloseOwnAccounts,
     canViewTransactions: features.canViewTransactions,
     canViewInvestments,
+    canViewFixedTerms,
+    canSubscribeFixedTerms,
+    canRequestEarlyFixedTermExit,
+    canRedeemMaturedFixedTerms,
     canViewMarketWatch: canViewInvestments && features.canViewMarketWatch,
     canViewPortfolioPerformance: canViewInvestments && features.canViewPortfolioPerformance,
     canAccessCards,

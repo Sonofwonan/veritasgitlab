@@ -227,6 +227,16 @@ export function PlatformControlsPanel({
       description: "Expose the Investments route and holdings tables in client navigation.",
     },
     {
+      key: "fixedTermsFeatureEnabled",
+      title: "Fixed-Term & Locked Investments (7M+)",
+      description: "Expose the Fixed Terms & Locked Investments catalog and client positions workspace.",
+    },
+    {
+      key: "fixedTermSubscriptionsEnabled",
+      title: "Client Fixed-Term Subscriptions",
+      description: "Allow clients to lock funds into 7M–30Y fixed-term agreements directly from the portal.",
+    },
+    {
       key: "marketTradingEnabled",
       title: "Live Equity & ETF Order Execution",
       description: "Permit live buy/sell orders when enabled on both platform and client level.",

@@ -282,13 +282,27 @@ export default function InvestmentsPage() {
     <LayoutShell>
       <FundsAccessNotice />
       <div className="space-y-5">
-        <header className="px-0.5">
-          <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
-            Wealth &amp; Custody
-          </h1>
-          <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-            Live exchange quotes, market charts, and recorded custody positions
-          </p>
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 px-0.5">
+          <div>
+            <h1 className="font-sans text-[28px] sm:text-[32px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+              Wealth &amp; Custody
+            </h1>
+            <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
+              Live exchange quotes, market charts, and recorded custody positions
+            </p>
+          </div>
+          {features.canViewFixedTerms && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setLocation("/fixed-terms")}
+              className="border-slate-200 dark:border-border bg-white dark:bg-card text-xs gap-1.5 whitespace-nowrap shrink-0"
+              data-testid="button-goto-fixed-terms"
+            >
+              <Lock className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary" />
+              <span>Fixed-Term &amp; Locked Plans (7M–30Y)</span>
+            </Button>
+          )}
         </header>
 
         {needsInitialDeposit ? (

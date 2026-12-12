@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import { describe, it, beforeEach } from "node:test";
+import express from "express";
+import type { Pool } from "pg";
+import {
+  DEFAULT_FIXED_TERM_PRODUCTS,
+  FIXED_TERM_CATEGORIES,
+  MIN_FIXED_TERM_MONTHS,
+  calculateMaturityValue,
+} from "@shared/fixed-terms";
+import { hasDatabaseConfig } from "./db";
+import {
+  registerFixedTermRoutes,
+  resetInMemoryFixedTerms,
+  setInMemoryFixedTermContext,
+} from "./fixed-terms";
+
+function createTestServer() {
+  const users = new Map<number, any>([
+    [
+      201,
+      {
+        id: 201,
+        username: "client_201",
+        name: "Evelyn Sterling",
+        email: "evelyn@example.com",
+        clientRef: "VW-201",
+        displayCurrency: "USD",
+        kycStatus: "verified",
+        initialDepositStatus: "completed",
+        accountFrozen: false,
+      },
+    ],
+  ]);
+  const accounts = new Map<number, any>([
+    [
+      301,
+      {
+        id: 301,
+        userId: 201,
+        accountNumber: "8800100201",
+        accountType: "Brokerage Account",
+        displayName: "Primary USD Treasury",
+        balance: "500000.00",
+        currency: "USD",
+        isFrozen: false,
+      },
+    ],
+  ]);
+  const transactions = new Map<number, any>();
+  let txnSeq = 1000;
+
+  setInMemoryFixedTermContext({
+    users,
+    accounts,
+    transactions,
+    nextTransactionId: () => ++txnSeq,
+  });
+  resetInMemoryFixedTerms();
+
+  const app = express();
+  app.use(express.json());
+
+  let activeUserId = 201;
+  const requireAuth: express.RequestHandler = (req, _res, next) => {
+    (req as any).user = users.get(activeUserId);
+    next();
+  };
+  const passThrough: express.RequestHandler = (_req, _res, next) => next();
+  const requireAdmin: express.RequestHandler = (req, res, next) => {
+    if (req.headers["x-admin-test"] !== "ok") {
+      return res.status(401).json({ message: "Admin required" });
+    }
+    (req as any).adminStaff = { id: 1, username: "chief_admin", displayName: "Chief Administrator" };
+    next();
+  };
+
+  registerFixedTermRoutes(app, {} as Pool, requireAdmin, requireAuth, {
+    requireActivatedClient: passThrough,
+    requireFundsAccess: passThrough,
+    requireNoLiquidation: passThrough,
+  });
+
+  return { app, users, accounts, transactions, setActiveUser: (id: number) => (activeUserId = id) };
+}
+
+async function withServer<T>(app: express.Express, fn: (baseUrl: string) => Promise<T>): Promise<T> {
+  const server = await new Promise<import("node:http").Server>((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const addr = server.address() as import("node:net").AddressInfo;
+  try {
+    return await fn(`http://127.0.0.1:${addr.port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+}
+
+describe("Fixed-Term & Locked Investments Catalog (7M+)", () => {
+  it("provides >= 5 seeded offerings covering 7M through 360M and every asset category", () => {
+    assert.ok(DEFAULT_FIXED_TERM_PRODUCTS.length >= 5, "Must include at least 5 fixed-term options");
+    assert.equal(MIN_FIXED_TERM_MONTHS, 7);
+
+    const categoriesSeen = new Set<string>();
+    const durationsSeen = new Set<number>();
+    for (const prod of DEFAULT_FIXED_TERM_PRODUCTS) {
+      assert.ok(
+        prod.termMonths >= MIN_FIXED_TERM_MONTHS,
+        `Product ${prod.name} has termMonths=${prod.termMonths} below 7M`,
+      );
+      categoriesSeen.add(prod.category);
+      durationsSeen.add(prod.termMonths);
+    }
+
+    for (const cat of FIXED_TERM_CATEGORIES) {
+      assert.ok(categoriesSeen.has(cat), `Missing seeded category ${cat}`);
+    }
+    for (const m of [7, 12, 18, 24, 36, 60, 120, 360]) {
+      assert.ok(durationsSeen.has(m), `Missing seeded term duration ${m}M`);
+    }
+  });
+
+  it("computes maturity values accurately using bigint cents", () => {
+    const simple7M = calculateMaturityValue({
+      principalAmount: "100000.00",
+      apyPercent: "5.25",
+      termMonths: 7,
+      compounding: "simple",
+    });
+    // 100,000 * 0.0525 * (7/12) = 3,062.50
+    assert.equal(simple7M.interestFormatted, "3062.50");
+    assert.equal(simple7M.maturityValueFormatted, "103062.50");
+
+    const overridden = calculateMaturityValue({
+      principalAmount: "100000.00",
+      apyPercent: "5.25",
+      termMonths: 24,
+      compounding: "annual",
+      payoutOverride: "115500.00",
+    });
+    assert.equal(overridden.maturityValueFormatted, "115500.00");
+    assert.equal(overridden.interestFormatted, "15500.00");
+  });
+});
+
+describe("Fixed-Term Client Portal & Full Admin Control Lifecycle", () => {
+  beforeEach(() => {
+    resetInMemoryFixedTerms();
+  });
+
+  it("handles client subscription, lock enforcement, early exit review, admin edits, maturity settlement, and deletion refunds", async () => {
+    if (hasDatabaseConfig) return;
+
+    const { app, accounts, transactions } = createTestServer();
+
+    await withServer(app, async (base) => {
+      // 1. Client lists active products (>= 7M)
+      const prodRes = await fetch(`${base}/api/fixed-terms/products`);
+      assert.equal(prodRes.status, 200);
+      const products = (await prodRes.json()) as any[];
+      assert.ok(products.length >= 8);
+      const prod7M = products.find((p) => p.termMonths === 7);
+      const prod24M = products.find((p) => p.termMonths === 24);
+      assert.ok(prod7M, "Expected 7M offering");
+      assert.ok(prod24M, "Expected 24M offering");
+      assert.equal(prod7M.earlyWithdrawalAllowed, true);
+      assert.equal(prod24M.earlyWithdrawalAllowed, false);
+
+      // 2. Rejects subscription without agreement acceptance or below minAmount
+      const noAgree = await fetch(`${base}/api/fixed-terms/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productId: prod7M.id,
+          accountId: 301,
+          amount: "25000.00",
+          agreedToTerms: false,
+        }),
+      });
+      assert.equal(noAgree.status, 400);
+
+      const belowMin = await fetch(`${base}/api/fixed-terms/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productId: prod24M.id,
+          accountId: 301,
+          amount: "100.00",
+          agreedToTerms: true,
+        }),
+      });
+      assert.equal(belowMin.status, 400);
+
+      // 3. Valid subscription to 7M product debits cash and creates position
+      const sub7Res = await fetch(`${base}/api/fixed-terms/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productId: prod7M.id,
+          accountId: 301,
+          amount: "100000.00",
+          autoRenew: true,
+          agreedToTerms: true,
+        }),
+      });
+      assert.equal(sub7Res.status, 201);
+      const pos7 = (await sub7Res.json()) as any;
+      assert.equal(pos7.status, "active");
+      assert.equal(pos7.termMonths, 7);
+      assert.equal(pos7.autoRenew, true);
+      assert.equal(accounts.get(301).balance, "400000.00");
+      assert.equal(transactions.size, 1);
+
+      // 4. Valid subscription to hard-locked 24M bond
+      const sub24Res = await fetch(`${base}/api/fixed-terms/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productId: prod24M.id,
+          accountId: 301,
+          amount: "50000.00",
+          agreedToTerms: true,
+        }),
+      });
+      assert.equal(sub24Res.status, 201);
+      const pos24 = (await sub24Res.json()) as any;
+      assert.equal(accounts.get(301).balance, "350000.00");
+
+      // 5. Client cannot self-redeem active 24M position before maturity
+      const prematureRedeem = await fetch(`${base}/api/fixed-terms/positions/${pos24.id}/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ destinationAccountId: 301 }),
+      });
+      assert.equal(prematureRedeem.status, 400);
+
+      // 6. Client cannot request early exit on hard-locked 24M bond
+      const blockedEarly = await fetch(`${base}/api/fixed-terms/positions/${pos24.id}/request-early-exit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Need emergency liquidity" }),
+      });
+      assert.equal(blockedEarly.status, 403);
+
+      // 7. Client requests early exit on 7M position -> Admin declines -> later approves with penalty waiver
+      const reqEarly = await fetch(`${base}/api/fixed-terms/positions/${pos7.id}/request-early-exit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Reallocating capital to real estate closing" }),
+      });
+      assert.equal(reqEarly.status, 200);
+      assert.equal(((await reqEarly.json()) as any).status, "early_exit_requested");
+
+      const rejectEarly = await fetch(`${base}/api/admin/fixed-terms/positions/${pos7.id}/reject-early-exit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ reason: "Hold for upcoming distribution cycle" }),
+      });
+      assert.equal(rejectEarly.status, 200);
+      assert.equal(((await rejectEarly.json()) as any).status, "active");
+
+      // Re-request and admin releases early exit with penalty waived (principal returned at minimum)
+      await fetch(`${base}/api/fixed-terms/positions/${pos7.id}/request-early-exit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Advisor approved early exit" }),
+      });
+      const releaseEarly = await fetch(`${base}/api/admin/fixed-terms/positions/${pos7.id}/release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ mode: "early_exit", waivePenalty: true }),
+      });
+      assert.equal(releaseEarly.status, 200);
+      const releasedPos7 = (await releaseEarly.json()) as any;
+      assert.equal(releasedPos7.status, "early_redeemed");
+      assert.ok(Number(accounts.get(301).balance) >= 450000);
+
+      // 8. Admin enforces < 7M validation on custom product creation & creates 48M custom product
+      const badProd = await fetch(`${base}/api/admin/fixed-terms/products`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          name: "Invalid 3-Month Note",
+          category: "term_deposit",
+          termMonths: 3,
+          apyPercent: 4.5,
+          minAmount: 1000,
+          summary: "Too short",
+          agreementText: "Short agreement text that should be rejected by 7-month minimum policy.",
+        }),
+      });
+      assert.equal(badProd.status, 400);
+
+      const goodProd = await fetch(`${base}/api/admin/fixed-terms/products`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          name: "4-Year Infrastructure Bond",
+          category: "fixed_bond",
+          termMonths: 48,
+          apyPercent: 6.45,
+          minAmount: 10000,
+          summary: "Custom 48-month sovereign infrastructure facility.",
+          agreementText: "Binding 48-month fixed-term infrastructure custody agreement governed by platform custody rules.",
+        }),
+      });
+      assert.equal(goodProd.status, 201);
+      assert.equal(((await goodProd.json()) as any).termMonths, 48);
+
+      // 9. Admin locks 24M position -> client cannot toggle autoRenew or self-redeem even if matured
+      const pastDate = new Date(Date.now() - 86400000).toISOString();
+      const lockPatch = await fetch(`${base}/api/admin/fixed-terms/positions/${pos24.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          lockedByAdmin: true,
+          maturityDate: pastDate,
+          payoutOverride: "58000.00",
+        }),
+      });
+      assert.equal(lockPatch.status, 200);
+
+      const blockedToggle = await fetch(`${base}/api/fixed-terms/positions/${pos24.id}/auto-renew`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoRenew: true }),
+      });
+      assert.equal(blockedToggle.status, 403);
+
+      const blockedRedeem = await fetch(`${base}/api/fixed-terms/positions/${pos24.id}/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ destinationAccountId: 301 }),
+      });
+      assert.equal(blockedRedeem.status, 403);
+
+      // Admin unlocks -> client self-redeems matured position for exact override $58,000.00
+      await fetch(`${base}/api/admin/fixed-terms/positions/${pos24.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ lockedByAdmin: false }),
+      });
+
+      const balBeforeRedeem = Number(accounts.get(301).balance);
+      const clientRedeem = await fetch(`${base}/api/fixed-terms/positions/${pos24.id}/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ destinationAccountId: 301 }),
+      });
+      assert.equal(clientRedeem.status, 200);
+      const redeemed24 = (await clientRedeem.json()) as any;
+      assert.equal(redeemed24.status, "redeemed");
+      assert.equal(redeemed24.redeemedAmount, "58000.00");
+      assert.equal(Number(accounts.get(301).balance), balBeforeRedeem + 58000);
+
+      // 10. Admin issues a 600M (50-year) generational trust & deletes it with principal refund
+      const balBeforeIssue = Number(accounts.get(301).balance);
+      const adminCreateRes = await fetch(`${base}/api/admin/fixed-terms/positions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          userId: 201,
+          accountId: 301,
+          productName: "50-Year Dynastic Stewardship",
+          category: "trust_stewardship",
+          currency: "USD",
+          principalAmount: "25000.00",
+          apyPercent: "8.00",
+          termMonths: 600,
+          compounding: "annual",
+          earlyWithdrawalAllowed: false,
+          lockedByAdmin: true,
+          status: "active",
+          debitAccount: true,
+        }),
+      });
+      assert.equal(adminCreateRes.status, 201);
+      const createdTrust = (await adminCreateRes.json()) as any;
+      assert.equal(Number(accounts.get(301).balance), balBeforeIssue - 25000);
+
+      const delRefund = await fetch(`${base}/api/admin/fixed-terms/positions/${createdTrust.id}?refundAccount=true`, {
+        method: "DELETE",
+        headers: { "x-admin-test": "ok" },
+      });
+      assert.equal(delRefund.status, 200);
+      assert.equal(Number(accounts.get(301).balance), balBeforeIssue);
+    });
+  });
+});

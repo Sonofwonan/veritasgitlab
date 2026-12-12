@@ -461,6 +461,7 @@ export function getMemoryUserDetails(userId: number) {
     accounts: userAccounts,
     accountRequests: [],
     investments: userInvestments,
+    fixedTermPositions: [],
     transactions: [],
     payees: userPayees,
     institutionalTransfers: [],

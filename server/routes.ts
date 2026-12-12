@@ -107,6 +107,11 @@ import { ensureKycTables, getClientKycBundle, getEffectiveKycStatus, registerKyc
 import { ensureChatTables, registerChatRoutes, setupChatWebSocket } from "./chat";
 import { clearUserSessionArtifacts, purgeAllExpiredSessionArtifacts } from "./session-cleanup";
 import { registerAddressLookupRoutes } from "./address-lookup";
+import {
+  ensureFixedTermTables,
+  listClientFixedTermPositions,
+  registerFixedTermRoutes,
+} from "./fixed-terms";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -362,6 +367,12 @@ export async function registerRoutes(
   setupChatWebSocket(httpServer, authenticateWsClient);
   await ensureKycTables(pool);
   registerKycRoutes(app, pool, requireAdmin, requireAuth);
+  await ensureFixedTermTables(pool);
+  registerFixedTermRoutes(app, pool, requireAdmin, requireAuth, {
+    requireActivatedClient,
+    requireFundsAccess,
+    requireNoLiquidation,
+  });
   app.post(api.auth.register.path, (_req, res) => {
     res.status(410).json({
       message: "Direct registration is disabled. Submit an application and wait for approval.",
@@ -3008,7 +3019,7 @@ export async function registerRoutes(
       const completedClientTxnIds = clientTransactions
         .filter((t: any) => t.status === "completed")
         .map((t: any) => Number(t.id));
-      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy, extraVerification, cashPostingsByTxn] = await Promise.all([
+      const [bankingPreferences, clientControls, userCards, activeSessions, kycBundle, effective2faPolicy, extraVerification, cashPostingsByTxn, userFixedTerms] = await Promise.all([
         getClientBankingPreferences(pool, userId),
         getClientControlRecord(pool, userId),
         getCardsForUser(pool, userId),
@@ -3017,6 +3028,7 @@ export async function registerRoutes(
         resolveEffective2faPolicy(userId),
         getClientExtraVerificationConfig(userId),
         loadCashPostingsByTransactionIds(pool, completedClientTxnIds),
+        listClientFixedTermPositions(pool, userId),
       ]);
       const enrichedClientTransactions = clientTransactions.map((t: any) => ({
         ...t,
@@ -3057,6 +3069,7 @@ export async function registerRoutes(
         accounts: enrichedAccounts,
         accountRequests: accountRequestRows,
         investments: userInvestments,
+        fixedTermPositions: userFixedTerms,
         transactions: enrichedClientTransactions,
         payees: userPayees,
         institutionalTransfers: userTransfers,

@@ -114,6 +114,7 @@ import type { ClientKycBundle } from "@shared/kyc";
 import type { ClientSessionItem } from "@shared/security";
 import { adminFetch, StatusLabel } from "./admin-status";
 import { ClientKycReviewWorkspace } from "./admin-kyc-panel";
+import { AdminFixedTermsPanel } from "./admin-fixed-terms";
 import {
   AdminBulkBar,
   AdminBulkConfirmDialog,
@@ -194,6 +195,7 @@ type ClientDetailsResponse = {
   accounts: any[];
   accountRequests?: any[];
   investments: any[];
+  fixedTermPositions?: any[];
   transactions: any[];
   payees: any[];
   institutionalTransfers: any[];
@@ -229,7 +231,7 @@ type ClientDetailViewProps = {
   restrictPending?: boolean;
 };
 
-type DetailTab = "overview" | "kyc" | "controls" | "accounts" | "cards" | "activity" | "security" | "fees";
+type DetailTab = "overview" | "kyc" | "controls" | "accounts" | "fixed-terms" | "cards" | "activity" | "security" | "fees";
 
 const ACCOUNT_TYPES = [
   "Brokerage Account",
@@ -262,6 +264,7 @@ const FEATURE_GROUPS: Array<{
       { key: "canCloseOwnAccounts", label: "Self-Close Empty Accounts", description: "Allow client to close eligible zero-balance custody accounts." },
       { key: "canViewTransactions", label: "Transaction History Tab", description: "Display full ledger and transaction history views." },
       { key: "canViewInvestments", label: "Investments & Holdings", description: "Access Wealth & Custody portfolio views and holdings table." },
+      { key: "canViewFixedTerms", label: "Fixed-Term & Locked Plans (7M+)", description: "Show Fixed Terms catalog, maturity progress, and locked positions in client portal." },
       { key: "canViewPortfolioPerformance", label: "Portfolio Gain / Loss Metrics", description: "Show unrealized P&L columns and performance return banners." },
       { key: "canViewMarketWatch", label: "Market Watch Quotes", description: "Show live stock & ETF quote ticker panel inside the client portal." },
       { key: "canAccessCards", label: "Wealth Cards Access", description: "Show Wealth Cards navigation and card details." },
@@ -295,6 +298,9 @@ const FEATURE_GROUPS: Array<{
       { key: "canTradeInvestments", label: "Live Order Execution", description: "Master permission to submit buy/sell investment orders." },
       { key: "canBuyInvestments", label: "Allow Market Buy Orders", description: "Permit purchasing additional shares when trading is active." },
       { key: "canSellInvestments", label: "Allow Market Sell Orders", description: "Permit liquidating existing holdings into cash." },
+      { key: "canSubscribeFixedTerms", label: "Subscribe to Fixed-Term Plans", description: "Allow locking cash into 7M+ fixed-term investment agreements." },
+      { key: "canRequestEarlyFixedTermExit", label: "Request Fixed-Term Early Exit", description: "Permit requesting early liquidation on eligible fixed-term contracts." },
+      { key: "canRedeemMaturedFixedTerms", label: "Claim Matured Fixed-Term Payouts", description: "Allow self-service redemption of matured fixed-term principal & interest." },
     ],
   },
   {
@@ -1877,7 +1883,7 @@ export function ClientDetailView({
     );
   }
 
-  const { user, contactDetails, security, application, accounts, accountRequests = [], investments, transactions, payees, institutionalTransfers, displayCurrencyAudit, fees } = data;
+  const { user, contactDetails, security, application, accounts, accountRequests = [], investments, fixedTermPositions = [], transactions, payees, institutionalTransfers, displayCurrencyAudit, fees } = data;
   const cards = data.cards ?? [];
   const currency = clientBalanceCurrency(user);
   const resLines = formatAddressLines(contactDetails?.residentialAddress);
@@ -1888,6 +1894,7 @@ export function ClientDetailView({
     { id: "kyc", label: "KYC & Verification" },
     { id: "controls", label: "UI Controls & Banner" },
     { id: "accounts", label: `Accounts & Holdings (${accounts.length})` },
+    { id: "fixed-terms", label: `Fixed Terms (${fixedTermPositions.length})` },
     { id: "cards", label: `Cards (${cards.length})` },
     { id: "activity", label: `Activity & Wires (${transactions.length})` },
     { id: "security", label: "Security & Access" },
@@ -5009,6 +5016,17 @@ export function ClientDetailView({
       {/* ── TAB: KYC & VERIFICATION ───────────────────────────────────────── */}
       {activeTab === "kyc" && (
         <ClientKycReviewWorkspace userId={user.id} adminKey={adminKey} />
+      )}
+
+      {/* ── TAB: FIXED TERMS & LOCKED PLANS ──────────────────────────────── */}
+      {activeTab === "fixed-terms" && (
+        <AdminFixedTermsPanel
+          adminKey={adminKey}
+          scopedUserId={user.id}
+          scopedUser={user}
+          scopedAccounts={accounts}
+          onMutationSuccess={invalidateAll}
+        />
       )}
 
       {/* ── TAB: FEES & CONTRACTS ───────────────────────────────────────────── */}
