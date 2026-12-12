@@ -58,6 +58,11 @@ import {
   Unlock,
   XCircle,
 } from "lucide-react";
+import {
+  AdminHoldingFixedTermDialog,
+  HoldingFixedTermBadge,
+  type HoldingFixedTermTarget,
+} from "./holding-fixed-term-dialog";
 
 type AdminFixedTermsProps = {
   adminKey: string;
@@ -65,6 +70,7 @@ type AdminFixedTermsProps = {
   scopedUserId?: number;
   scopedUser?: any;
   scopedAccounts?: any[];
+  scopedInvestments?: any[];
   onOpenClient?: (userId: number) => void;
   onMutationSuccess?: () => void;
 };
@@ -92,6 +98,7 @@ export function AdminFixedTermsPanel({
   scopedUserId,
   scopedUser,
   scopedAccounts,
+  scopedInvestments,
   onOpenClient,
   onMutationSuccess,
 }: AdminFixedTermsProps) {
@@ -101,6 +108,7 @@ export function AdminFixedTermsPanel({
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["/api/admin/fixed-terms/products"] });
     qc.invalidateQueries({ queryKey: ["/api/admin/fixed-terms/positions"] });
+    qc.invalidateQueries({ queryKey: ["/api/admin/investments"] });
     qc.invalidateQueries({ queryKey: ["/api/admin/users"] });
     if (scopedUserId) {
       qc.invalidateQueries({ queryKey: ["/api/admin/users", scopedUserId, "details"] });
@@ -131,11 +139,56 @@ export function AdminFixedTermsPanel({
     },
   });
 
+  const adminInvestmentsQuery = useQuery<any[]>({
+    queryKey: ["/api/admin/investments"],
+    queryFn: async () => {
+      const res = await adminFetch("/api/admin/investments", adminKey);
+      if (!res.ok) throw new Error("Failed to load holdings");
+      return res.json();
+    },
+    enabled: !scopedUserId,
+  });
+
   const products = productsQuery.data ?? [];
   const positions = positionsQuery.data ?? [];
 
   const [posStatusFilter, setPosStatusFilter] = useState<string>("all");
   const [posSearch, setPosSearch] = useState<string>("");
+  const [holdingSearch, setHoldingSearch] = useState<string>("");
+  const [holdingLockFilter, setHoldingLockFilter] = useState<"all" | "with_term" | "no_term">("all");
+  const [editingHoldingTerm, setEditingHoldingTerm] = useState<HoldingFixedTermTarget | null>(null);
+
+  const holdingsList = useMemo<Array<HoldingFixedTermTarget & { purchasePrice?: string; currentPrice?: string; userClientRef?: string | null }>>(() => {
+    const raw = scopedUserId ? (scopedInvestments ?? []) : (adminInvestmentsQuery.data ?? []);
+    const accountMap = new Map((scopedAccounts ?? []).map((a) => [Number(a.id), a]));
+    return raw.map((inv: any) => {
+      const acc = accountMap.get(Number(inv.accountId));
+      return {
+        ...inv,
+        accountLabel: inv.accountLabel ?? (acc ? accountLabel(acc) : `Account #${inv.accountId}`),
+        userId: inv.userId ?? scopedUserId,
+        userName: inv.userName ?? scopedUser?.name,
+        userClientRef: inv.userClientRef ?? scopedUser?.clientRef ?? null,
+      };
+    });
+  }, [scopedUserId, scopedInvestments, adminInvestmentsQuery.data, scopedAccounts, scopedUser]);
+
+  const filteredHoldings = useMemo(() => {
+    const q = holdingSearch.trim().toLowerCase();
+    return holdingsList.filter((h) => {
+      const hasTerm = h.fixedTermMonths != null || h.fixedTermMaturityDate != null;
+      if (holdingLockFilter === "with_term" && !hasTerm) return false;
+      if (holdingLockFilter === "no_term" && hasTerm) return false;
+      if (!q) return true;
+      return (
+        String(h.symbol || "").toLowerCase().includes(q) ||
+        String(h.fixedTermLabel || "").toLowerCase().includes(q) ||
+        String(h.accountLabel || "").toLowerCase().includes(q) ||
+        String(h.userName || "").toLowerCase().includes(q) ||
+        String(h.userClientRef || "").toLowerCase().includes(q)
+      );
+    });
+  }, [holdingsList, holdingSearch, holdingLockFilter]);
 
   const filteredPositions = useMemo(() => {
     const q = posSearch.trim().toLowerCase();
@@ -637,17 +690,23 @@ export function AdminFixedTermsPanel({
         </div>
       </div>
 
-      <Tabs defaultValue="positions" className="w-full">
-        {!scopedUserId && (
-          <TabsList className="bg-[#0E1623] border border-[#1E293B] p-1 rounded-lg mb-4">
-            <TabsTrigger value="positions" className="text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
-              Client Positions ({positions.length})
-            </TabsTrigger>
+      <Tabs
+        defaultValue={scopedUserId && (scopedInvestments?.length ?? 0) > 0 && positions.length === 0 ? "holdings" : "positions"}
+        className="w-full"
+      >
+        <TabsList className="bg-[#0E1623] border border-[#1E293B] p-1 rounded-lg mb-4 flex-wrap h-auto">
+          <TabsTrigger value="positions" className="text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
+            {scopedUserId ? `Cash Positions (${positions.length})` : `Client Positions (${positions.length})`}
+          </TabsTrigger>
+          <TabsTrigger value="holdings" data-testid="tab-admin-holding-locks" className="text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
+            Holding Locks ({holdingsList.length})
+          </TabsTrigger>
+          {!scopedUserId && (
             <TabsTrigger value="products" className="text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white">
               Product Catalog &ge; 7M ({products.length})
             </TabsTrigger>
-          </TabsList>
-        )}
+          )}
+        </TabsList>
 
         {/* ── POSITIONS TAB ─────────────────────────────────────────────────── */}
         <TabsContent value="positions" className="space-y-4 mt-0">
@@ -852,6 +911,98 @@ export function AdminFixedTermsPanel({
                         className="h-8 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10 gap-1 ml-auto"
                       >
                         <Trash2 className="w-3 h-3" /> Delete
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </TabsContent>
+
+        {/* ── HOLDING LOCKS TAB ─────────────────────────────────────────────── */}
+        <TabsContent value="holdings" className="space-y-4 mt-0">
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                value={holdingSearch}
+                onChange={(e) => setHoldingSearch(e.target.value)}
+                placeholder="Search holdings by symbol, client, account, or term label..."
+                className="pl-8 h-9 bg-[#0E1623] border-[#1E293B] text-white text-xs"
+              />
+            </div>
+            <Select value={holdingLockFilter} onValueChange={(v) => setHoldingLockFilter(v as any)}>
+              <SelectTrigger className="w-full sm:w-52 h-9 bg-[#0E1623] border-[#1E293B] text-white text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Holdings</SelectItem>
+                <SelectItem value="with_term">With Fixed Term</SelectItem>
+                <SelectItem value="no_term">No Fixed Term</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {!scopedUserId && adminInvestmentsQuery.isLoading ? (
+            <div className="py-12 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin" /> Loading holdings…
+            </div>
+          ) : filteredHoldings.length === 0 ? (
+            <div className="rounded-xl border border-[#1E293B] bg-[#0E1623] p-8 text-center text-xs text-slate-400">
+              No client equity/ETF holdings match this filter.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredHoldings.map((h) => {
+                const hasTerm = h.fixedTermMonths != null || h.fixedTermMaturityDate != null;
+                return (
+                  <div
+                    key={h.id}
+                    data-testid={`admin-holding-lock-row-${h.id}`}
+                    className="rounded-xl border border-[#1E293B] bg-[#0E1623] px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-semibold text-white">{h.symbol}</span>
+                        <span className="font-mono text-xs text-slate-300 tabular-nums">
+                          {Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 4 })} sh
+                        </span>
+                        <HoldingFixedTermBadge holding={h} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-400">
+                        {!scopedUserId && h.userId && (
+                          <span>
+                            Client:{" "}
+                            <button
+                              type="button"
+                              onClick={() => onOpenClient?.(h.userId!)}
+                              className="text-slate-200 hover:text-emerald-300 underline underline-offset-2"
+                            >
+                              {h.userName || `User #${h.userId}`}
+                            </button>
+                            {h.userClientRef && <span className="font-mono text-emerald-300 ml-1">[{h.userClientRef}]</span>}
+                          </span>
+                        )}
+                        {h.accountLabel && <span>Acct: {h.accountLabel}</span>}
+                        {h.fixedTermLabel && <span className="text-slate-300">{h.fixedTermLabel}</span>}
+                        {h.fixedTermApy && <span className="font-mono text-emerald-300">{Number(h.fixedTermApy).toFixed(2)}% APY</span>}
+                      </div>
+                      {h.fixedTermAdminNotes && (
+                        <p className="text-[11px] text-slate-400 italic">Note: {h.fixedTermAdminNotes}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setEditingHoldingTerm(h)}
+                        data-testid={`button-admin-holding-fixed-term-${h.id}`}
+                        className="h-8 text-xs border-[#1E293B] text-slate-200 hover:bg-slate-800 gap-1.5"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        {hasTerm ? "Edit Term" : "Attach Term"}
                       </Button>
                     </div>
                   </div>
@@ -1733,6 +1884,16 @@ export function AdminFixedTermsPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AdminHoldingFixedTermDialog
+        holding={editingHoldingTerm}
+        open={Boolean(editingHoldingTerm)}
+        onOpenChange={(open) => {
+          if (!open) setEditingHoldingTerm(null);
+        }}
+        adminKey={adminKey}
+        onSaved={invalidate}
+      />
     </div>
   );
 }

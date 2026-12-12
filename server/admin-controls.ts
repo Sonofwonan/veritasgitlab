@@ -23,6 +23,12 @@ import {
   resolveEffectiveFeatures,
 } from "@shared/client-controls";
 import { BALANCE_CURRENCIES, accountCurrency, clientBalanceCurrency } from "@shared/balance-currency";
+import {
+  MIN_FIXED_TERM_MONTHS,
+  MAX_FIXED_TERM_MONTHS,
+  addMonthsUtc,
+  formatTermDurationLabel,
+} from "@shared/fixed-terms";
 import { fetchLiveFxRate } from "./market/live-market";
 import { enrollAccountMaintenanceIfConfigured } from "./fees/routes";
 import {
@@ -2030,6 +2036,15 @@ export function registerAdminControlRoutes(
         `SELECT i.id, i.account_id AS "accountId", i.symbol, i.shares::text AS shares,
                 i.purchase_price::text AS "purchasePrice",
                 COALESCE(i.current_price, i.purchase_price)::text AS "currentPrice",
+                i.fixed_term_product_id AS "fixedTermProductId",
+                i.fixed_term_label AS "fixedTermLabel",
+                i.fixed_term_months AS "fixedTermMonths",
+                i.fixed_term_apy::text AS "fixedTermApy",
+                i.fixed_term_start_date AS "fixedTermStartDate",
+                i.fixed_term_maturity_date AS "fixedTermMaturityDate",
+                COALESCE(i.fixed_term_locked, FALSE) AS "fixedTermLocked",
+                i.fixed_term_admin_notes AS "fixedTermAdminNotes",
+                i.fixed_term_agreed_at AS "fixedTermAgreedAt",
                 i.created_at AS "createdAt",
                 COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "accountLabel",
                 a.user_id AS "userId",
@@ -2056,12 +2071,27 @@ export function registerAdminControlRoutes(
           shares: z.coerce.number().positive(),
           purchasePrice: z.coerce.number().positive(),
           currentPrice: z.coerce.number().positive().optional(),
+          fixedTermProductId: z.coerce.number().int().positive().nullable().optional(),
+          fixedTermLabel: z.string().trim().min(2).max(120).optional(),
+          fixedTermMonths: z.coerce.number().int().min(MIN_FIXED_TERM_MONTHS).max(MAX_FIXED_TERM_MONTHS).optional(),
+          fixedTermApy: z.union([z.string(), z.number(), z.null()]).optional(),
+          fixedTermStartDate: z.string().optional(),
+          fixedTermMaturityDate: z.string().optional(),
+          fixedTermLocked: z.boolean().optional(),
+          fixedTermAdminNotes: z.string().max(1000).nullable().optional(),
         })
         .strict()
         .parse(req.body);
 
       const currentPrice = input.currentPrice ?? input.purchasePrice;
       if (!hasDatabaseConfig) {
+        const startDt = input.fixedTermStartDate ? new Date(input.fixedTermStartDate) : new Date();
+        const termMonths = input.fixedTermMonths ?? null;
+        const matDt = input.fixedTermMaturityDate
+          ? new Date(input.fixedTermMaturityDate)
+          : termMonths != null
+            ? addMonthsUtc(startDt, termMonths)
+            : null;
         const created = {
           id: memoryFallbackInvestmentNextId++,
           accountId,
@@ -2069,6 +2099,16 @@ export function registerAdminControlRoutes(
           shares: String(input.shares),
           purchasePrice: String(input.purchasePrice),
           currentPrice: String(currentPrice),
+          fixedTermProductId: input.fixedTermProductId ?? null,
+          fixedTermLabel:
+            input.fixedTermLabel ?? (termMonths != null ? `${formatTermDurationLabel(termMonths)} Fixed Term` : null),
+          fixedTermMonths: termMonths,
+          fixedTermApy: input.fixedTermApy != null ? Number(input.fixedTermApy).toFixed(2) : null,
+          fixedTermStartDate: termMonths != null ? startDt.toISOString() : null,
+          fixedTermMaturityDate: matDt ? matDt.toISOString() : null,
+          fixedTermLocked: input.fixedTermLocked ?? termMonths != null,
+          fixedTermAdminNotes: input.fixedTermAdminNotes ?? null,
+          fixedTermAgreedAt: termMonths != null ? new Date().toISOString() : null,
           createdAt: new Date().toISOString(),
         };
         memoryInvestmentsFallback.set(created.id, created);
@@ -2078,6 +2118,22 @@ export function registerAdminControlRoutes(
       const [account] = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, accountId));
       if (!account) return res.status(404).json({ message: "Target account not found" });
 
+      let productRow: any = null;
+      if (input.fixedTermProductId) {
+        const { rows: prodRows } = await pool.query(`SELECT * FROM fixed_term_products WHERE id = $1`, [input.fixedTermProductId]);
+        productRow = prodRows[0] ?? null;
+      }
+
+      const resolvedMonths = input.fixedTermMonths ?? (productRow ? Number(productRow.term_months) : null);
+      const hasTerm = resolvedMonths != null;
+      const startDt = hasTerm ? (input.fixedTermStartDate ? new Date(input.fixedTermStartDate) : new Date()) : null;
+      const matDt =
+        hasTerm && startDt
+          ? input.fixedTermMaturityDate
+            ? new Date(input.fixedTermMaturityDate)
+            : addMonthsUtc(startDt, resolvedMonths!)
+          : null;
+
       const [created] = await db
         .insert(investments)
         .values({
@@ -2086,6 +2142,27 @@ export function registerAdminControlRoutes(
           shares: String(input.shares),
           purchasePrice: String(input.purchasePrice),
           currentPrice: String(currentPrice),
+          ...(hasTerm
+            ? {
+                fixedTermProductId: input.fixedTermProductId ?? null,
+                fixedTermLabel:
+                  input.fixedTermLabel ??
+                  productRow?.name ??
+                  `${formatTermDurationLabel(resolvedMonths!)} Fixed Term`,
+                fixedTermMonths: resolvedMonths,
+                fixedTermApy:
+                  input.fixedTermApy !== undefined && input.fixedTermApy !== null && String(input.fixedTermApy).trim() !== ""
+                    ? Number(input.fixedTermApy).toFixed(2)
+                    : productRow?.apy_percent != null
+                      ? String(productRow.apy_percent)
+                      : null,
+                fixedTermStartDate: startDt,
+                fixedTermMaturityDate: matDt,
+                fixedTermLocked: input.fixedTermLocked ?? true,
+                fixedTermAdminNotes: input.fixedTermAdminNotes ?? null,
+                fixedTermAgreedAt: new Date(),
+              }
+            : {}),
         })
         .returning();
       return res.status(201).json({ ok: true, investment: created });

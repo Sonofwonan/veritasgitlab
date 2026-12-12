@@ -117,6 +117,8 @@ export const api = {
         accountId: z.number(),
         symbol: z.string(),
         amount: z.string(),
+        fixedTermProductId: z.coerce.number().int().positive().optional(),
+        agreedToFixedTerm: z.boolean().optional(),
       }),
       responses: {
         201: z.custom<typeof investments.$inferSelect>(),
@@ -131,6 +133,7 @@ export const api = {
         accountId: z.number(),
         symbol: z.string(),
         shares: z.string(),
+        investmentId: z.coerce.number().int().positive().optional(),
       }),
       responses: {
         201: z.custom<typeof investments.$inferSelect>(),

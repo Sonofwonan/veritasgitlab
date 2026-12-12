@@ -103,7 +103,13 @@ export function useInvestments() {
 export function useBuyInvestment() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (data: { accountId: number; symbol: string; amount: string }) => {
+    mutationFn: async (data: {
+      accountId: number;
+      symbol: string;
+      amount: string;
+      fixedTermProductId?: number;
+      agreedToFixedTerm?: boolean;
+    }) => {
       const res = await apiRequest(api.investments.buy.method, api.investments.buy.path, data);
       return api.investments.buy.responses[201].parse(await res.json());
     },
@@ -117,7 +123,7 @@ export function useBuyInvestment() {
 export function useSellInvestment() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (data: { accountId: number; symbol: string; shares: string }) => {
+    mutationFn: async (data: { accountId: number; symbol: string; shares: string; investmentId?: number }) => {
       const res = await apiRequest(api.investments.sell.method, api.investments.sell.path, data);
       return api.investments.sell.responses[201].parse(await res.json());
     },

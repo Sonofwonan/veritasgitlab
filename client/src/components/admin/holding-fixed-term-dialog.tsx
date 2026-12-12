@@ -1,0 +1,375 @@
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  MAX_FIXED_TERM_MONTHS,
+  MIN_FIXED_TERM_MONTHS,
+  addMonthsUtc,
+  formatCompactRemainingCountdown,
+  formatCompactTermShort,
+  type FixedTermProduct,
+} from "@shared/fixed-terms";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/hooks/use-toast";
+import { Lock, Unlock } from "lucide-react";
+import { adminFetch, StatusLabel } from "./admin-status";
+
+export type HoldingFixedTermTarget = {
+  id: number;
+  symbol: string;
+  shares: string | number;
+  accountLabel?: string;
+  userId?: number;
+  userName?: string;
+  fixedTermProductId?: number | null;
+  fixedTermLabel?: string | null;
+  fixedTermMonths?: number | null;
+  fixedTermApy?: string | null;
+  fixedTermStartDate?: string | Date | null;
+  fixedTermMaturityDate?: string | Date | null;
+  fixedTermLocked?: boolean | null;
+  fixedTermAdminNotes?: string | null;
+};
+
+function toIsoDateInput(dt?: string | Date | null, fallbackNow = false): string {
+  if (!dt) return fallbackNow ? new Date().toISOString().slice(0, 10) : "";
+  const parsed = new Date(dt);
+  if (Number.isNaN(parsed.getTime())) return fallbackNow ? new Date().toISOString().slice(0, 10) : "";
+  return parsed.toISOString().slice(0, 10);
+}
+
+export function HoldingFixedTermBadge({ holding }: { holding: HoldingFixedTermTarget }) {
+  const hasTerm = Boolean(holding.fixedTermMonths != null || holding.fixedTermMaturityDate);
+  if (!hasTerm) {
+    return <span className="font-mono text-[11px] text-slate-500">No fixed term</span>;
+  }
+  const countdown = formatCompactRemainingCountdown(holding.fixedTermMaturityDate);
+  const shortTerm = holding.fixedTermMonths != null ? formatCompactTermShort(holding.fixedTermMonths) : "Term";
+  const isLocked = Boolean(holding.fixedTermLocked && !countdown.isMatured);
+  return (
+    <div className="inline-flex flex-wrap items-center gap-1.5">
+      <StatusLabel tone={isLocked ? "amber" : countdown.isMatured ? "emerald" : "neutral"}>
+        {isLocked ? <Lock className="w-2.5 h-2.5 mr-1 inline" /> : <Unlock className="w-2.5 h-2.5 mr-1 inline" />}
+        {shortTerm} · {countdown.maturityShort}
+      </StatusLabel>
+      <span className="font-mono text-[11px] text-slate-400 tabular-nums">{countdown.compact}</span>
+    </div>
+  );
+}
+
+export function AdminHoldingFixedTermDialog({
+  holding,
+  open,
+  onOpenChange,
+  adminKey,
+  onSaved,
+}: {
+  holding: HoldingFixedTermTarget | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  adminKey: string;
+  onSaved?: () => void;
+}) {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+
+  const productsQuery = useQuery<FixedTermProduct[]>({
+    queryKey: ["/api/admin/fixed-terms/products"],
+    queryFn: async () => {
+      const res = await adminFetch("/api/admin/fixed-terms/products", adminKey);
+      if (!res.ok) return [];
+      return res.json();
+    },
+    enabled: open,
+  });
+
+  const products = useMemo(
+    () => (productsQuery.data ?? []).slice().sort((a, b) => a.termMonths - b.termMonths),
+    [productsQuery.data],
+  );
+
+  const [selectedPreset, setSelectedPreset] = useState<string>("custom");
+  const [label, setLabel] = useState("24M Fixed-Term Custody");
+  const [termMonths, setTermMonths] = useState("24");
+  const [apy, setApy] = useState("6.50");
+  const [startDate, setStartDate] = useState(toIsoDateInput(null, true));
+  const [maturityDate, setMaturityDate] = useState("");
+  const [locked, setLocked] = useState(true);
+  const [notes, setNotes] = useState("");
+  const [notifyClient, setNotifyClient] = useState(true);
+
+  useEffect(() => {
+    if (!open || !holding) return;
+    const hasExisting = holding.fixedTermMonths != null || holding.fixedTermMaturityDate != null;
+    const initMonths = holding.fixedTermMonths ?? 12;
+    const initStart = toIsoDateInput(holding.fixedTermStartDate, true);
+    const initMat = holding.fixedTermMaturityDate
+      ? toIsoDateInput(holding.fixedTermMaturityDate)
+      : toIsoDateInput(addMonthsUtc(new Date(initStart), initMonths));
+
+    setSelectedPreset(holding.fixedTermProductId ? String(holding.fixedTermProductId) : "custom");
+    setLabel(holding.fixedTermLabel || `${formatCompactTermShort(initMonths)} Fixed Term`);
+    setTermMonths(String(initMonths));
+    setApy(holding.fixedTermApy != null ? String(holding.fixedTermApy) : "");
+    setStartDate(initStart);
+    setMaturityDate(initMat);
+    setLocked(hasExisting ? Boolean(holding.fixedTermLocked) : true);
+    setNotes(holding.fixedTermAdminNotes || "");
+    setNotifyClient(true);
+  }, [open, holding]);
+
+  const handleSelectPreset = (val: string) => {
+    setSelectedPreset(val);
+    if (val === "custom") return;
+    const prod = products.find((p) => String(p.id) === val);
+    if (!prod) return;
+    setLabel(prod.name);
+    setTermMonths(String(prod.termMonths));
+    setApy(Number(prod.apyPercent).toFixed(2));
+    const baseStart = startDate ? new Date(startDate) : new Date();
+    if (!Number.isNaN(baseStart.getTime())) {
+      setMaturityDate(toIsoDateInput(addMonthsUtc(baseStart, prod.termMonths)));
+    }
+  };
+
+  const recalcMaturity = (nextStart: string, nextMonths: string) => {
+    const m = Number(nextMonths);
+    const s = new Date(nextStart);
+    if (Number.isFinite(m) && m >= MIN_FIXED_TERM_MONTHS && !Number.isNaN(s.getTime())) {
+      setMaturityDate(toIsoDateInput(addMonthsUtc(s, m)));
+    }
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: async (clearFixedTerm: boolean) => {
+      if (!holding) return;
+      const body = clearFixedTerm
+        ? { clearFixedTerm: true, notifyClient }
+        : {
+            fixedTermProductId: selectedPreset !== "custom" ? Number(selectedPreset) : null,
+            fixedTermLabel: label.trim() || `${termMonths}M Fixed Term`,
+            fixedTermMonths: Number(termMonths),
+            fixedTermApy: apy.trim() === "" ? null : Number(apy),
+            fixedTermStartDate: startDate ? new Date(`${startDate}T00:00:00.000Z`).toISOString() : undefined,
+            fixedTermMaturityDate: maturityDate ? new Date(`${maturityDate}T00:00:00.000Z`).toISOString() : undefined,
+            fixedTermLocked: locked,
+            fixedTermAdminNotes: notes.trim() || null,
+            notifyClient,
+          };
+      const res = await adminFetch(`/api/admin/investments/${holding.id}/fixed-term`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.message || "Failed to update holding fixed term");
+      return json;
+    },
+    onSuccess: (_data, clearFixedTerm) => {
+      qc.invalidateQueries({ queryKey: ["/api/admin/investments"] });
+      if (holding?.userId) {
+        qc.invalidateQueries({ queryKey: ["/api/admin/users", holding.userId, "details"] });
+      }
+      qc.invalidateQueries({ queryKey: ["/api/investments"] });
+      onSaved?.();
+      onOpenChange(false);
+      toast({
+        title: clearFixedTerm ? "Fixed-term lock removed" : "Holding fixed term updated",
+        description: clearFixedTerm
+          ? `${holding?.symbol} is now standard liquid custody.`
+          : `${holding?.symbol} set to ${formatCompactTermShort(Number(termMonths))} (maturity ${maturityDate}).`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "Update failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const monthsNum = Number(termMonths);
+  const monthsValid =
+    Number.isInteger(monthsNum) && monthsNum >= MIN_FIXED_TERM_MONTHS && monthsNum <= MAX_FIXED_TERM_MONTHS;
+  const hasExistingTerm = Boolean(holding?.fixedTermMonths != null || holding?.fixedTermMaturityDate != null);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="bg-[#0E1623] border-slate-800 text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto"
+        data-testid="dialog-admin-holding-fixed-term"
+      >
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold flex items-center gap-2">
+            <Lock className="w-4 h-4 text-emerald-400" />
+            Manage Holding Fixed Term · {holding?.symbol}
+          </DialogTitle>
+          <DialogDescription className="text-xs text-slate-400">
+            Attach, modify, lock, or remove fixed-term custody schedules (&ge; {MIN_FIXED_TERM_MONTHS} months) on{" "}
+            {holding ? `${Number(holding.shares).toFixed(4)} shares` : "this holding"}
+            {holding?.accountLabel ? ` (${holding.accountLabel})` : ""}. Only administrators can modify attached fixed terms.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3.5 text-xs py-1">
+          <div className="space-y-1.5">
+            <Label className="text-xs text-slate-300">Apply Fixed-Term Offering Preset</Label>
+            <Select value={selectedPreset} onValueChange={handleSelectPreset}>
+              <SelectTrigger className="h-9 bg-slate-900 border-slate-700 text-white text-xs">
+                <SelectValue placeholder="Choose offering or custom" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="custom">Custom Duration (&ge; 7M)</SelectItem>
+                {products.map((p) => (
+                  <SelectItem key={p.id} value={String(p.id)}>
+                    {formatCompactTermShort(p.termMonths)} ({p.termMonths}M) · {Number(p.apyPercent).toFixed(2)}% — {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2 space-y-1">
+              <Label className="text-xs text-slate-300">Schedule Label</Label>
+              <Input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="e.g. 24M Institutional Custody Lock"
+                className="h-9 bg-slate-900 border-slate-700 text-white text-xs"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs text-slate-300">Duration (Months, min 7)</Label>
+              <Input
+                type="number"
+                min={MIN_FIXED_TERM_MONTHS}
+                max={MAX_FIXED_TERM_MONTHS}
+                value={termMonths}
+                onChange={(e) => {
+                  setTermMonths(e.target.value);
+                  setSelectedPreset("custom");
+                  recalcMaturity(startDate, e.target.value);
+                }}
+                className="h-9 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+              />
+              {!monthsValid && (
+                <p className="text-[11px] text-rose-400">
+                  Must be an integer between {MIN_FIXED_TERM_MONTHS} and {MAX_FIXED_TERM_MONTHS} months.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs text-slate-300">Reference APY % (optional)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                value={apy}
+                onChange={(e) => setApy(e.target.value)}
+                placeholder="e.g. 6.50"
+                className="h-9 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs text-slate-300">Start Date</Label>
+              <Input
+                type="date"
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  recalcMaturity(e.target.value, termMonths);
+                }}
+                className="h-9 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs text-slate-300">Maturity Date</Label>
+              <Input
+                type="date"
+                value={maturityDate}
+                onChange={(e) => setMaturityDate(e.target.value)}
+                className="h-9 bg-slate-900 border-slate-700 text-white text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-md border border-slate-800 bg-slate-900/60 px-3 py-2.5">
+            <div>
+              <p className="font-medium text-white">Enforce Custody Lock</p>
+              <p className="text-[11px] text-slate-400">Blocks client self-service share sales until maturity date.</p>
+            </div>
+            <Switch checked={locked} onCheckedChange={setLocked} data-testid="switch-holding-fixed-term-lock" />
+          </div>
+
+          <div className="space-y-1">
+            <Label className="text-xs text-slate-300">Advisor / Admin Notes (visible in client &apos;ⓘ&apos; highlight)</Label>
+            <Textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional custody terms or advisor notes..."
+              className="bg-slate-900 border-slate-700 text-white text-xs resize-none"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer text-slate-300">
+            <Checkbox checked={notifyClient} onCheckedChange={(c) => setNotifyClient(Boolean(c))} />
+            <span>Send notification alert to client about updated holding term</span>
+          </label>
+        </div>
+
+        <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-between gap-2 pt-2">
+          <div>
+            {hasExistingTerm && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saveMutation.isPending}
+                onClick={() => saveMutation.mutate(true)}
+                data-testid="button-clear-holding-fixed-term"
+                className="border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs"
+              >
+                Remove Fixed Term
+              </Button>
+            )}
+          </div>
+          <div className="flex items-center gap-2 justify-end">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              className="border-slate-700 text-slate-300 text-xs"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!monthsValid || !maturityDate || saveMutation.isPending}
+              onClick={() => saveMutation.mutate(false)}
+              data-testid="button-save-holding-fixed-term"
+              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+            >
+              {saveMutation.isPending ? "Saving…" : "Save Fixed Term"}
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

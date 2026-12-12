@@ -1,7 +1,7 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { createHash, randomBytes } from "crypto";
-import { storage } from "./storage";
+import { storage, type HoldingFixedTermLock } from "./storage";
 import { setupAuth } from "./auth";
 import { api, errorSchemas, insertPayeeSchema } from "@shared/routes";
 import { z } from "zod";
@@ -109,9 +109,12 @@ import { clearUserSessionArtifacts, purgeAllExpiredSessionArtifacts } from "./se
 import { registerAddressLookupRoutes } from "./address-lookup";
 import {
   ensureFixedTermTables,
+  getFixedTermProductById,
   listClientFixedTermPositions,
+  listFixedTermProducts,
   registerFixedTermRoutes,
 } from "./fixed-terms";
+import { MIN_FIXED_TERM_MONTHS, addMonthsUtc } from "@shared/fixed-terms";
 
 // Twilio Notification Setup (SMS/WhatsApp)
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -1231,7 +1234,13 @@ export async function registerRoutes(
 
   app.post(api.investments.buy.path, requireAuth, requireActivatedClient, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
-      const { accountId, symbol, amount: rawAmount } = api.investments.buy.input.parse(req.body);
+      const {
+        accountId,
+        symbol,
+        amount: rawAmount,
+        fixedTermProductId,
+        agreedToFixedTerm,
+      } = api.investments.buy.input.parse(req.body);
       const buyAmtCheck = validatePositiveAmount(rawAmount, { label: "Order amount" });
       if (!buyAmtCheck.valid) {
         return res.status(400).json({ message: buyAmtCheck.message });
@@ -1260,8 +1269,50 @@ export async function registerRoutes(
           message: `Order amount exceeds your permitted per-trade limit of ${controls.effective.maxTradeAmount.toLocaleString()}.`,
         });
       }
-      const normalizedSymbol = symbol.trim().toUpperCase();
+
       const targetCurrency = accountCurrency(account, user);
+      let fixedTermLock: HoldingFixedTermLock | undefined;
+      if (fixedTermProductId != null) {
+        const product = await getFixedTermProductById(pool, fixedTermProductId);
+        if (!product || !product.isActive) {
+          return res.status(400).json({ message: "Selected fixed-term duration is currently unavailable." });
+        }
+        if (product.termMonths < MIN_FIXED_TERM_MONTHS) {
+          return res.status(400).json({
+            message: `Fixed term must be at least ${MIN_FIXED_TERM_MONTHS} months.`,
+          });
+        }
+        if (product.currency !== "MULTI" && product.currency !== targetCurrency) {
+          return res.status(400).json({
+            message: `Selected fixed-term requires a ${product.currency} account (selected account is ${targetCurrency}).`,
+          });
+        }
+        if (agreedToFixedTerm !== true) {
+          return res.status(400).json({
+            message: "Please confirm acceptance of the fixed-term maturity schedule before placing this investment.",
+          });
+        }
+        const now = new Date();
+        fixedTermLock = {
+          fixedTermProductId: product.id,
+          fixedTermLabel: product.name,
+          fixedTermMonths: product.termMonths,
+          fixedTermApy: product.apyPercent,
+          fixedTermStartDate: now,
+          fixedTermMaturityDate: addMonthsUtc(now, product.termMonths),
+          fixedTermLocked: true,
+          fixedTermAgreedAt: now,
+        };
+      } else if (controls.effective.canViewFixedTerms) {
+        const activeProducts = await listFixedTermProducts(pool, { includeInactive: false });
+        if (activeProducts.length > 0) {
+          return res.status(400).json({
+            message: "Please select your preferred fixed-term duration and accept the lock-up terms to start this investment.",
+          });
+        }
+      }
+
+      const normalizedSymbol = symbol.trim().toUpperCase();
       const liveQuote = await fetchLiveQuote(normalizedSymbol);
       let liveConvertedPrice: number | null = null;
       if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
@@ -1281,7 +1332,7 @@ export async function registerRoutes(
       if (!executionPrice || !Number.isFinite(executionPrice) || executionPrice <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
-      const investment = await storage.buyAsset(accountId, normalizedSymbol, amount, executionPrice);
+      const investment = await storage.buyAsset(accountId, normalizedSymbol, amount, executionPrice, fixedTermLock);
       await audit(pool, userId, "investment_order_executed", {
         req,
         category: "money_movement",
@@ -1296,17 +1347,19 @@ export async function registerRoutes(
           currency: targetCurrency,
           source: liveConvertedPrice ? "yahoo-finance" : "reference",
           accountId,
+          fixedTermProductId: fixedTermLock?.fixedTermProductId ?? null,
+          fixedTermMonths: fixedTermLock?.fixedTermMonths ?? null,
         },
       });
       res.status(201).json(investment);
     } catch (err: any) {
-      res.status(400).json({ message: err.message || "Buy failed" });
+      res.status(err?.status || 400).json({ message: err.message || "Buy failed" });
     }
   });
 
   app.post(api.investments.sell.path, requireAuth, requireActivatedClient, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
-      const { accountId, symbol, shares } = api.investments.sell.input.parse(req.body);
+      const { accountId, symbol, shares, investmentId } = api.investments.sell.input.parse(req.body);
       const user = req.user as User;
       const userId = user.id;
       // Verify ownership & account trading lock
@@ -1343,7 +1396,9 @@ export async function registerRoutes(
         refConvertedSellPrice = fxConverted ? Number((quote.price * fxConverted.rate).toFixed(4)) : quote.price;
       }
       const existingHoldings = await storage.getInvestments(accountId);
-      const existing = existingHoldings.find((h) => h.symbol.toUpperCase() === normalizedSymbol);
+      const existing =
+        (investmentId ? existingHoldings.find((h) => h.id === investmentId) : null) ??
+        existingHoldings.find((h) => h.symbol.toUpperCase() === normalizedSymbol);
       const price = liveConvertedPrice ?? refConvertedSellPrice ?? (existing ? Number(existing.currentPrice || existing.purchasePrice) : 0);
       if (!Number.isFinite(price) || price <= 0) {
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
@@ -1354,18 +1409,18 @@ export async function registerRoutes(
           message: `Sale proceeds exceed your permitted per-trade limit of ${controls.effective.maxTradeAmount.toLocaleString()}.`,
         });
       }
-      const investment = await storage.sellAsset(accountId, normalizedSymbol, shares, price);
+      const investment = await storage.sellAsset(accountId, normalizedSymbol, shares, price, { investmentId });
       await audit(pool, userId, "investment_order_executed", {
         req,
         category: "money_movement",
         actorType: "client",
         actorLabel: user.clientRef || user.name,
         targetClientRef: user.clientRef ?? null,
-        metadata: { side: "sell", symbol: normalizedSymbol, shares, price, currency: targetCurrency, accountId },
+        metadata: { side: "sell", symbol: normalizedSymbol, shares, price, currency: targetCurrency, accountId, investmentId: investmentId ?? null },
       });
       res.json(investment);
     } catch (err: any) {
-      res.status(400).json({ message: err.message || "Sell failed" });
+      res.status(err?.status || 400).json({ message: err.message || "Sell failed" });
     }
   });
 

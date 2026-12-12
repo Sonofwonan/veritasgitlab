@@ -1131,7 +1131,7 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(oembed.description.includes("global private bank"));
   });
 
-  it("renders dashboard Alerts & Inbox button with combined unread count and hides it when inbox access is disabled", () => {
+  it("renders top-bar notifications icon without cluttering dashboard with Alerts & Inbox and hides nav actions when disabled", () => {
     const accounts = [{ id: 51, accountType: "Brokerage Account", balance: "12000.00" }];
     const base = [
       ...dashboardData(accounts),
@@ -1166,9 +1166,9 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
       },
     ];
     const dashHtml = render(DashboardPage, {}, base);
-    assert(dashHtml.includes('data-testid="button-dashboard-notifications"'));
+    assert(!dashHtml.includes('data-testid="button-dashboard-notifications"'));
+    assert(!dashHtml.includes('data-testid="dashboard-quick-fixed-terms"'));
     assert(dashHtml.includes('data-testid="topbar-notifications-button"'));
-    assert.equal(displayedValue(dashHtml, "dashboard-notifications-unread-count"), "3");
     assert(dashHtml.includes('data-testid="floating-chat-button"'));
     assert.equal(displayedValue(dashHtml, "floating-chat-unread-count"), "1");
 

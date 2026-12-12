@@ -280,6 +280,16 @@ export async function ensureFixedTermTables(pool: Pool): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS fixed_term_positions_user_idx ON fixed_term_positions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS fixed_term_positions_status_idx ON fixed_term_positions(status, maturity_date);
+
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_product_id INTEGER;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_label TEXT;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_months INTEGER;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_apy NUMERIC;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_start_date TIMESTAMPTZ;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_maturity_date TIMESTAMPTZ;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_locked BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_admin_notes TEXT;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS fixed_term_agreed_at TIMESTAMPTZ;
   `);
 
   const { rows: countRows } = await pool.query(`SELECT COUNT(*)::int AS count FROM fixed_term_products`);
@@ -332,6 +342,18 @@ export async function listFixedTermProducts(
     `SELECT * FROM fixed_term_products ${where} ORDER BY sort_order ASC, term_months ASC, id ASC`,
   );
   return rows.map(mapProductRow);
+}
+
+export async function getFixedTermProductById(
+  pool: Pool,
+  productId: number,
+): Promise<FixedTermProduct | null> {
+  if (!hasDatabaseConfig) {
+    seedMemoryFixedTermProducts();
+    return memoryProducts.get(productId) ?? null;
+  }
+  const { rows } = await pool.query(`SELECT * FROM fixed_term_products WHERE id = $1`, [productId]);
+  return rows[0] ? mapProductRow(rows[0]) : null;
 }
 
 export async function listClientFixedTermPositions(pool: Pool, userId: number): Promise<FixedTermPosition[]> {
@@ -2141,6 +2163,247 @@ export function registerFixedTermRoutes(
       res.json({ ok: true, refunded });
     } catch (err: any) {
       res.status(err?.status || 500).json({ message: err?.message || "Failed to delete position." });
+    }
+  });
+
+  app.patch("/api/admin/investments/:id/fixed-term", requireAdmin, async (req, res) => {
+    try {
+      const investmentId = z.coerce.number().int().positive().parse(req.params.id);
+      const actor = staffLabel(req);
+      const bodySchema = z.object({
+        clearFixedTerm: z.boolean().optional().default(false),
+        fixedTermProductId: z.coerce.number().int().positive().nullable().optional(),
+        fixedTermLabel: z.string().trim().min(2).max(120).optional(),
+        fixedTermMonths: z.coerce
+          .number()
+          .int()
+          .min(MIN_FIXED_TERM_MONTHS, `Fixed term must be at least ${MIN_FIXED_TERM_MONTHS} months.`)
+          .max(MAX_FIXED_TERM_MONTHS)
+          .optional(),
+        fixedTermApy: z.union([z.string(), z.number(), z.null()]).optional(),
+        fixedTermStartDate: z.string().optional(),
+        fixedTermMaturityDate: z.string().optional(),
+        recalculateMaturityFromTerm: z.boolean().optional().default(false),
+        fixedTermLocked: z.boolean().optional(),
+        fixedTermAdminNotes: z.string().max(1000).nullable().optional(),
+        notifyClient: z.boolean().optional().default(false),
+      });
+      const input = bodySchema.parse(req.body || {});
+
+      if (!hasDatabaseConfig) {
+        return res.status(501).json({ message: "Holding fixed-term persistence requires database configuration." });
+      }
+
+      const { rows: invRows } = await pool.query(
+        `SELECT i.*, a.user_id, COALESCE(NULLIF(a.display_name, ''), a.account_type) AS account_label
+         FROM investments i
+         JOIN accounts a ON a.id = i.account_id
+         WHERE i.id = $1`,
+        [investmentId],
+      );
+      if (invRows.length === 0) {
+        return res.status(404).json({ message: "Investment holding not found." });
+      }
+      const existing = invRows[0];
+      const targetUserId = Number(existing.user_id);
+
+      let updatedRow: any;
+      if (input.clearFixedTerm) {
+        const { rows } = await pool.query(
+          `UPDATE investments
+           SET fixed_term_product_id = NULL,
+               fixed_term_label = NULL,
+               fixed_term_months = NULL,
+               fixed_term_apy = NULL,
+               fixed_term_start_date = NULL,
+               fixed_term_maturity_date = NULL,
+               fixed_term_locked = FALSE,
+               fixed_term_admin_notes = $1,
+               fixed_term_agreed_at = NULL
+           WHERE id = $2
+           RETURNING *`,
+          [input.fixedTermAdminNotes !== undefined ? input.fixedTermAdminNotes : null, investmentId],
+        );
+        updatedRow = rows[0];
+      } else {
+        const product = input.fixedTermProductId
+          ? await getFixedTermProductById(pool, input.fixedTermProductId)
+          : null;
+        if (input.fixedTermProductId && !product) {
+          return res.status(404).json({ message: "Selected fixed-term offering not found." });
+        }
+
+        const resolvedMonths =
+          input.fixedTermMonths ??
+          product?.termMonths ??
+          (existing.fixed_term_months != null ? Number(existing.fixed_term_months) : null);
+
+        if (resolvedMonths == null || resolvedMonths < MIN_FIXED_TERM_MONTHS) {
+          return res.status(400).json({
+            message: `Please specify a fixed term of at least ${MIN_FIXED_TERM_MONTHS} months or select a fixed-term offering.`,
+          });
+        }
+
+        const resolvedLabel =
+          input.fixedTermLabel ??
+          product?.name ??
+          existing.fixed_term_label ??
+          `${formatTermDurationLabel(resolvedMonths)} Fixed Term`;
+
+        let resolvedApy: string | null =
+          existing.fixed_term_apy != null ? String(existing.fixed_term_apy) : null;
+        if (input.fixedTermApy !== undefined) {
+          resolvedApy =
+            input.fixedTermApy === null || String(input.fixedTermApy).trim() === ""
+              ? null
+              : Number(input.fixedTermApy).toFixed(2);
+        } else if (product) {
+          resolvedApy = product.apyPercent;
+        }
+
+        const startDt = input.fixedTermStartDate
+          ? new Date(input.fixedTermStartDate)
+          : existing.fixed_term_start_date
+            ? new Date(existing.fixed_term_start_date)
+            : new Date();
+        if (Number.isNaN(startDt.getTime())) {
+          return res.status(400).json({ message: "Invalid fixed-term start date." });
+        }
+
+        let maturityDt: Date;
+        if (input.fixedTermMaturityDate) {
+          maturityDt = new Date(input.fixedTermMaturityDate);
+          if (Number.isNaN(maturityDt.getTime())) {
+            return res.status(400).json({ message: "Invalid fixed-term maturity date." });
+          }
+        } else if (
+          input.recalculateMaturityFromTerm ||
+          !existing.fixed_term_maturity_date ||
+          input.fixedTermMonths !== undefined ||
+          input.fixedTermProductId !== undefined ||
+          input.fixedTermStartDate !== undefined
+        ) {
+          maturityDt = addMonthsUtc(startDt, resolvedMonths);
+        } else {
+          maturityDt = new Date(existing.fixed_term_maturity_date);
+        }
+
+        const resolvedLocked =
+          input.fixedTermLocked !== undefined
+            ? input.fixedTermLocked
+            : existing.fixed_term_months == null
+              ? true
+              : Boolean(existing.fixed_term_locked);
+
+        const resolvedProductId =
+          input.fixedTermProductId !== undefined
+            ? input.fixedTermProductId
+            : existing.fixed_term_product_id != null
+              ? Number(existing.fixed_term_product_id)
+              : null;
+
+        const resolvedNotes =
+          input.fixedTermAdminNotes !== undefined
+            ? input.fixedTermAdminNotes
+            : existing.fixed_term_admin_notes ?? null;
+
+        const { rows } = await pool.query(
+          `UPDATE investments
+           SET fixed_term_product_id = $1,
+               fixed_term_label = $2,
+               fixed_term_months = $3,
+               fixed_term_apy = $4,
+               fixed_term_start_date = $5,
+               fixed_term_maturity_date = $6,
+               fixed_term_locked = $7,
+               fixed_term_admin_notes = $8,
+               fixed_term_agreed_at = COALESCE(fixed_term_agreed_at, NOW())
+           WHERE id = $9
+           RETURNING *`,
+          [
+            resolvedProductId,
+            resolvedLabel,
+            resolvedMonths,
+            resolvedApy,
+            startDt,
+            maturityDt,
+            resolvedLocked,
+            resolvedNotes,
+            investmentId,
+          ],
+        );
+        updatedRow = rows[0];
+      }
+
+      await recordComplianceAudit({
+        req,
+        targetUserId,
+        actorType: "admin",
+        actorLabel: actor,
+        action: input.clearFixedTerm ? "admin_holding_fixed_term_cleared" : "admin_holding_fixed_term_updated",
+        category: "admin_control",
+        outcome: "success",
+        metadata: {
+          investmentId,
+          symbol: existing.symbol,
+          fixedTermMonths: updatedRow.fixed_term_months ?? null,
+          fixedTermLocked: Boolean(updatedRow.fixed_term_locked),
+          fixedTermMaturityDate: updatedRow.fixed_term_maturity_date ?? null,
+        },
+      });
+
+      if (input.notifyClient) {
+        const { rows: uRows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [targetUserId]);
+        if (uRows[0]) {
+          const matIso = updatedRow.fixed_term_maturity_date
+            ? new Date(updatedRow.fixed_term_maturity_date).toISOString().slice(0, 10)
+            : null;
+          await dispatchNotificationToClient(pool, uRows[0], {
+            channels: ["in_app", "email"],
+            category: "account",
+            priority: "normal",
+            templateKey: "holding_fixed_term_updated",
+            subject: input.clearFixedTerm
+              ? `Fixed-Term Lock Removed · ${existing.symbol}`
+              : `Fixed-Term Terms Updated · ${existing.symbol}`,
+            body: input.clearFixedTerm
+              ? `Administration has removed the fixed-term custody lock on your ${existing.symbol} holding in ${existing.account_label}.`
+              : `Administration updated the fixed-term schedule on your ${existing.symbol} holding (${updatedRow.fixed_term_label}${matIso ? ` · Maturity ${matIso}` : ""}). Review the updated lock status on your Investments page.`,
+            accountName: existing.account_label,
+            reference: `INV-${investmentId}`,
+            sentByStaffName: actor,
+          }).catch(() => {});
+        }
+      }
+
+      res.json({
+        ok: true,
+        investment: {
+          id: Number(updatedRow.id),
+          accountId: Number(updatedRow.account_id),
+          symbol: String(updatedRow.symbol),
+          shares: String(updatedRow.shares),
+          purchasePrice: String(updatedRow.purchase_price),
+          currentPrice: updatedRow.current_price != null ? String(updatedRow.current_price) : null,
+          fixedTermProductId:
+            updatedRow.fixed_term_product_id != null ? Number(updatedRow.fixed_term_product_id) : null,
+          fixedTermLabel: updatedRow.fixed_term_label ?? null,
+          fixedTermMonths:
+            updatedRow.fixed_term_months != null ? Number(updatedRow.fixed_term_months) : null,
+          fixedTermApy: updatedRow.fixed_term_apy != null ? String(updatedRow.fixed_term_apy) : null,
+          fixedTermStartDate: updatedRow.fixed_term_start_date ?? null,
+          fixedTermMaturityDate: updatedRow.fixed_term_maturity_date ?? null,
+          fixedTermLocked: Boolean(updatedRow.fixed_term_locked),
+          fixedTermAdminNotes: updatedRow.fixed_term_admin_notes ?? null,
+          fixedTermAgreedAt: updatedRow.fixed_term_agreed_at ?? null,
+          createdAt: updatedRow.created_at,
+        },
+      });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid fixed-term update payload." });
+      }
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to update holding fixed term." });
     }
   });
 }

@@ -7,8 +7,11 @@ import {
   FIXED_TERM_CATEGORIES,
   MIN_FIXED_TERM_MONTHS,
   calculateMaturityValue,
+  formatCompactRemainingCountdown,
+  formatCompactTermShort,
 } from "@shared/fixed-terms";
 import { hasDatabaseConfig } from "./db";
+import { isInvestmentFixedTermLocked } from "./storage";
 import {
   registerFixedTermRoutes,
   resetInMemoryFixedTerms,
@@ -385,5 +388,53 @@ describe("Fixed-Term Client Portal & Full Admin Control Lifecycle", () => {
       assert.equal(delRefund.status, 200);
       assert.equal(Number(accounts.get(301).balance), balBeforeIssue);
     });
+  });
+
+  it("formats compact banking fixed-term countdowns and enforces holding maturity locks", () => {
+    assert.equal(formatCompactTermShort(7), "7M");
+    assert.equal(formatCompactTermShort(12), "1Y");
+    assert.equal(formatCompactTermShort(18), "18M");
+    assert.equal(formatCompactTermShort(24), "2Y");
+    assert.equal(formatCompactTermShort(360), "30Y");
+
+    const asOf = new Date("2026-12-12T00:00:00Z");
+    const twoYears = formatCompactRemainingCountdown("2028-12-12T00:00:00Z", asOf);
+    assert.equal(twoYears.isMatured, false);
+    assert.equal(twoYears.maturityShort, "2028-12-12");
+    assert.equal(twoYears.compact, "2Y");
+
+    const sevenMonths = formatCompactRemainingCountdown("2027-07-12T00:00:00Z", asOf);
+    assert.equal(sevenMonths.isMatured, false);
+    assert.equal(sevenMonths.maturityShort, "2027-07-12");
+    assert.equal(sevenMonths.compact, "7M 2D");
+
+    const pastMatured = formatCompactRemainingCountdown("2026-12-10T00:00:00Z", asOf);
+    assert.equal(pastMatured.isMatured, true);
+    assert.equal(pastMatured.compact, "Matured");
+
+    const empty = formatCompactRemainingCountdown(null, asOf);
+    assert.equal(empty.compact, "—");
+
+    assert.equal(
+      isInvestmentFixedTermLocked(
+        { fixedTermLocked: true, fixedTermMaturityDate: new Date("2028-12-12T00:00:00Z") },
+        asOf,
+      ),
+      true,
+    );
+    assert.equal(
+      isInvestmentFixedTermLocked(
+        { fixedTermLocked: true, fixedTermMaturityDate: new Date("2026-12-10T00:00:00Z") },
+        asOf,
+      ),
+      false,
+    );
+    assert.equal(
+      isInvestmentFixedTermLocked(
+        { fixedTermLocked: false, fixedTermMaturityDate: new Date("2028-12-12T00:00:00Z") },
+        asOf,
+      ),
+      false,
+    );
   });
 });

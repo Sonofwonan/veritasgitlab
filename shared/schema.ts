@@ -183,6 +183,15 @@ export const investments = pgTable("investments", {
   shares: numeric("shares").notNull(),
   purchasePrice: numeric("purchase_price").notNull(),
   currentPrice: numeric("current_price"), // For tracking current value
+  fixedTermProductId: integer("fixed_term_product_id"),
+  fixedTermLabel: text("fixed_term_label"),
+  fixedTermMonths: integer("fixed_term_months"),
+  fixedTermApy: numeric("fixed_term_apy"),
+  fixedTermStartDate: timestamp("fixed_term_start_date"),
+  fixedTermMaturityDate: timestamp("fixed_term_maturity_date"),
+  fixedTermLocked: boolean("fixed_term_locked").notNull().default(false),
+  fixedTermAdminNotes: text("fixed_term_admin_notes"),
+  fixedTermAgreedAt: timestamp("fixed_term_agreed_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

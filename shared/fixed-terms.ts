@@ -165,6 +165,62 @@ export function addMonthsUtc(baseDate: Date, months: number): Date {
   return d;
 }
 
+export function formatCompactTermShort(termMonths: number): string {
+  const m = Math.max(1, Math.round(Number(termMonths) || 0));
+  if (m >= 12 && m % 12 === 0) return `${m / 12}Y`;
+  return `${m}M`;
+}
+
+export function formatCompactRemainingCountdown(
+  maturityDateInput: string | Date | null | undefined,
+  asOfDate: Date = new Date(),
+): {
+  isMatured: boolean;
+  totalDays: number;
+  compact: string;
+  maturityShort: string;
+} {
+  if (!maturityDateInput) {
+    return { isMatured: false, totalDays: 0, compact: "—", maturityShort: "—" };
+  }
+  const mat = new Date(maturityDateInput);
+  if (Number.isNaN(mat.getTime())) {
+    return { isMatured: false, totalDays: 0, compact: "—", maturityShort: "—" };
+  }
+  const maturityShort = mat.toISOString().slice(0, 10);
+  const diffMs = mat.getTime() - asOfDate.getTime();
+  if (diffMs <= 0) {
+    return { isMatured: true, totalDays: 0, compact: "Matured", maturityShort };
+  }
+  const totalDays = Math.max(1, Math.ceil(diffMs / 86_400_000));
+  if (totalDays >= 365) {
+    const years = Math.floor(totalDays / 365);
+    const remMonths = Math.floor((totalDays % 365) / 30);
+    return {
+      isMatured: false,
+      totalDays,
+      compact: remMonths > 0 ? `${years}Y ${remMonths}M` : `${years}Y`,
+      maturityShort,
+    };
+  }
+  if (totalDays >= 30) {
+    const months = Math.floor(totalDays / 30);
+    const remDays = totalDays % 30;
+    return {
+      isMatured: false,
+      totalDays,
+      compact: remDays > 0 ? `${months}M ${remDays}D` : `${months}M`,
+      maturityShort,
+    };
+  }
+  return {
+    isMatured: false,
+    totalDays,
+    compact: `${totalDays}D`,
+    maturityShort,
+  };
+}
+
 export function calculateMaturityValue(params: {
   principalAmount: string | number;
   apyPercent: string | number;

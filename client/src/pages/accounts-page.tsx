@@ -14,7 +14,6 @@ import {
   useCreateAccountRequest,
   useAccountTransactions,
 } from "@/hooks/use-finances";
-import { useFixedTermPositions } from "@/hooks/use-fixed-terms";
 import { useActiveLiquidation } from "@/hooks/use-liquidation-status";
 import { LayoutShell } from "@/components/layout-shell";
 import { Button } from "@/components/ui/button";
@@ -191,11 +190,6 @@ export default function AccountsPage() {
       return t.toAccountId === primaryAccount?.id ? sum + amt : sum - amt;
     }, 0) || 0;
 
-  const { data: fixedTermPositions = [] } = useFixedTermPositions(Boolean(user && features.canViewFixedTerms));
-  const lockedFixedTermTotal = fixedTermPositions.reduce((sum, p) => {
-    if (!["active", "paused", "early_exit_requested", "matured"].includes(p.status)) return sum;
-    return sum + toPortfolioCurrency(Number(p.principalAmount || 0), (p.currency || currency) as BalanceCurrency);
-  }, 0);
   const cashTotal = accounts?.reduce((sum, account) => {
     const acctCurr = accountCurrency(account, user);
     return sum + toPortfolioCurrency(Math.max(0, Number(account.balance)), acctCurr);
@@ -211,7 +205,7 @@ export default function AccountsPage() {
     !Number(holding.currentPrice ?? holding.purchasePrice) && Number(holding.currentPrice ?? holding.purchasePrice) !== 0 ? true :
     !Number.isFinite(Number(holding.currentPrice ?? holding.purchasePrice)) ||
     Number(holding.currentPrice ?? holding.purchasePrice) < 0) || !Number.isFinite(investTotal);
-  const totalBalance = cashTotal + investTotal + lockedFixedTermTotal;
+  const totalBalance = cashTotal + investTotal;
   const balanceLoading = isLoading || investmentsLoading;
   const balanceUnavailable = cashUnavailable || investmentsUnavailable || !Number.isFinite(totalBalance);
   const retryBalances = () => { void refetchAccounts(); void refetchInvestments(); };
@@ -611,17 +605,11 @@ export default function AccountsPage() {
 
         {/* Category breakdown */}
         <div
-          className={cn(
-            "bg-slate-50/70 dark:bg-muted/20 grid grid-cols-1 divide-y divide-slate-200/80 dark:divide-border xl:divide-x xl:divide-y-0",
-            features.canViewFixedTerms && lockedFixedTermTotal > 0 ? "xl:grid-cols-3" : "xl:grid-cols-2",
-          )}
+          className="bg-slate-50/70 dark:bg-muted/20 grid grid-cols-1 xl:grid-cols-2 divide-y divide-slate-200/80 dark:divide-border xl:divide-x xl:divide-y-0"
         >
           {[
             { cat: 'cash', label: 'Cash balances', value: cashTotal, Icon: Landmark, sub: 'Across your accounts', loading: isLoading, unavailable: cashUnavailable },
             { cat: 'investment', label: 'Recorded investments', value: investTotal, Icon: TrendingUp, sub: 'Holdings only', loading: investmentsLoading, unavailable: investmentsUnavailable },
-            ...(features.canViewFixedTerms && lockedFixedTermTotal > 0
-              ? [{ cat: 'locked', label: 'Locked fixed terms', value: lockedFixedTermTotal, Icon: Lock, sub: 'Principal in fixed lock-ups', loading: false, unavailable: false }]
-              : []),
           ].map(({ cat, label, value, Icon, sub, loading, unavailable }) => (
             <div key={label} data-testid={`account-summary-${cat}`} className="flex items-center justify-between gap-4 px-5 py-4 xl:block xl:px-7 xl:py-5">
               <div className="min-w-0">

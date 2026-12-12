@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { eq, sql, and } from "drizzle-orm";
+import { eq, sql, and, isNull } from "drizzle-orm";
 import { moneyToCents } from "@shared/fees";
 import {
   users, accounts, transactions, investments, payees, institutionalTransfers,
@@ -10,6 +10,27 @@ import {
 } from "@shared/schema";
 import { generateNumericAccountNumber } from "@shared/banking-validation";
 import { enrollAccountMaintenanceIfConfigured } from "./fees/routes";
+
+export type HoldingFixedTermLock = {
+  fixedTermProductId?: number | null;
+  fixedTermLabel: string;
+  fixedTermMonths: number;
+  fixedTermApy?: string | null;
+  fixedTermStartDate: Date;
+  fixedTermMaturityDate: Date;
+  fixedTermLocked?: boolean;
+  fixedTermAdminNotes?: string | null;
+  fixedTermAgreedAt?: Date | null;
+};
+
+export function isInvestmentFixedTermLocked(
+  inv: Pick<Investment, "fixedTermLocked" | "fixedTermMaturityDate">,
+  asOf: Date = new Date(),
+): boolean {
+  if (!inv.fixedTermLocked) return false;
+  if (!inv.fixedTermMaturityDate) return true;
+  return new Date(inv.fixedTermMaturityDate).getTime() > asOf.getTime();
+}
 
 export interface IStorage {
   // Users
@@ -35,8 +56,20 @@ export interface IStorage {
     amount: string,
     fxConversion?: { rate: number; creditedAmount: string; fromCurrency: string; toCurrency: string },
   ): Promise<Transaction>;
-  buyAsset(accountId: number, symbol: string, amount: string, price: number): Promise<Investment>;
-  sellAsset(accountId: number, symbol: string, shares: string, price: number): Promise<Investment>;
+  buyAsset(
+    accountId: number,
+    symbol: string,
+    amount: string,
+    price: number,
+    fixedTerm?: HoldingFixedTermLock,
+  ): Promise<Investment>;
+  sellAsset(
+    accountId: number,
+    symbol: string,
+    shares: string,
+    price: number,
+    options?: { investmentId?: number },
+  ): Promise<Investment>;
   // Payees
   getPayees(userId: number): Promise<Payee[]>;
   createPayee(payee: InsertPayee): Promise<Payee>;
@@ -220,7 +253,13 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async buyAsset(accountId: number, symbol: string, amount: string, price: number): Promise<Investment> {
+  async buyAsset(
+    accountId: number,
+    symbol: string,
+    amount: string,
+    price: number,
+    fixedTerm?: HoldingFixedTermLock,
+  ): Promise<Investment> {
     if (moneyToCents(amount) <= 0n) throw new Error("Amount must be positive");
     if (!Number.isFinite(price) || price <= 0) throw new Error("Invalid price");
     return await db.transaction(async (tx) => {
@@ -237,39 +276,67 @@ export class DatabaseStorage implements IStorage {
       // 3. Calculate shares
       const shares = (Number(amount) / price).toFixed(4);
 
-      // 4. Update or Insert investment
-      // Check if already owns this symbol
-      const [existing] = await tx.select().from(investments)
-        .where(and(eq(investments.accountId, accountId), eq(investments.symbol, symbol)));
-
-      let investment;
-      if (existing) {
-        // Update existing
-         [investment] = await tx.update(investments)
-          .set({ 
-            shares: sql`${investments.shares} + ${shares}`,
-            // Weighted average cost basis and latest execution price
-            purchasePrice: sql`((${investments.shares} * ${investments.purchasePrice}) + (${shares}::numeric * ${price}::numeric)) / (${investments.shares} + ${shares})`,
-            currentPrice: String(price),
-          })
-          .where(eq(investments.id, existing.id))
-          .returning();
-      } else {
-        // Insert new
-        [investment] = await tx.insert(investments).values({
+      // 4. Insert separate fixed-term lot when fixedTerm is provided, otherwise merge into unlocked lot
+      let investment: Investment;
+      if (fixedTerm) {
+        const [created] = await tx.insert(investments).values({
           accountId,
           symbol,
           shares,
           purchasePrice: String(price),
           currentPrice: String(price),
+          fixedTermProductId: fixedTerm.fixedTermProductId ?? null,
+          fixedTermLabel: fixedTerm.fixedTermLabel,
+          fixedTermMonths: fixedTerm.fixedTermMonths,
+          fixedTermApy: fixedTerm.fixedTermApy ?? null,
+          fixedTermStartDate: fixedTerm.fixedTermStartDate,
+          fixedTermMaturityDate: fixedTerm.fixedTermMaturityDate,
+          fixedTermLocked: fixedTerm.fixedTermLocked ?? true,
+          fixedTermAdminNotes: fixedTerm.fixedTermAdminNotes ?? null,
+          fixedTermAgreedAt: fixedTerm.fixedTermAgreedAt ?? new Date(),
         }).returning();
+        investment = created;
+      } else {
+        const [existingUnlocked] = await tx.select().from(investments)
+          .where(
+            and(
+              eq(investments.accountId, accountId),
+              eq(investments.symbol, symbol),
+              eq(investments.fixedTermLocked, false),
+              isNull(investments.fixedTermMonths),
+            ),
+          )
+          .for("update");
+
+        if (existingUnlocked) {
+          const [updated] = await tx.update(investments)
+            .set({
+              shares: sql`${investments.shares} + ${shares}`,
+              purchasePrice: sql`((${investments.shares} * ${investments.purchasePrice}) + (${shares}::numeric * ${price}::numeric)) / (${investments.shares} + ${shares})`,
+              currentPrice: String(price),
+            })
+            .where(eq(investments.id, existingUnlocked.id))
+            .returning();
+          investment = updated;
+        } else {
+          const [created] = await tx.insert(investments).values({
+            accountId,
+            symbol,
+            shares,
+            purchasePrice: String(price),
+            currentPrice: String(price),
+          }).returning();
+          investment = created;
+        }
       }
 
-      // 3. Record transaction
+      // 5. Record transaction
       const [transaction] = await tx.insert(transactions).values({
-        fromAccountId: accountId, // Used as source for 'buy'
+        fromAccountId: accountId,
         amount,
-        description: `Purchase of ${shares} shares of ${symbol}`,
+        description: fixedTerm
+          ? `Purchase of ${shares} shares of ${symbol} (${fixedTerm.fixedTermMonths}M Fixed Term)`
+          : `Purchase of ${shares} shares of ${symbol}`,
         transactionType: 'buy',
         status: 'completed',
         isDemo: false,
@@ -279,43 +346,114 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async sellAsset(accountId: number, symbol: string, shares: string, price: number): Promise<Investment> {
-    if (!Number.isFinite(Number(shares)) || Number(shares) <= 0 || !Number.isFinite(price) || price <= 0) throw new Error("Invalid sale");
+  async sellAsset(
+    accountId: number,
+    symbol: string,
+    shares: string,
+    price: number,
+    options?: { investmentId?: number },
+  ): Promise<Investment> {
+    if (!Number.isFinite(Number(shares)) || Number(shares) <= 0 || !Number.isFinite(price) || price <= 0) {
+      throw new Error("Invalid sale");
+    }
+    const requestedShares = Number(shares);
     return await db.transaction(async (tx) => {
       const [account] = await tx.select().from(accounts).where(eq(accounts.id, accountId)).for("update");
       if (!account) throw new Error("Account not found");
-      // 1. Check shares
-      const [existing] = await tx.select().from(investments)
-        .where(and(eq(investments.accountId, accountId), eq(investments.symbol, symbol)));
 
-      if (!existing || Number(existing.shares) < Number(shares)) throw new Error("Insufficient shares");
+      const lots = await tx.select().from(investments)
+        .where(and(eq(investments.accountId, accountId), eq(investments.symbol, symbol)))
+        .orderBy(investments.id)
+        .for("update");
 
-      const amount = (Number(shares) * price).toFixed(2);
+      if (lots.length === 0) throw new Error("Insufficient shares");
 
-      // 2. Add balance
+      let resultInvestment: Investment | null = null;
+      if (options?.investmentId) {
+        const target = lots.find((l) => l.id === options.investmentId);
+        if (!target) throw new Error("Selected investment lot not found");
+        if (isInvestmentFixedTermLocked(target)) {
+          const matIso = target.fixedTermMaturityDate
+            ? new Date(target.fixedTermMaturityDate).toISOString().slice(0, 10)
+            : null;
+          throw Object.assign(
+            new Error(
+              `This ${symbol} investment is locked under a fixed term${matIso ? ` until ${matIso}` : ""}. Only an administrator can modify fixed terms — contact Support for assistance.`,
+            ),
+            { status: 403 },
+          );
+        }
+        if (Number(target.shares) + 0.00001 < requestedShares) {
+          throw new Error("Insufficient shares in selected lot");
+        }
+        const nextShares = Number(target.shares) - requestedShares;
+        if (nextShares <= 0.0001) {
+          await tx.delete(investments).where(eq(investments.id, target.id));
+          resultInvestment = { ...target, shares: "0" };
+        } else {
+          const [updated] = await tx.update(investments)
+            .set({ shares: nextShares.toFixed(4) })
+            .where(eq(investments.id, target.id))
+            .returning();
+          resultInvestment = updated;
+        }
+      } else {
+        const unlockedLots = lots.filter((l) => !isInvestmentFixedTermLocked(l));
+        const lockedLots = lots.filter((l) => isInvestmentFixedTermLocked(l));
+        const unlockedTotal = unlockedLots.reduce((sum, l) => sum + Number(l.shares), 0);
+        const combinedTotal = lots.reduce((sum, l) => sum + Number(l.shares), 0);
+
+        if (combinedTotal <= 0) throw new Error("Insufficient shares");
+        if (unlockedTotal + 0.00001 < requestedShares) {
+          if (lockedLots.length > 0) {
+            const earliestMat = lockedLots
+              .map((l) => (l.fixedTermMaturityDate ? new Date(l.fixedTermMaturityDate).getTime() : Infinity))
+              .sort((a, b) => a - b)[0];
+            const matIso = Number.isFinite(earliestMat)
+              ? new Date(earliestMat).toISOString().slice(0, 10)
+              : null;
+            throw Object.assign(
+              new Error(
+                `${symbol} shares are locked under a fixed term${matIso ? ` until ${matIso}` : ""}. Only an administrator can modify fixed terms — contact Support for assistance.`,
+              ),
+              { status: 403 },
+            );
+          }
+          throw new Error("Insufficient shares");
+        }
+
+        let remainingToSell = requestedShares;
+        for (const lot of unlockedLots) {
+          if (remainingToSell <= 0.00001) break;
+          const lotShares = Number(lot.shares);
+          if (lotShares <= remainingToSell + 0.0001) {
+            await tx.delete(investments).where(eq(investments.id, lot.id));
+            remainingToSell -= lotShares;
+            resultInvestment = { ...lot, shares: "0" };
+          } else {
+            const nextShares = lotShares - remainingToSell;
+            const [updated] = await tx.update(investments)
+              .set({ shares: nextShares.toFixed(4) })
+              .where(eq(investments.id, lot.id))
+              .returning();
+            remainingToSell = 0;
+            resultInvestment = updated;
+          }
+        }
+      }
+
+      if (!resultInvestment) throw new Error("Insufficient shares");
+
+      const amount = (requestedShares * price).toFixed(2);
+
+      // Add cash proceeds
       await tx.update(accounts)
         .set({ balance: sql`${accounts.balance} + ${amount}` })
         .where(eq(accounts.id, accountId));
 
-      // 3. Deduct shares
-      let investment;
-      const newShares = Number(existing.shares) - Number(shares);
-      
-      if (newShares <= 0.0001) { // Floating point safety, if ~0 delete
-         await tx.delete(investments).where(eq(investments.id, existing.id));
-         // Return a dummy investment object or the deleted one for response?
-         // We'll return the state before deletion but with 0 shares to indicate sold out
-         investment = { ...existing, shares: "0" };
-      } else {
-         [investment] = await tx.update(investments)
-          .set({ shares: String(newShares) })
-          .where(eq(investments.id, existing.id))
-          .returning();
-      }
-
-      // 4. Record transaction
+      // Record transaction
       const [transaction] = await tx.insert(transactions).values({
-        toAccountId: accountId, // Used as destination for 'sell' proceeds
+        toAccountId: accountId,
         amount,
         description: `Sale of ${shares} shares of ${symbol}`,
         transactionType: 'sell',
@@ -324,7 +462,7 @@ export class DatabaseStorage implements IStorage {
       }).returning();
       await tx.execute(sql`SELECT record_cash_posting(${transaction.id}::integer,${accountId}::integer)`);
 
-      return investment;
+      return resultInvestment;
     });
   }
 

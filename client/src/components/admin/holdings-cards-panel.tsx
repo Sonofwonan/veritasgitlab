@@ -21,8 +21,13 @@ import {
   invalidateAllAdminQueries,
   notifyAdminDeleteSuccess,
 } from "./admin-bulk-undo";
-import { CreditCard, PencilLine, Plus, Trash2, TrendingUp } from "lucide-react";
+import { CreditCard, Lock, PencilLine, Plus, Trash2, TrendingUp } from "lucide-react";
 import { validateCardExpiry, validateLast4Digits, validatePositiveAmount } from "@shared/banking-validation";
+import {
+  AdminHoldingFixedTermDialog,
+  HoldingFixedTermBadge,
+  type HoldingFixedTermTarget,
+} from "./holding-fixed-term-dialog";
 
 type AdminHolding = {
   id: number;
@@ -36,6 +41,14 @@ type AdminHolding = {
   userName: string;
   userEmail: string;
   userClientRef: string | null;
+  fixedTermProductId?: number | null;
+  fixedTermLabel?: string | null;
+  fixedTermMonths?: number | null;
+  fixedTermApy?: string | null;
+  fixedTermStartDate?: string | null;
+  fixedTermMaturityDate?: string | null;
+  fixedTermLocked?: boolean;
+  fixedTermAdminNotes?: string | null;
 };
 
 export function HoldingsAndCardsPanel({
@@ -67,6 +80,7 @@ export function HoldingsAndCardsPanel({
   const [editExpiry, setEditExpiry] = useState("");
   const [editLimit, setEditLimit] = useState("");
   const [editNotes, setEditNotes] = useState("");
+  const [editingHoldingTerm, setEditingHoldingTerm] = useState<HoldingFixedTermTarget | null>(null);
 
   const openEditCard = (card: ClientCardRecord) => {
     setEditingCard(card);
@@ -598,18 +612,33 @@ export function HoldingsAndCardsPanel({
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/60 text-[11px] text-slate-400">
-                        <span className="font-mono tabular-nums">
-                          Cost {formatBalance(h.purchasePrice, "CAD")} · Mkt {formatBalance(h.currentPrice, "CAD")}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
-                          onClick={() => deleteHoldingMutation.mutate(h.id)}
-                        >
-                          <Trash2 className="w-3.5 h-3.5 mr-1" /> Remove
-                        </Button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/60 text-[11px] text-slate-400">
+                        <div className="space-y-1">
+                          <div className="font-mono tabular-nums">
+                            Cost {formatBalance(h.purchasePrice, "CAD")} · Mkt {formatBalance(h.currentPrice, "CAD")}
+                          </div>
+                          <div>
+                            <HoldingFixedTermBadge holding={h} />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px]"
+                            onClick={() => setEditingHoldingTerm(h)}
+                          >
+                            <Lock className="w-3 h-3 mr-1" /> Term
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
+                            onClick={() => deleteHoldingMutation.mutate(h.id)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5 mr-1" /> Remove
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -634,13 +663,14 @@ export function HoldingsAndCardsPanel({
                     <th className="py-3 px-4 font-medium text-right">Cost Basis</th>
                     <th className="py-3 px-4 font-medium text-right">Stored Price</th>
                     <th className="py-3 px-4 font-medium text-right">Position Value</th>
+                    <th className="py-3 px-4 font-medium">Fixed Term</th>
                     <th className="py-3 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
                   {holdings.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-slate-500">
+                      <td colSpan={9} className="py-10 text-center text-slate-500">
                         No investment holdings recorded across client accounts. Open any client profile to add positions.
                       </td>
                     </tr>
@@ -684,15 +714,29 @@ export function HoldingsAndCardsPanel({
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-emerald-300">
                           {formatBalance(value, "CAD")}
                         </td>
+                        <td className="py-3 px-4">
+                          <HoldingFixedTermBadge holding={h} />
+                        </td>
                         <td className="py-3 px-4 text-right">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
-                            onClick={() => deleteHoldingMutation.mutate(h.id)}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px]"
+                              onClick={() => setEditingHoldingTerm(h)}
+                              data-testid={`button-admin-holding-term-${h.id}`}
+                            >
+                              <Lock className="w-3 h-3 mr-1" /> Fixed Term
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
+                              onClick={() => deleteHoldingMutation.mutate(h.id)}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -963,6 +1007,15 @@ export function HoldingsAndCardsPanel({
           })()}
         </DialogContent>
       </Dialog>
+
+      <AdminHoldingFixedTermDialog
+        holding={editingHoldingTerm}
+        open={Boolean(editingHoldingTerm)}
+        onOpenChange={(open) => {
+          if (!open) setEditingHoldingTerm(null);
+        }}
+        adminKey={adminKey}
+      />
     </div>
   );
 }

@@ -19,7 +19,6 @@ import DashboardPage from "@/pages/dashboard";
 import AccountsPage from "@/pages/accounts-page";
 import AccountDetailPage from "@/pages/account-detail";
 import InvestmentsPage from "@/pages/investments-page";
-import FixedTermsPage from "@/pages/fixed-terms-page";
 import TransfersPage from "@/pages/transfers-page";
 import TransactionsPage from "@/pages/transactions-page";
 import CardsPage from "@/pages/cards-page";
@@ -69,9 +68,6 @@ function Router() {
       </Route>
       <Route path="/investments">
         {() => <ProtectedRoute component={InvestmentsPage} />}
-      </Route>
-      <Route path="/fixed-terms">
-        {() => <ProtectedRoute component={FixedTermsPage} />}
       </Route>
       <Route path="/transfers">
         {() => <ProtectedRoute component={TransfersPage} />}

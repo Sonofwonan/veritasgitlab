@@ -1,21 +1,39 @@
 import { useInvestments, useAccounts, useBuyInvestment, useSellInvestment } from "@/hooks/use-finances";
+import { useFixedTermProducts } from "@/hooks/use-fixed-terms";
 import { DEFAULT_ETF_SYMBOLS, DEFAULT_STOCK_SYMBOLS } from "@shared/market";
 import { accountLabel } from "@shared/account-display";
 import { accountCurrency, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
+import {
+  addMonthsUtc,
+  formatCompactRemainingCountdown,
+  formatCompactTermShort,
+  type FixedTermProduct,
+} from "@shared/fixed-terms";
 import { LayoutShell } from "@/components/layout-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useEffect, useMemo, useState } from "react";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
 import { useToast } from "@/hooks/use-toast";
-import { TrendingUp, DollarSign, Lock } from "lucide-react";
+import {
+  TrendingUp,
+  DollarSign,
+  Lock,
+  Info,
+  Clock,
+  MessageSquare,
+  ArrowUpRight,
+  ShieldCheck,
+} from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -48,6 +66,201 @@ const STOCK_DESCRIPTIONS: Record<string, string> = {
   "BRK-B": "Berkshire Hathaway",
 };
 
+const STARTER_PICKS = [
+  { symbol: "AAPL", name: "Apple Inc.", type: "stock" as const },
+  { symbol: "MSFT", name: "Microsoft Corp.", type: "stock" as const },
+  { symbol: "SPY", name: "S&P 500 ETF", type: "etf" as const },
+  { symbol: "VOO", name: "Vanguard S&P 500", type: "etf" as const },
+];
+
+function isLotCurrentlyLocked(inv: { fixedTermLocked?: boolean | null; fixedTermMaturityDate?: string | Date | null }): boolean {
+  if (!inv.fixedTermLocked) return false;
+  if (!inv.fixedTermMaturityDate) return true;
+  return new Date(inv.fixedTermMaturityDate).getTime() > Date.now();
+}
+
+function formatDateIsoShort(dt: string | Date | null | undefined): string {
+  if (!dt) return "—";
+  const d = new Date(dt);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toISOString().slice(0, 10);
+}
+
+function FixedTermLockInfoPopover({
+  inv,
+  onContactSupport,
+}: {
+  inv: {
+    symbol: string;
+    fixedTermLabel?: string | null;
+    fixedTermMonths?: number | null;
+    fixedTermApy?: string | null;
+    fixedTermStartDate?: string | Date | null;
+    fixedTermMaturityDate?: string | Date | null;
+    fixedTermLocked?: boolean | null;
+    fixedTermAdminNotes?: string | null;
+  };
+  onContactSupport: () => void;
+}) {
+  const hasTerm = Boolean(inv.fixedTermMonths != null || inv.fixedTermMaturityDate);
+  const countdown = hasTerm ? formatCompactRemainingCountdown(inv.fixedTermMaturityDate) : null;
+  const termShort = inv.fixedTermMonths != null ? formatCompactTermShort(inv.fixedTermMonths) : null;
+  const lockedActive = Boolean(inv.fixedTermLocked && (!countdown || !countdown.isMatured));
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Fixed-term details for ${inv.symbol}`}
+          data-testid={`button-holding-term-info-${inv.symbol}`}
+          className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-400 hover:text-[var(--site-brand)] hover:bg-slate-100 dark:hover:bg-muted transition-colors shrink-0"
+        >
+          <Info className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        onClick={(e) => e.stopPropagation()}
+        className="w-80 p-4 border-slate-200 dark:border-border bg-white dark:bg-card text-slate-900 dark:text-foreground shadow-lg rounded-lg"
+      >
+        {hasTerm ? (
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-muted-foreground">
+                  Fixed-Term Custody
+                </p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-foreground mt-0.5 truncate">
+                  {inv.fixedTermLabel || `${termShort ?? ""} Fixed Term`}
+                </p>
+              </div>
+              <span
+                className={cn(
+                  "text-[11px] font-semibold px-2 py-0.5 rounded shrink-0",
+                  lockedActive
+                    ? "bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800/60"
+                    : "bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60",
+                )}
+              >
+                {lockedActive ? "Locked" : countdown?.isMatured ? "Matured" : "Unlocked"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-md border border-slate-100 dark:border-border bg-slate-50/80 dark:bg-muted/25 p-2.5 text-xs">
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Term</p>
+                <p className="font-mono font-semibold text-slate-900 dark:text-foreground tabular-nums">
+                  {termShort ?? "—"}{inv.fixedTermMonths != null ? ` (${inv.fixedTermMonths}M)` : ""}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Remaining</p>
+                <p className="font-mono font-semibold text-slate-900 dark:text-foreground tabular-nums">
+                  {countdown ? `${countdown.compact} (${countdown.totalDays}d)` : "—"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Start Date</p>
+                <p className="font-mono text-slate-800 dark:text-foreground tabular-nums">
+                  {formatDateIsoShort(inv.fixedTermStartDate)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Maturity</p>
+                <p className="font-mono font-semibold text-slate-900 dark:text-foreground tabular-nums">
+                  {formatDateIsoShort(inv.fixedTermMaturityDate)}
+                </p>
+              </div>
+              {inv.fixedTermApy && (
+                <div className="col-span-2 pt-1 border-t border-slate-200/60 dark:border-border/60 flex items-center justify-between">
+                  <span className="text-[11px] text-slate-500 dark:text-muted-foreground">Reference Rate</span>
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {Number(inv.fixedTermApy).toFixed(2)}% APY
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {inv.fixedTermAdminNotes && (
+              <div className="rounded-md bg-slate-50 dark:bg-muted/30 px-2.5 py-2 text-[11px] text-slate-600 dark:text-muted-foreground border border-slate-100 dark:border-border">
+                <span className="font-semibold text-slate-700 dark:text-foreground">Advisor note: </span>
+                {inv.fixedTermAdminNotes}
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500 dark:text-muted-foreground leading-relaxed">
+              Fixed-term custody schedules are set at order placement and can only be updated by an administrator.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onContactSupport}
+              className="w-full h-8 text-xs gap-1.5 border-slate-200 dark:border-border"
+            >
+              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              Contact Support
+            </Button>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold text-slate-900 dark:text-foreground">Standard Liquid Custody</p>
+            <p className="text-[11px] text-slate-500 dark:text-muted-foreground leading-relaxed">
+              No fixed-term maturity hold is attached to this holding. Only an administrator can attach or modify a fixed-term custody period on existing positions.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onContactSupport}
+              className="w-full h-8 text-xs gap-1.5 border-slate-200 dark:border-border"
+            >
+              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              Contact Support
+            </Button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function FixedTermOrderHighlightPopover({ onContactSupport }: { onContactSupport: () => void }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label="Learn about fixed-term investment lock-up"
+          className="inline-flex h-4 w-4 items-center justify-center rounded-full text-slate-400 hover:text-[var(--site-brand)] transition-colors"
+        >
+          <Info className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="w-72 p-3.5 border-slate-200 dark:border-border bg-white dark:bg-card text-slate-900 dark:text-foreground shadow-lg rounded-lg space-y-2"
+      >
+        <p className="text-xs font-semibold text-slate-900 dark:text-foreground">About Fixed-Term Lock-Ups</p>
+        <p className="text-[11px] text-slate-600 dark:text-muted-foreground leading-relaxed">
+          Select your preferred custody duration (7 months or longer) before starting an investment. Locked shares remain held until maturity and cannot be sold or altered by clients — only an administrator can update or release an attached fixed term.
+        </p>
+        <button
+          type="button"
+          onClick={onContactSupport}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--site-brand)] dark:text-primary hover:underline"
+        >
+          Need help? Contact Support <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+        </button>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export default function InvestmentsPage() {
   const access = useFundsAccess();
   const { data: investments, isLoading: loadingInv } = useInvestments();
@@ -62,6 +275,17 @@ export default function InvestmentsPage() {
   const needsInitialDeposit = user?.initialDepositStatus === "required" || initialDepositPending;
   const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
 
+  const fixedTermProductsQuery = useFixedTermProducts(
+    Boolean(user && features.canViewInvestments && features.canViewFixedTerms),
+  );
+  const activeFixedTermProducts = useMemo(
+    () =>
+      (fixedTermProductsQuery.data ?? [])
+        .filter((p) => p.isActive && p.termMonths >= 7)
+        .sort((a, b) => a.termMonths - b.termMonths || a.sortOrder - b.sortOrder),
+    [fixedTermProductsQuery.data],
+  );
+
   useEffect(() => {
     if (!features.canViewInvestments) {
       setLocation("/dashboard");
@@ -73,18 +297,29 @@ export default function InvestmentsPage() {
     const param = new URLSearchParams(window.location.search).get("symbol")?.trim().toUpperCase();
     return param || "AAPL";
   }, []);
+  const [activeTab, setActiveTab] = useState<"stocks" | "etfs" | "cash">(
+    ETFS.includes(initialSymbol as (typeof ETFS)[number]) ? "etfs" : "stocks",
+  );
   const [chartSymbol, setChartSymbol] = useState(initialSymbol);
 
   // Stock Trading State
-  const [selectedSymbol, setSelectedSymbol] = useState("AAPL");
+  const [selectedSymbol, setSelectedSymbol] = useState(
+    STOCKS.includes(initialSymbol as (typeof STOCKS)[number]) ? initialSymbol : "AAPL",
+  );
   const [amount, setAmount] = useState("");
   const [shares, setShares] = useState("");
   const [selectedAccount, setSelectedAccount] = useState<string>("");
+  const [stockTermProductId, setStockTermProductId] = useState<string>("");
+  const [stockTermAgreed, setStockTermAgreed] = useState(false);
 
   // ETF/Fractional Trading State
-  const [selectedETF, setSelectedETF] = useState("SPY");
+  const [selectedETF, setSelectedETF] = useState(
+    ETFS.includes(initialSymbol as (typeof ETFS)[number]) ? initialSymbol : "SPY",
+  );
   const [etfAmount, setEtfAmount] = useState("");
   const [etfAccount, setEtfAccount] = useState<string>("");
+  const [etfTermProductId, setEtfTermProductId] = useState<string>("");
+  const [etfTermAgreed, setEtfTermAgreed] = useState(false);
 
   const clientCurrency = clientBalanceCurrency(user);
   const liveValuationEnabled = resolveEffectiveLiveValuation(platform, features);
@@ -128,6 +363,7 @@ export default function InvestmentsPage() {
     let marketTotal = 0;
     let costTotal = 0;
     let hasLive = false;
+    let lockedCount = 0;
     for (const inv of rows) {
       const hCurr = accountCurrency(accountById.get(inv.accountId), user);
       const val = evaluateHoldingValuation(inv, liveQuoteMap, hCurr, liveValuationEnabled);
@@ -135,13 +371,13 @@ export default function InvestmentsPage() {
       marketTotal += val.marketValue * fx;
       costTotal += val.costBasis * fx;
       if (val.isLive) hasLive = true;
+      if (isLotCurrentlyLocked(inv)) lockedCount += 1;
     }
     const totalGain = marketTotal - costTotal;
     const totalGainPercent = costTotal > 0 ? (totalGain / costTotal) * 100 : null;
-    return { marketTotal, costTotal, totalGain, totalGainPercent, hasLive };
+    return { marketTotal, costTotal, totalGain, totalGainPercent, hasLive, lockedCount };
   }, [investments, accountById, user, liveQuoteMap, clientCurrency, liveValuationEnabled]);
 
-  // Trading follows admin platform policy and per-client authorization.
   const tradingEnabled = Boolean(platform.marketTradingEnabled && features.canTradeInvestments);
   const canBuy = tradingEnabled && features.canBuyInvestments;
   const canSell = tradingEnabled && features.canSellInvestments;
@@ -150,8 +386,6 @@ export default function InvestmentsPage() {
     toast({ title: "Order unavailable", description: "Orders cannot be placed at this time.", variant: "destructive" });
   };
 
-  // Trading eligibility is independent of Accounts-page presentation groups:
-  // trusts display under Business & Trust but can also hold and trade investments.
   const investmentAccounts = useMemo(
     () =>
       (accounts || []).filter(
@@ -161,6 +395,19 @@ export default function InvestmentsPage() {
       ),
     [accounts],
   );
+
+  // Default to first eligible investment account once accounts load
+  useEffect(() => {
+    if (investmentAccounts.length === 0) return;
+    if (!selectedAccount || !investmentAccounts.some((a) => String(a.id) === selectedAccount)) {
+      const funded = investmentAccounts.find((a) => Number(a.balance) > 0) ?? investmentAccounts[0];
+      setSelectedAccount(String(funded.id));
+    }
+    if (!etfAccount || !investmentAccounts.some((a) => String(a.id) === etfAccount)) {
+      const funded = investmentAccounts.find((a) => Number(a.balance) > 0) ?? investmentAccounts[0];
+      setEtfAccount(String(funded.id));
+    }
+  }, [investmentAccounts, selectedAccount, etfAccount]);
 
   const selectedStockAccObj = useMemo(
     () => investmentAccounts.find((a) => String(a.id) === selectedAccount) || null,
@@ -176,6 +423,69 @@ export default function InvestmentsPage() {
   const etfAccCurrency = selectedEtfAccObj ? accountCurrency(selectedEtfAccObj, user) : clientCurrency;
   const etfAccTradingBlocked = Boolean((selectedEtfAccObj as any)?.isFrozen || (selectedEtfAccObj as any)?.blockTrading);
 
+  const eligibleStockTerms = useMemo(
+    () => activeFixedTermProducts.filter((p) => p.currency === "MULTI" || p.currency === stockAccCurrency),
+    [activeFixedTermProducts, stockAccCurrency],
+  );
+  const eligibleEtfTerms = useMemo(
+    () => activeFixedTermProducts.filter((p) => p.currency === "MULTI" || p.currency === etfAccCurrency),
+    [activeFixedTermProducts, etfAccCurrency],
+  );
+
+  useEffect(() => {
+    if (eligibleStockTerms.length > 0 && !eligibleStockTerms.some((p) => String(p.id) === stockTermProductId)) {
+      setStockTermProductId(String(eligibleStockTerms[0].id));
+      setStockTermAgreed(false);
+    }
+  }, [eligibleStockTerms, stockTermProductId]);
+
+  useEffect(() => {
+    if (eligibleEtfTerms.length > 0 && !eligibleEtfTerms.some((p) => String(p.id) === etfTermProductId)) {
+      setEtfTermProductId(String(eligibleEtfTerms[0].id));
+      setEtfTermAgreed(false);
+    }
+  }, [eligibleEtfTerms, etfTermProductId]);
+
+  const selectedStockTerm: FixedTermProduct | null = useMemo(
+    () => eligibleStockTerms.find((p) => String(p.id) === stockTermProductId) ?? null,
+    [eligibleStockTerms, stockTermProductId],
+  );
+  const selectedEtfTerm: FixedTermProduct | null = useMemo(
+    () => eligibleEtfTerms.find((p) => String(p.id) === etfTermProductId) ?? null,
+    [eligibleEtfTerms, etfTermProductId],
+  );
+
+  // Inspect existing holdings for selectedAccount + selectedSymbol for Sell tab lock feedback
+  const sellSymbolLots = useMemo(() => {
+    if (!selectedAccount || !investments) return [];
+    const accId = Number(selectedAccount);
+    return investments.filter(
+      (inv) => inv.accountId === accId && inv.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
+    );
+  }, [investments, selectedAccount, selectedSymbol]);
+
+  const sellLockStatus = useMemo(() => {
+    let unlockedShares = 0;
+    let lockedShares = 0;
+    let earliestMaturity: string | null = null;
+    for (const lot of sellSymbolLots) {
+      const sh = Number(lot.shares || 0);
+      if (isLotCurrentlyLocked(lot)) {
+        lockedShares += sh;
+        if (lot.fixedTermMaturityDate) {
+          const iso = formatDateIsoShort(lot.fixedTermMaturityDate);
+          if (!earliestMaturity || iso < earliestMaturity) earliestMaturity = iso;
+        }
+      } else {
+        unlockedShares += sh;
+      }
+    }
+    return { unlockedShares, lockedShares, earliestMaturity };
+  }, [sellSymbolLots]);
+
+  const requiresInitialFixedTerm = features.canViewFixedTerms && eligibleStockTerms.length > 0;
+  const requiresInitialEtfFixedTerm = features.canViewFixedTerms && eligibleEtfTerms.length > 0;
+
   const handleBuy = () => {
     if (access.blocked) return;
     if (pricingBlocked || !canBuy) return rejectUnpricedOrder();
@@ -187,6 +497,16 @@ export default function InvestmentsPage() {
       toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
       return;
     }
+    if (requiresInitialFixedTerm) {
+      if (!selectedStockTerm) {
+        toast({ title: "Select fixed-term duration", description: "Choose a fixed-term maturity schedule to start this investment.", variant: "destructive" });
+        return;
+      }
+      if (!stockTermAgreed) {
+        toast({ title: "Accept fixed-term schedule", description: `Confirm the ${formatCompactTermShort(selectedStockTerm.termMonths)} custody hold before placing this order.`, variant: "destructive" });
+        return;
+      }
+    }
     const amtCheck = validatePositiveAmount(amount, { label: "Order amount", max: features.maxTradeAmount ?? undefined });
     if (!amtCheck.valid) {
       toast({ title: "Invalid order amount", description: amtCheck.message, variant: "destructive" });
@@ -194,17 +514,24 @@ export default function InvestmentsPage() {
     }
     setAmount(amtCheck.formatted);
     buyMutation.mutate({
-      accountId: parseInt(selectedAccount),
+      accountId: parseInt(selectedAccount, 10),
       symbol: selectedSymbol,
-      amount: amtCheck.canonical
+      amount: amtCheck.canonical,
+      ...(selectedStockTerm ? { fixedTermProductId: selectedStockTerm.id, agreedToFixedTerm: true } : {}),
     }, {
       onSuccess: () => {
-        toast({ title: "Purchase Successful", description: `Bought ${formatVal(amtCheck.canonical, stockAccCurrency)} of ${selectedSymbol}` });
+        toast({
+          title: "Investment Placed",
+          description: selectedStockTerm
+            ? `Bought ${formatVal(amtCheck.canonical, stockAccCurrency)} of ${selectedSymbol} (${formatCompactTermShort(selectedStockTerm.termMonths)} fixed term)`
+            : `Bought ${formatVal(amtCheck.canonical, stockAccCurrency)} of ${selectedSymbol}`,
+        });
         setAmount("");
+        setStockTermAgreed(false);
       },
       onError: (err) => {
-        toast({ title: "Failed", description: err.message, variant: "destructive" });
-      }
+        toast({ title: "Order Failed", description: err.message, variant: "destructive" });
+      },
     });
   };
 
@@ -219,23 +546,31 @@ export default function InvestmentsPage() {
       toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
       return;
     }
+    if (sellLockStatus.unlockedShares <= 0 && sellLockStatus.lockedShares > 0) {
+      toast({
+        title: "Fixed-term hold active",
+        description: `Only an administrator can modify or release fixed terms${sellLockStatus.earliestMaturity ? ` (matures ${sellLockStatus.earliestMaturity})` : ""}. Contact Support for assistance.`,
+        variant: "destructive",
+      });
+      return;
+    }
     const sharesNum = Number(shares);
     if (!shares.trim() || !Number.isFinite(sharesNum) || sharesNum <= 0) {
       toast({ title: "Enter share quantity", description: "Shares to sell must be greater than zero.", variant: "destructive" });
       return;
     }
     sellMutation.mutate({
-      accountId: parseInt(selectedAccount),
+      accountId: parseInt(selectedAccount, 10),
       symbol: selectedSymbol,
-      shares: shares
+      shares,
     }, {
       onSuccess: () => {
         toast({ title: "Sale Successful", description: `Sold ${shares} shares of ${selectedSymbol}` });
         setShares("");
       },
       onError: (err) => {
-        toast({ title: "Failed", description: err.message, variant: "destructive" });
-      }
+        toast({ title: "Sale Restricted", description: err.message, variant: "destructive" });
+      },
     });
   };
 
@@ -250,6 +585,16 @@ export default function InvestmentsPage() {
       toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
       return;
     }
+    if (requiresInitialEtfFixedTerm) {
+      if (!selectedEtfTerm) {
+        toast({ title: "Select fixed-term duration", description: "Choose a fixed-term maturity schedule to start this ETF investment.", variant: "destructive" });
+        return;
+      }
+      if (!etfTermAgreed) {
+        toast({ title: "Accept fixed-term schedule", description: `Confirm the ${formatCompactTermShort(selectedEtfTerm.termMonths)} custody hold before placing this order.`, variant: "destructive" });
+        return;
+      }
+    }
     const amtCheck = validatePositiveAmount(etfAmount, { label: "Investment amount", max: features.maxTradeAmount ?? undefined });
     if (!amtCheck.valid) {
       toast({ title: "Invalid order amount", description: amtCheck.message, variant: "destructive" });
@@ -261,14 +606,21 @@ export default function InvestmentsPage() {
         accountId: parseInt(etfAccount, 10),
         symbol: selectedETF,
         amount: amtCheck.canonical,
+        ...(selectedEtfTerm ? { fixedTermProductId: selectedEtfTerm.id, agreedToFixedTerm: true } : {}),
       },
       {
         onSuccess: () => {
-          toast({ title: "Purchase Successful", description: `Bought ${formatVal(amtCheck.canonical, etfAccCurrency)} of ${selectedETF}` });
+          toast({
+            title: "Investment Placed",
+            description: selectedEtfTerm
+              ? `Bought ${formatVal(amtCheck.canonical, etfAccCurrency)} of ${selectedETF} (${formatCompactTermShort(selectedEtfTerm.termMonths)} fixed term)`
+              : `Bought ${formatVal(amtCheck.canonical, etfAccCurrency)} of ${selectedETF}`,
+          });
           setEtfAmount("");
+          setEtfTermAgreed(false);
         },
         onError: (err) => {
-          toast({ title: "Failed", description: err.message, variant: "destructive" });
+          toast({ title: "Order Failed", description: err.message, variant: "destructive" });
         },
       },
     );
@@ -277,6 +629,8 @@ export default function InvestmentsPage() {
   if (!features.canViewInvestments) {
     return null;
   }
+
+  const totalEligibleCash = investmentAccounts.reduce((s, a) => s + Math.max(0, Number(a.balance || 0)), 0);
 
   return (
     <LayoutShell>
@@ -288,20 +642,27 @@ export default function InvestmentsPage() {
               Wealth &amp; Custody
             </h1>
             <p className="mt-1 text-xs text-slate-500 dark:text-muted-foreground">
-              Live exchange quotes, market charts, and recorded custody positions
+              Live exchange quotes, custody holdings, and maturity schedules
             </p>
           </div>
-          {features.canViewFixedTerms && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setLocation("/fixed-terms")}
-              className="border-slate-200 dark:border-border bg-white dark:bg-card text-xs gap-1.5 whitespace-nowrap shrink-0"
-              data-testid="button-goto-fixed-terms"
-            >
-              <Lock className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary" />
-              <span>Fixed-Term &amp; Locked Plans (7M–30Y)</span>
-            </Button>
+          {(investments?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center gap-4 rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card px-4 py-2.5 shadow-2xs">
+              <div>
+                <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Holdings Value</p>
+                <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                  {formatVal(portfolioSummary.marketTotal)}
+                </p>
+              </div>
+              {portfolioSummary.lockedCount > 0 && (
+                <div className="border-l border-slate-200 dark:border-border pl-4">
+                  <p className="text-[11px] text-slate-500 dark:text-muted-foreground">Fixed-Term Custody</p>
+                  <p className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-foreground inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-[var(--site-brand)] dark:text-primary" aria-hidden="true" />
+                    {portfolioSummary.lockedCount} Active {portfolioSummary.lockedCount === 1 ? "Hold" : "Holds"}
+                  </p>
+                </div>
+              )}
+            </div>
           )}
         </header>
 
@@ -354,7 +715,7 @@ export default function InvestmentsPage() {
               />
             )}
 
-          <Tabs defaultValue="stocks" className="w-full">
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "stocks" | "etfs" | "cash")} className="w-full">
             <TabsList className="grid w-full sm:w-auto sm:inline-grid grid-cols-3 mb-5 bg-slate-200/60 dark:bg-muted/40 p-1 rounded-lg">
               <TabsTrigger value="stocks" aria-label="Stocks" className="gap-2 text-xs sm:text-sm rounded-md whitespace-nowrap">
                 <TrendingUp className="w-3.5 h-3.5" />
@@ -373,7 +734,7 @@ export default function InvestmentsPage() {
             {/* Stock Trading */}
             <TabsContent value="stocks" className="space-y-6">
               <div className={cn("grid gap-5 items-start", tradingEnabled && "lg:grid-cols-3")}>
-                {/* Order Entry Panel (only rendered when trading enabled) */}
+                {/* Order Entry Panel */}
                 {tradingEnabled && (
                 <div className="min-w-0 lg:col-span-1">
                   <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
@@ -407,14 +768,21 @@ export default function InvestmentsPage() {
                           <SelectValue placeholder="Select Stock" />
                         </SelectTrigger>
                         <SelectContent>
-                          {STOCKS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                          {STOCKS.map(s => <SelectItem key={s} value={s}>{s} — {STOCK_DESCRIPTIONS[s] ?? s}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
 
                     <CardContent className="p-5">
                       <div className="mb-4">
-                        <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5 block">Source Account</Label>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Source Account</Label>
+                          {selectedStockAccObj && (
+                            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-muted-foreground">
+                              Avail: {formatVal(selectedStockAccObj.balance, stockAccCurrency)}
+                            </span>
+                          )}
+                        </div>
                         <Select value={selectedAccount} onValueChange={setSelectedAccount}>
                           <SelectTrigger className="h-10 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background">
                             <SelectValue placeholder="Select Account" />
@@ -463,37 +831,130 @@ export default function InvestmentsPage() {
                               </p>
                             )}
                           </div>
+
+                          {requiresInitialFixedTerm && (
+                            <div className="space-y-2.5 rounded-md border border-slate-200/90 dark:border-border bg-slate-50/75 dark:bg-muted/20 p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <Label className="text-xs font-medium text-slate-700 dark:text-foreground">Fixed-Term Custody</Label>
+                                  <FixedTermOrderHighlightPopover onContactSupport={() => setLocation("/settings?tab=chat")} />
+                                </div>
+                                {selectedStockTerm && (
+                                  <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-foreground">
+                                    Mat. {formatDateIsoShort(addMonthsUtc(new Date(), selectedStockTerm.termMonths))}
+                                  </span>
+                                )}
+                              </div>
+
+                              <Select
+                                value={stockTermProductId}
+                                onValueChange={(v) => {
+                                  setStockTermProductId(v);
+                                  setStockTermAgreed(false);
+                                }}
+                              >
+                                <SelectTrigger
+                                  data-testid="select-stock-fixed-term"
+                                  className="h-9 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background text-xs font-mono"
+                                >
+                                  <SelectValue placeholder="Choose fixed term" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {eligibleStockTerms.map((prod) => (
+                                    <SelectItem key={prod.id} value={String(prod.id)}>
+                                      <span className="font-mono font-semibold">{formatCompactTermShort(prod.termMonths)}</span>
+                                      <span className="text-slate-500 ml-1.5">· {Number(prod.apyPercent).toFixed(2)}% · {prod.name}</span>
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+
+                              {selectedStockTerm && (
+                                <label className="flex items-start gap-2 cursor-pointer pt-0.5">
+                                  <Checkbox
+                                    checked={stockTermAgreed}
+                                    onCheckedChange={(checked) => setStockTermAgreed(Boolean(checked))}
+                                    data-testid="checkbox-stock-fixed-term-agree"
+                                    className="mt-0.5"
+                                  />
+                                  <span className="text-[11px] leading-snug text-slate-600 dark:text-muted-foreground">
+                                    Confirm <strong className="text-slate-800 dark:text-foreground">{formatCompactTermShort(selectedStockTerm.termMonths)}</strong> lock until{" "}
+                                    <span className="font-mono">{formatDateIsoShort(addMonthsUtc(new Date(), selectedStockTerm.termMonths))}</span>.
+                                  </span>
+                                </label>
+                              )}
+                            </div>
+                          )}
+
                           <Button
                             data-funds-action=""
+                            data-testid="button-buy-stock"
                             className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
                             onClick={handleBuy}
-                            disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || buyMutation.isPending}
+                            disabled={
+                              (pricingBlocked && !access.blocked) ||
+                              stockAccTradingBlocked ||
+                              buyMutation.isPending ||
+                              (requiresInitialFixedTerm && (!selectedStockTerm || !stockTermAgreed))
+                            }
                           >
-                            {buyMutation.isPending ? "Processing..." : "Buy Stock"}
+                            {buyMutation.isPending ? "Processing..." : "Buy & Lock Custody"}
                           </Button>
                         </TabsContent>
                         )}
 
                         {canSell && (
                         <TabsContent value="sell" className="space-y-4">
-                          <div className="space-y-1.5">
-                            <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Shares</Label>
-                            <Input
-                              type="number"
-                              placeholder="0"
-                              className="h-10 rounded-md border-slate-200 dark:border-border tabular-nums"
-                              value={shares}
-                              onChange={e => setShares(e.target.value)}
-                            />
-                          </div>
-                          <Button
-                            data-funds-action=""
-                            className="w-full bg-rose-800 hover:bg-rose-900 text-white rounded-md"
-                            onClick={handleSell}
-                            disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || sellMutation.isPending}
-                          >
-                            {sellMutation.isPending ? "Processing..." : "Sell Shares"}
-                          </Button>
+                          {sellSymbolLots.length > 0 && sellLockStatus.unlockedShares <= 0 && sellLockStatus.lockedShares > 0 ? (
+                            <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/75 dark:bg-amber-950/30 p-3 space-y-2 text-xs">
+                              <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {selectedSymbol} locked until {sellLockStatus.earliestMaturity ?? "maturity"}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
+                                Only an administrator can modify or unlock an active fixed-term holding.
+                              </p>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setLocation("/settings?tab=chat")}
+                                className="h-8 w-full text-xs gap-1.5 bg-white dark:bg-card border-amber-300/80 dark:border-amber-700"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                                Contact Support
+                              </Button>
+                            </div>
+                          ) : (
+                            <>
+                              {sellSymbolLots.length > 0 && (
+                                <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-muted-foreground">
+                                  Unlocked available: {sellLockStatus.unlockedShares.toFixed(4)} sh
+                                  {sellLockStatus.lockedShares > 0 ? ` (${sellLockStatus.lockedShares.toFixed(4)} sh locked)` : ""}
+                                </p>
+                              )}
+                              <div className="space-y-1.5">
+                                <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Shares</Label>
+                                <Input
+                                  type="number"
+                                  placeholder="0"
+                                  className="h-10 rounded-md border-slate-200 dark:border-border tabular-nums"
+                                  value={shares}
+                                  onChange={e => setShares(e.target.value)}
+                                />
+                              </div>
+                              <Button
+                                data-funds-action=""
+                                className="w-full bg-rose-800 hover:bg-rose-900 text-white rounded-md"
+                                onClick={handleSell}
+                                disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || sellMutation.isPending}
+                              >
+                                {sellMutation.isPending ? "Processing..." : "Sell Shares"}
+                              </Button>
+                            </>
+                          )}
                         </TabsContent>
                         )}
                       </Tabs>
@@ -510,8 +971,8 @@ export default function InvestmentsPage() {
                         <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">Current Holdings</CardTitle>
                         <CardDescription className="text-xs">
                           {liveValuationEnabled
-                            ? `Mark-to-market portfolio value in ${clientCurrency} alongside live exchange quotes`
-                            : "Recorded custody positions alongside live exchange quotes"}
+                            ? `Mark-to-market custody positions in ${clientCurrency} with maturity schedules`
+                            : "Recorded custody positions and maturity schedules"}
                         </CardDescription>
                       </div>
                       {(investments?.length ?? 0) > 0 && (
@@ -547,8 +1008,8 @@ export default function InvestmentsPage() {
                               <TableHead className="text-xs text-right">Shares</TableHead>
                               <TableHead className="text-xs text-right">Avg Price</TableHead>
                               <TableHead className="text-xs text-right">Live Quote</TableHead>
-                              <TableHead className="text-xs text-right">{hasMixedCurrencies ? "Mark Price" : `Mark Price (${clientCurrency})`}</TableHead>
                               <TableHead className="text-xs text-right">{hasMixedCurrencies ? "Market Value" : `Market Value (${clientCurrency})`}</TableHead>
+                              <TableHead className="text-xs text-right">Fixed Term</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
@@ -558,11 +1019,17 @@ export default function InvestmentsPage() {
                               const liveQuote = valuation.quote ?? liveQuoteMap.get(inv.symbol.toUpperCase());
                               const up = (liveQuote?.changePercent ?? 0) >= 0;
                               const pnlUp = (valuation.gainLoss ?? 0) >= 0;
+                              const hasFixedTerm = Boolean(inv.fixedTermMonths != null || inv.fixedTermMaturityDate);
+                              const countdown = hasFixedTerm ? formatCompactRemainingCountdown(inv.fixedTermMaturityDate) : null;
+                              const termShort = inv.fixedTermMonths != null ? formatCompactTermShort(inv.fixedTermMonths) : null;
+                              const isLockedActive = isLotCurrentlyLocked(inv);
+
                               return (
                                 <TableRow
                                   key={inv.id}
                                   className="border-slate-100 dark:border-border/50 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-muted/30"
                                   onClick={() => setChartSymbol(inv.symbol.toUpperCase())}
+                                  data-testid={`holding-row-${inv.id}`}
                                 >
                                   <TableCell className="font-semibold text-slate-900 dark:text-foreground">
                                     <div className="inline-flex items-center gap-1.5 flex-wrap">
@@ -593,9 +1060,6 @@ export default function InvestmentsPage() {
                                       </div>
                                     ) : "—"}
                                   </TableCell>
-                                  <TableCell className="text-right text-xs tabular-nums">
-                                    {formatBalance(valuation.unitPrice, holdingCurr)}
-                                  </TableCell>
                                   <TableCell className="text-right font-semibold text-xs tabular-nums text-slate-900 dark:text-foreground">
                                     <div className="inline-flex flex-col items-end">
                                       <span>{formatVal(valuation.marketValue, holdingCurr)}</span>
@@ -606,13 +1070,111 @@ export default function InvestmentsPage() {
                                       )}
                                     </div>
                                   </TableCell>
+                                  <TableCell className="text-right">
+                                    <div className="inline-flex items-center justify-end gap-1.5">
+                                      {hasFixedTerm && countdown ? (
+                                        <div className="inline-flex flex-col items-end">
+                                          <div className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                                            {isLockedActive && <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />}
+                                            <span>{termShort ? `${termShort} · ` : ""}{countdown.maturityShort}</span>
+                                          </div>
+                                          <span
+                                            className={cn(
+                                              "inline-flex items-center gap-1 font-mono text-[11px] tabular-nums",
+                                              countdown.isMatured
+                                                ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+                                                : "text-slate-500 dark:text-muted-foreground",
+                                            )}
+                                            data-testid={`holding-countdown-${inv.id}`}
+                                          >
+                                            <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                            {countdown.compact}
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        <span className="font-mono text-[11px] text-slate-500 dark:text-muted-foreground">
+                                          Liquid
+                                        </span>
+                                      )}
+                                      <FixedTermLockInfoPopover
+                                        inv={inv}
+                                        onContactSupport={() => setLocation("/settings?tab=chat")}
+                                      />
+                                    </div>
+                                  </TableCell>
                                 </TableRow>
                               );
                             })}
                           </TableBody>
                         </Table>
                       ) : (
-                        <p className="text-center py-12 text-xs text-slate-500 dark:text-muted-foreground">No holdings yet</p>
+                        <div className="p-6 sm:p-8 space-y-5" data-testid="investments-starter-empty">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                            <div className="space-y-2 max-w-lg">
+                              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--site-brand)] dark:text-primary">
+                                <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                                <span>Institutional Custody Portfolio</span>
+                              </div>
+                              <h3 className="text-lg font-semibold text-slate-900 dark:text-foreground tracking-tight">
+                                Start Investing with Veritas Custody
+                              </h3>
+                              <p className="text-xs text-slate-600 dark:text-muted-foreground leading-relaxed">
+                                Select an equity or index fund in the order ticket, choose your source account, and set your preferred fixed-term custody maturity (7M+). Once placed, your live market value and maturity countdown track automatically here.
+                              </p>
+                            </div>
+                            {totalEligibleCash <= 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setLocation("/transfers?tab=deposit")}
+                                className="shrink-0 rounded-md border-slate-200 dark:border-border text-xs gap-1.5"
+                              >
+                                Fund Investment Account <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                              </Button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            {STARTER_PICKS.map((pick) => {
+                              const q = liveQuoteMap.get(pick.symbol);
+                              const up = (q?.changePercent ?? 0) >= 0;
+                              return (
+                                <button
+                                  key={pick.symbol}
+                                  type="button"
+                                  onClick={() => {
+                                    setChartSymbol(pick.symbol);
+                                    if (pick.type === "etf") {
+                                      setSelectedETF(pick.symbol);
+                                      setActiveTab("etfs");
+                                    } else {
+                                      setSelectedSymbol(pick.symbol);
+                                      setActiveTab("stocks");
+                                    }
+                                  }}
+                                  className="text-left rounded-md border border-slate-200/90 dark:border-border bg-slate-50/70 dark:bg-muted/20 hover:bg-white dark:hover:bg-muted/40 hover:border-[var(--site-brand)]/40 px-3.5 py-3 transition-colors"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono text-xs font-semibold text-slate-900 dark:text-foreground">{pick.symbol}</span>
+                                    <ArrowUpRight className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 dark:text-muted-foreground truncate mt-0.5">{pick.name}</p>
+                                  <div className="mt-2 flex items-baseline justify-between gap-2">
+                                    <span className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                                      {q ? formatMarketPrice(q.price, q.currency) : "—"}
+                                    </span>
+                                    {q && q.changePercent !== null && (
+                                      <span className={cn("font-mono text-[10px] tabular-nums", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                        {up ? "+" : ""}{q.changePercent.toFixed(1)}%
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       )}
                     </CardContent>
                   </Card>
@@ -675,6 +1237,23 @@ export default function InvestmentsPage() {
                           <p className="text-[11px] font-medium text-slate-500 dark:text-muted-foreground">Index &amp; Fund Custody</p>
                           <h2 className="text-xl font-semibold text-slate-900 dark:text-foreground mt-0.5">{selectedETF}</h2>
                         </div>
+                        {(() => {
+                          const q = liveQuoteMap.get(selectedETF);
+                          if (!q) return null;
+                          const up = (q.changePercent ?? 0) >= 0;
+                          return (
+                            <div className="text-right">
+                              <p className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground">
+                                {formatMarketPrice(q.price, q.currency)}
+                              </p>
+                              {q.changePercent !== null && (
+                                <p className={cn("font-mono text-[11px] tabular-nums", up ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                                  {up ? "+" : ""}{q.changePercent.toFixed(2)}%
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <Select value={selectedETF} onValueChange={(val) => { setSelectedETF(val); setChartSymbol(val); }}>
@@ -682,14 +1261,21 @@ export default function InvestmentsPage() {
                           <SelectValue placeholder="Select ETF" />
                         </SelectTrigger>
                         <SelectContent>
-                          {ETFS.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                          {ETFS.map(s => <SelectItem key={s} value={s}>{s} — {ETF_DESCRIPTIONS[s] ?? s}</SelectItem>)}
                         </SelectContent>
                       </Select>
                     </div>
 
                     <CardContent className="p-5 space-y-4">
                       <div>
-                        <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground mb-1.5 block">Account</Label>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Source Account</Label>
+                          {selectedEtfAccObj && (
+                            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-muted-foreground">
+                              Avail: {formatVal(selectedEtfAccObj.balance, etfAccCurrency)}
+                            </span>
+                          )}
+                        </div>
                         <Select value={etfAccount} onValueChange={setEtfAccount}>
                           <SelectTrigger className="h-10 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background">
                             <SelectValue placeholder="Select Account" />
@@ -731,13 +1317,73 @@ export default function InvestmentsPage() {
                         )}
                       </div>
 
+                      {requiresInitialEtfFixedTerm && (
+                        <div className="space-y-2.5 rounded-md border border-slate-200/90 dark:border-border bg-slate-50/75 dark:bg-muted/20 p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <Label className="text-xs font-medium text-slate-700 dark:text-foreground">Fixed-Term Custody</Label>
+                              <FixedTermOrderHighlightPopover onContactSupport={() => setLocation("/settings?tab=chat")} />
+                            </div>
+                            {selectedEtfTerm && (
+                              <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-foreground">
+                                Mat. {formatDateIsoShort(addMonthsUtc(new Date(), selectedEtfTerm.termMonths))}
+                              </span>
+                            )}
+                          </div>
+
+                          <Select
+                            value={etfTermProductId}
+                            onValueChange={(v) => {
+                              setEtfTermProductId(v);
+                              setEtfTermAgreed(false);
+                            }}
+                          >
+                            <SelectTrigger
+                              data-testid="select-etf-fixed-term"
+                              className="h-9 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background text-xs font-mono"
+                            >
+                              <SelectValue placeholder="Choose fixed term" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {eligibleEtfTerms.map((prod) => (
+                                <SelectItem key={prod.id} value={String(prod.id)}>
+                                  <span className="font-mono font-semibold">{formatCompactTermShort(prod.termMonths)}</span>
+                                  <span className="text-slate-500 ml-1.5">· {Number(prod.apyPercent).toFixed(2)}% · {prod.name}</span>
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+
+                          {selectedEtfTerm && (
+                            <label className="flex items-start gap-2 cursor-pointer pt-0.5">
+                              <Checkbox
+                                checked={etfTermAgreed}
+                                onCheckedChange={(checked) => setEtfTermAgreed(Boolean(checked))}
+                                data-testid="checkbox-etf-fixed-term-agree"
+                                className="mt-0.5"
+                              />
+                              <span className="text-[11px] leading-snug text-slate-600 dark:text-muted-foreground">
+                                Confirm <strong className="text-slate-800 dark:text-foreground">{formatCompactTermShort(selectedEtfTerm.termMonths)}</strong> lock until{" "}
+                                <span className="font-mono">{formatDateIsoShort(addMonthsUtc(new Date(), selectedEtfTerm.termMonths))}</span>.
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                      )}
+
                       <Button
                         data-funds-action=""
+                        data-testid="button-buy-etf"
                         className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
                         onClick={handleFractionalBuy}
-                        disabled={(pricingBlocked && !access.blocked) || etfAccTradingBlocked || buyMutation.isPending}
+                        disabled={
+                          (pricingBlocked && !access.blocked) ||
+                          etfAccTradingBlocked ||
+                          buyMutation.isPending ||
+                          (requiresInitialEtfFixedTerm && (!selectedEtfTerm || !etfTermAgreed))
+                        }
                       >
-                        {buyMutation.isPending ? "Processing..." : "Buy Fractional Shares"}
+                        {buyMutation.isPending ? "Processing..." : "Buy & Lock ETF"}
                       </Button>
                     </CardContent>
                   </Card>

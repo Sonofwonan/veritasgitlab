@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { useActiveLiquidation } from "@/hooks/use-liquidation-status";
 import {
   TrendingUp, ArrowLeftRight, Clock, Info, ChevronRight, Landmark,
-  BarChart3, Building2, Lock, Bell
+  BarChart3, Building2, Lock
 } from "lucide-react";
 import { accountCurrency, accountHasCurrencyOverride, transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { useFundsAccess } from "@/hooks/use-funds-access";
@@ -24,13 +24,10 @@ import { useClientControls } from "@/hooks/use-client-controls";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
-import { useClientUnreadCounts } from "@/hooks/use-chat";
-import { useFixedTermPositions } from "@/hooks/use-fixed-terms";
 
 const QUICK_ACTIONS = [
   { label: 'Transfer',    icon: ArrowLeftRight, href: '/transfers' },
   { label: 'Invest',      icon: TrendingUp,     href: '/investments' },
-  { label: 'Fixed Terms', icon: Lock,           href: '/fixed-terms' },
   { label: 'Accounts',    icon: Landmark,       href: '/accounts' },
 ];
 
@@ -63,8 +60,6 @@ export default function DashboardPage() {
   const needsInitialDeposit = initialDepositRequired || initialDepositPending;
   const access = useFundsAccess();
   const [, setLocation] = useLocation();
-  const canOpenAlertsInbox = features.canViewInboxTab || features.canEditPreferences;
-  const { totalUnread } = useClientUnreadCounts(Boolean(user && canOpenAlertsInbox));
   const snapshot = useClientAccountSnapshot();
   const accounts = (snapshot.data?.accounts ?? []).filter((a: any) => !a.isHiddenFromClient);
   const accountsLoading = snapshot.isLoading;
@@ -72,7 +67,6 @@ export default function DashboardPage() {
   const refetchAccounts = snapshot.refetch;
   const feeSummary = { ...snapshot, data: snapshot.isError ? undefined : snapshot.data?.feeSummary };
   const { data: investments, isLoading: investmentsLoading, isError: investmentsError, refetch: refetchInvestments } = useInvestments();
-  const { data: fixedTermPositions = [] } = useFixedTermPositions(Boolean(user && features.canViewFixedTerms));
   const [selectedTxn, setSelectedTxn] = useState<any>(null);
   const { transfers: instTransfers, statusUnavailable } = useActiveLiquidation();
 
@@ -82,8 +76,7 @@ export default function DashboardPage() {
   const isTransmitting = activeTransfer?.status === "transfer_out";
 
   const accountById = new Map(accounts.map((a) => [a.id, a]));
-  const lockedFixedTermCurrencies = fixedTermPositions.map((p) => p.currency as BalanceCurrency);
-  const accountCurrencies = Array.from(new Set([...accounts.map((a) => accountCurrency(a, user)), ...lockedFixedTermCurrencies]));
+  const accountCurrencies = Array.from(new Set(accounts.map((a) => accountCurrency(a, user))));
   const hasMixedCurrencies = accountCurrencies.some((c) => c !== currency);
   const primaryAccount = accounts?.find(a => a.accountType === 'Brokerage Account') || accounts?.[0];
   const { data: primaryTransactions } = useAccountTransactions(primaryAccount?.id || 0);
@@ -121,10 +114,6 @@ export default function DashboardPage() {
     const hCurr = accountCurrency(accountById.get(i.accountId), user);
     return s + toPortfolioCurrency(evaluateHoldingValuation(i, liveQuoteMap, hCurr, liveValuationEnabled).marketValue, hCurr);
   }, 0) ?? 0;
-  const lockedFixedTermValue = fixedTermPositions.reduce((sum, p) => {
-    if (!["active", "paused", "early_exit_requested", "matured"].includes(p.status)) return sum;
-    return sum + toPortfolioCurrency(Number(p.principalAmount || 0), (p.currency || currency) as BalanceCurrency);
-  }, 0);
   const cashTotal      = accounts?.reduce((s, a) => s + toPortfolioCurrency(Math.max(0, Number(a.balance)), accountCurrency(a, user)), 0) ?? 0;
   const overdraftTotal = accounts?.reduce((s, a) => s + toPortfolioCurrency(Math.max(0, -Number(a.balance)), accountCurrency(a, user)), 0) ?? 0;
   const verifiedDebtAmount = (value: unknown): number | null => {
@@ -149,7 +138,7 @@ export default function DashboardPage() {
     : true;
   const totalOwed = totalUnpaid === null || suppliedOverdraftInvalid || !totalsConsistent ? null : proposedTotalOwed;
   const totalOwedValue = totalOwed === null ? "Unavailable" : fmt(totalOwed === 0 ? 0 : -totalOwed);
-  const totalBalance   = cashTotal + investValue + lockedFixedTermValue;
+  const totalBalance   = cashTotal + investValue;
   const cashUnavailable = accountsError || !accounts || accounts.some(a => !Number.isFinite(Number(a.balance)));
   const overdraftUnavailable = accountsError || !accounts || accounts.some(a =>
     (typeof a.balance === "string" && !a.balance.trim()) ||
@@ -281,25 +270,6 @@ export default function DashboardPage() {
               Portfolio summary and account balances
             </p>
           </div>
-          {canOpenAlertsInbox && (
-            <button
-              type="button"
-              onClick={() => setLocation("/settings?tab=notifications")}
-              data-testid="button-dashboard-notifications"
-              className="inline-flex items-center gap-2 h-9 px-3.5 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-card hover:bg-slate-50 dark:hover:bg-muted text-slate-800 dark:text-foreground text-xs font-medium transition-colors whitespace-nowrap shrink-0 shadow-2xs"
-            >
-              <Bell className="w-3.5 h-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" aria-hidden="true" />
-              <span>Alerts &amp; Inbox</span>
-              {totalUnread > 0 && (
-                <span
-                  data-testid="dashboard-notifications-unread-count"
-                  className="inline-flex min-w-5 h-5 items-center justify-center rounded bg-[var(--site-brand)] dark:bg-primary px-1.5 text-[11px] font-semibold text-white tabular-nums"
-                >
-                  {totalUnread > 99 ? "99+" : totalUnread}
-                </span>
-              )}
-            </button>
-          )}
         </div>
 
         {/* ── Portfolio Summary Card (Crisp White Private Bank) ───────────── */}
@@ -351,7 +321,6 @@ export default function DashboardPage() {
                     return features.canTransferInternal || features.canWireExternal || features.canInstitutionalTransfer;
                   }
                   if (href === "/investments") return features.canViewInvestments;
-                  if (href === "/fixed-terms") return features.canViewFixedTerms;
                   if (href === "/accounts") return features.canViewAccounts;
                   return true;
                 });
@@ -360,7 +329,7 @@ export default function DashboardPage() {
                 return (
                   <div className={cn(
                     "grid gap-2 w-full md:w-auto md:flex md:items-center shrink-0",
-                    visibleActions.length === 1 ? "grid-cols-1" : visibleActions.length === 2 ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4",
+                    visibleActions.length === 1 ? "grid-cols-1" : visibleActions.length === 2 ? "grid-cols-2" : "grid-cols-3",
                   )}>
                     {visibleActions.map(({ label, icon: Icon, href }) => {
                       const isDepositLocked = needsInitialDeposit && href !== "/accounts";
@@ -382,7 +351,7 @@ export default function DashboardPage() {
                           onClick={() => {
                             if (!isDepositLocked) setLocation(href);
                           }}
-                          data-funds-action={href !== "/accounts" && href !== "/fixed-terms" ? "" : undefined}
+                          data-funds-action={href !== "/accounts" ? "" : undefined}
                           className={cn(
                             "min-w-0 min-h-[40px] inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0",
                             isDepositLocked
@@ -405,8 +374,7 @@ export default function DashboardPage() {
 
             {!balanceUnavailable && totalBalance > 0 && (() => {
               const cashPct = Math.round((cashTotal / totalBalance) * 100);
-              const lockedPct = lockedFixedTermValue > 0 ? Math.round((lockedFixedTermValue / totalBalance) * 100) : 0;
-              const investPct = Math.max(0, 100 - cashPct - lockedPct);
+              const investPct = Math.max(0, 100 - cashPct);
               return (
                 <div className="space-y-2 pt-1">
                   <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-muted overflow-hidden flex">
@@ -422,12 +390,6 @@ export default function DashboardPage() {
                         style={{ width: `${investPct}%` }}
                       />
                     )}
-                    {lockedPct > 0 && (
-                      <div
-                        className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all"
-                        style={{ width: `${lockedPct}%` }}
-                      />
-                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-500 dark:text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5 tabular-nums">
@@ -438,12 +400,6 @@ export default function DashboardPage() {
                       <span className="w-2 h-2 rounded-xs bg-[var(--site-accent)] shrink-0" aria-hidden="true" />
                       Investments {investPct}%
                     </span>
-                    {lockedFixedTermValue > 0 && (
-                      <span className="inline-flex items-center gap-1.5 tabular-nums">
-                        <span className="w-2 h-2 rounded-xs bg-emerald-600 dark:bg-emerald-500 shrink-0" aria-hidden="true" />
-                        Locked fixed terms {lockedPct}%
-                      </span>
-                    )}
                   </div>
                 </div>
               );
@@ -471,10 +427,8 @@ export default function DashboardPage() {
               },
               {
                 label: 'Investments',
-                val: investmentsUnavailable ? "Unavailable" : fmt(investTotal + lockedFixedTermValue),
-                sub: lockedFixedTermValue > 0
-                  ? `Includes ${fmt(lockedFixedTermValue)} locked fixed term`
-                  : 'Recorded investment value',
+                val: investmentsUnavailable ? "Unavailable" : fmt(investTotal),
+                sub: 'Recorded investment value',
                 debt: false,
                 highlightDebt: false,
                 testId: "text-investment-value",
