@@ -1,5 +1,5 @@
 import { useInvestments, useAccounts, useBuyInvestment, useSellInvestment } from "@/hooks/use-finances";
-import { useFixedTermProducts } from "@/hooks/use-fixed-terms";
+import { useFixedTermProducts, useRequestHoldingEarlyRelease } from "@/hooks/use-fixed-terms";
 import { DEFAULT_ETF_SYMBOLS, DEFAULT_STOCK_SYMBOLS } from "@shared/market";
 import { accountLabel } from "@shared/account-display";
 import { accountCurrency, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
@@ -14,11 +14,20 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useEffect, useMemo, useState } from "react";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientControls } from "@/hooks/use-client-controls";
@@ -88,9 +97,12 @@ function formatDateIsoShort(dt: string | Date | null | undefined): string {
 
 function FixedTermLockInfoPopover({
   inv,
+  canRequestEarlyRelease,
+  onRequestEarlyRelease,
   onContactSupport,
 }: {
   inv: {
+    id: number;
     symbol: string;
     fixedTermLabel?: string | null;
     fixedTermMonths?: number | null;
@@ -99,13 +111,20 @@ function FixedTermLockInfoPopover({
     fixedTermMaturityDate?: string | Date | null;
     fixedTermLocked?: boolean | null;
     fixedTermAdminNotes?: string | null;
+    earlyReleaseStatus?: string | null;
+    earlyReleaseReason?: string | null;
+    earlyReleaseRequestedAt?: string | Date | null;
+    earlyReleaseDecisionReason?: string | null;
   };
+  canRequestEarlyRelease: boolean;
+  onRequestEarlyRelease: () => void;
   onContactSupport: () => void;
 }) {
   const hasTerm = Boolean(inv.fixedTermMonths != null || inv.fixedTermMaturityDate);
   const countdown = hasTerm ? formatCompactRemainingCountdown(inv.fixedTermMaturityDate) : null;
   const termShort = inv.fixedTermMonths != null ? formatCompactTermShort(inv.fixedTermMonths) : null;
   const lockedActive = Boolean(inv.fixedTermLocked && (!countdown || !countdown.isMatured));
+  const earlyStatus = inv.earlyReleaseStatus ?? "none";
 
   return (
     <Popover>
@@ -191,25 +210,67 @@ function FixedTermLockInfoPopover({
               </div>
             )}
 
+            {lockedActive && earlyStatus === "requested" && (
+              <div
+                className="rounded-md border border-amber-200/90 dark:border-amber-800/60 bg-amber-50/75 dark:bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 space-y-0.5"
+                data-testid={`holding-early-release-pending-${inv.id}`}
+              >
+                <p className="font-semibold">Early Release Under Review</p>
+                {inv.earlyReleaseReason && <p className="text-amber-800/90 dark:text-amber-200/80">{inv.earlyReleaseReason}</p>}
+              </div>
+            )}
+
+            {earlyStatus === "declined" && (
+              <div className="rounded-md border border-rose-200/80 dark:border-rose-800/60 bg-rose-50/70 dark:bg-rose-950/30 px-2.5 py-2 text-[11px] text-rose-900 dark:text-rose-200 space-y-0.5">
+                <p className="font-semibold">Early Release Declined</p>
+                {inv.earlyReleaseDecisionReason && (
+                  <p className="text-rose-800/90 dark:text-rose-200/80">{inv.earlyReleaseDecisionReason}</p>
+                )}
+              </div>
+            )}
+
+            {earlyStatus === "approved" && !lockedActive && (
+              <div className="rounded-md border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-2 text-[11px] text-emerald-900 dark:text-emerald-200">
+                <p className="font-semibold">Early Release Approved</p>
+                <p className="text-emerald-800/90 dark:text-emerald-200/80">
+                  Custody lock lifted — shares may now be sold.
+                </p>
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500 dark:text-muted-foreground leading-relaxed">
-              Fixed-term custody schedules are set at order placement and can only be updated by an administrator.
+              Fixed-term custody schedules are set at order placement and can only be updated or unlocked by Veritas Support.
             </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={onContactSupport}
-              className="w-full h-8 text-xs gap-1.5 border-slate-200 dark:border-border"
-            >
-              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-              Contact Support
-            </Button>
+
+            <div className="flex flex-col gap-1.5">
+              {lockedActive && canRequestEarlyRelease && earlyStatus !== "requested" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={onRequestEarlyRelease}
+                  data-testid={`button-request-holding-early-release-${inv.id}`}
+                  className="w-full h-8 text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+                >
+                  Request Early Release
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onContactSupport}
+                className="w-full h-8 text-xs gap-1.5 border-slate-200 dark:border-border"
+              >
+                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                Contact Support
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="space-y-2.5">
             <p className="text-xs font-semibold text-slate-900 dark:text-foreground">Standard Liquid Custody</p>
             <p className="text-[11px] text-slate-500 dark:text-muted-foreground leading-relaxed">
-              No fixed-term maturity hold is attached to this holding. Only an administrator can attach or modify a fixed-term custody period on existing positions.
+              No fixed-term maturity hold is attached to this holding. Only Veritas Support can attach or modify a fixed-term custody period on existing positions.
             </p>
             <Button
               type="button"
@@ -247,7 +308,7 @@ function FixedTermOrderHighlightPopover({ onContactSupport }: { onContactSupport
       >
         <p className="text-xs font-semibold text-slate-900 dark:text-foreground">About Fixed-Term Lock-Ups</p>
         <p className="text-[11px] text-slate-600 dark:text-muted-foreground leading-relaxed">
-          Select your preferred custody duration (7 months or longer) before starting an investment. Locked shares remain held until maturity and cannot be sold or altered by clients — only an administrator can update or release an attached fixed term.
+          Select your preferred custody duration (7 months or longer) before starting an investment. Locked shares remain held until maturity and can only be updated or unlocked early upon Veritas Support review.
         </p>
         <button
           type="button"
@@ -267,6 +328,7 @@ export default function InvestmentsPage() {
   const { data: accounts } = useAccounts();
   const buyMutation = useBuyInvestment();
   const sellMutation = useSellInvestment();
+  const requestEarlyReleaseMutation = useRequestHoldingEarlyRelease();
   const { toast } = useToast();
   const { user } = useAuth();
   const { platform, features } = useClientControls();
@@ -274,6 +336,8 @@ export default function InvestmentsPage() {
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = user?.initialDepositStatus === "required" || initialDepositPending;
   const kycRequired = Boolean(user?.kycStatus && user.kycStatus !== "verified");
+  const [earlyReleaseTarget, setEarlyReleaseTarget] = useState<NonNullable<typeof investments>[number] | null>(null);
+  const [earlyReleaseReason, setEarlyReleaseReason] = useState("");
 
   const fixedTermProductsQuery = useFixedTermProducts(
     Boolean(user && features.canViewInvestments && features.canViewFixedTerms),
@@ -549,7 +613,7 @@ export default function InvestmentsPage() {
     if (sellLockStatus.unlockedShares <= 0 && sellLockStatus.lockedShares > 0) {
       toast({
         title: "Fixed-term hold active",
-        description: `Only an administrator can modify or release fixed terms${sellLockStatus.earliestMaturity ? ` (matures ${sellLockStatus.earliestMaturity})` : ""}. Contact Support for assistance.`,
+        description: `Only Veritas Support can modify or release fixed terms${sellLockStatus.earliestMaturity ? ` (matures ${sellLockStatus.earliestMaturity})` : ""}. Submit an Early Release Request or contact Support.`,
         variant: "destructive",
       });
       return;
@@ -685,7 +749,7 @@ export default function InvestmentsPage() {
                 content={
                   kycRequired
                     ? "New enrollments must complete KYC identity verification first, followed by an initial deposit, before unlocking full account features."
-                    : "Your portfolio investments unlock automatically once an administrator verifies your initial deposit."
+                    : "Your portfolio investments unlock automatically once Veritas Support verifies your initial deposit."
                 }
               />
             </div>
@@ -906,26 +970,71 @@ export default function InvestmentsPage() {
                         {canSell && (
                         <TabsContent value="sell" className="space-y-4">
                           {sellSymbolLots.length > 0 && sellLockStatus.unlockedShares <= 0 && sellLockStatus.lockedShares > 0 ? (
-                            <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/75 dark:bg-amber-950/30 p-3 space-y-2 text-xs">
+                            <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/75 dark:bg-amber-950/30 p-3 space-y-2.5 text-xs">
                               <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
                                 <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                 <span>
                                   {selectedSymbol} locked until {sellLockStatus.earliestMaturity ?? "maturity"}
                                 </span>
                               </div>
-                              <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
-                                Only an administrator can modify or unlock an active fixed-term holding.
-                              </p>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setLocation("/settings?tab=chat")}
-                                className="h-8 w-full text-xs gap-1.5 bg-white dark:bg-card border-amber-300/80 dark:border-amber-700"
-                              >
-                                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                                Contact Support
-                              </Button>
+                              {(() => {
+                                const firstLockedLot = sellSymbolLots.find((l) => isLotCurrentlyLocked(l));
+                                const pendingLot = sellSymbolLots.find(
+                                  (l) => isLotCurrentlyLocked(l) && l.earlyReleaseStatus === "requested",
+                                );
+                                const declinedLot = sellSymbolLots.find(
+                                  (l) => isLotCurrentlyLocked(l) && l.earlyReleaseStatus === "declined",
+                                );
+                                return (
+                                  <>
+                                    {pendingLot ? (
+                                      <div className="rounded bg-white/80 dark:bg-card/80 border border-amber-200/80 dark:border-amber-800/50 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 space-y-0.5">
+                                        <p className="font-semibold">Early release request under review</p>
+                                        {pendingLot.earlyReleaseReason && (
+                                          <p className="text-amber-800/90 dark:text-amber-200/80">{pendingLot.earlyReleaseReason}</p>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <>
+                                        {declinedLot?.earlyReleaseDecisionReason && (
+                                          <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed">
+                                            Previous request declined: {declinedLot.earlyReleaseDecisionReason}
+                                          </p>
+                                        )}
+                                        <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
+                                          Only Veritas Support can modify or unlock an active fixed-term holding.
+                                        </p>
+                                      </>
+                                    )}
+                                    <div className="flex flex-col gap-1.5">
+                                      {features.canRequestEarlyFixedTermExit && firstLockedLot && !pendingLot && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          onClick={() => {
+                                            setEarlyReleaseTarget(firstLockedLot);
+                                            setEarlyReleaseReason("");
+                                          }}
+                                          data-testid="button-sell-panel-request-early-release"
+                                          className="h-8 w-full text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+                                        >
+                                          Request Early Release
+                                        </Button>
+                                      )}
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => setLocation("/settings?tab=chat")}
+                                        className="h-8 w-full text-xs gap-1.5 bg-white dark:bg-card border-amber-300/80 dark:border-amber-700"
+                                      >
+                                        <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                                        Contact Support
+                                      </Button>
+                                    </div>
+                                  </>
+                                );
+                              })()}
                             </div>
                           ) : (
                             <>
@@ -1090,6 +1199,11 @@ export default function InvestmentsPage() {
                                             <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                             {countdown.compact}
                                           </span>
+                                          {isLockedActive && inv.earlyReleaseStatus === "requested" && (
+                                            <span className="font-mono text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                                              Release Pending
+                                            </span>
+                                          )}
                                         </div>
                                       ) : (
                                         <span className="font-mono text-[11px] text-slate-500 dark:text-muted-foreground">
@@ -1098,6 +1212,11 @@ export default function InvestmentsPage() {
                                       )}
                                       <FixedTermLockInfoPopover
                                         inv={inv}
+                                        canRequestEarlyRelease={features.canRequestEarlyFixedTermExit}
+                                        onRequestEarlyRelease={() => {
+                                          setEarlyReleaseTarget(inv);
+                                          setEarlyReleaseReason("");
+                                        }}
                                         onContactSupport={() => setLocation("/settings?tab=chat")}
                                       />
                                     </div>
@@ -1488,6 +1607,96 @@ export default function InvestmentsPage() {
           </div>
         )}
       </div>
+
+      <Dialog
+        open={Boolean(earlyReleaseTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEarlyReleaseTarget(null);
+            setEarlyReleaseReason("");
+          }
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-md bg-white dark:bg-card border-slate-200 dark:border-border text-slate-900 dark:text-foreground"
+          data-testid="dialog-request-holding-early-release"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[var(--site-brand)]" aria-hidden="true" />
+              Request Early Release · {earlyReleaseTarget?.symbol}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500 dark:text-muted-foreground">
+              {earlyReleaseTarget
+                ? `Submit an early release review request for ${Number(earlyReleaseTarget.shares).toFixed(4)} shares of ${earlyReleaseTarget.symbol} (Mat. ${formatDateIsoShort(earlyReleaseTarget.fixedTermMaturityDate)}). Veritas Support will review your request and notify you once a decision is made.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2 py-1">
+            <Label htmlFor="early-release-reason-input" className="text-xs font-medium text-slate-700 dark:text-foreground">
+              Reason for Early Release
+            </Label>
+            <Textarea
+              id="early-release-reason-input"
+              rows={3}
+              maxLength={500}
+              value={earlyReleaseReason}
+              onChange={(e) => setEarlyReleaseReason(e.target.value)}
+              placeholder="Briefly explain why you are requesting early release prior to maturity..."
+              data-testid="textarea-holding-early-release-reason"
+              className="text-xs bg-white dark:bg-background border-slate-200 dark:border-border resize-none"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-muted-foreground">
+              Minimum 5 characters. Submitting this request does not automatically sell shares until Veritas Support lifts the custody lock.
+            </p>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setEarlyReleaseTarget(null)}
+              className="text-xs"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={earlyReleaseReason.trim().length < 5 || requestEarlyReleaseMutation.isPending}
+              data-testid="button-submit-holding-early-release"
+              onClick={() => {
+                if (!earlyReleaseTarget) return;
+                requestEarlyReleaseMutation.mutate(
+                  { id: earlyReleaseTarget.id, reason: earlyReleaseReason.trim() },
+                  {
+                    onSuccess: () => {
+                      toast({
+                        title: "Early Release Requested",
+                        description: `Your early release request for ${earlyReleaseTarget.symbol} has been sent to Veritas Support for review.`,
+                      });
+                      setEarlyReleaseTarget(null);
+                      setEarlyReleaseReason("");
+                    },
+                    onError: (err: any) => {
+                      toast({
+                        title: "Request Failed",
+                        description: err?.message || "Could not submit early release request.",
+                        variant: "destructive",
+                      });
+                    },
+                  },
+                );
+              }}
+              className="text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+            >
+              {requestEarlyReleaseMutation.isPending ? "Submitting..." : "Submit Request"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </LayoutShell>
   );
 }

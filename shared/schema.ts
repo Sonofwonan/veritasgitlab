@@ -192,6 +192,12 @@ export const investments = pgTable("investments", {
   fixedTermLocked: boolean("fixed_term_locked").notNull().default(false),
   fixedTermAdminNotes: text("fixed_term_admin_notes"),
   fixedTermAgreedAt: timestamp("fixed_term_agreed_at"),
+  earlyReleaseStatus: text("early_release_status").notNull().default("none"), // none | requested | approved | declined
+  earlyReleaseReason: text("early_release_reason"),
+  earlyReleaseRequestedAt: timestamp("early_release_requested_at"),
+  earlyReleaseReviewedAt: timestamp("early_release_reviewed_at"),
+  earlyReleaseReviewedBy: text("early_release_reviewed_by"),
+  earlyReleaseDecisionReason: text("early_release_decision_reason"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

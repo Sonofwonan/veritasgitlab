@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Globe,
   History,
   KeyRound,
@@ -106,6 +108,7 @@ export function SecuritySettings() {
   const [passwordFields, setPasswordFields] = useState<PasswordFields>(emptyPassword);
   const [reauthFields, setReauthFields] = useState<ReauthFields>(emptyReauth);
   const [setupResult, setSetupResult] = useState<SetupResult | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
   const [error, setError] = useState("");
   const [sessionsFeedback, setSessionsFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
@@ -142,14 +145,21 @@ export function SecuritySettings() {
 
   const canDisableTwoFactor = features.canDisable2fa && !features.lockSecurityPreferences;
 
+  const normalizeCodeInput = (raw: string) => {
+    const trimmed = raw.trim();
+    const compact = trimmed.replace(/[\s-]+/g, "");
+    return /^\d{6}$/.test(compact) ? compact : trimmed;
+  };
+
   const passwordMutation = useMutation({
     gcTime: 0,
     mutationFn: async (payload: PasswordFields) => {
+      const normalizedCode = normalizeCodeInput(payload.code);
       const body = {
         currentPassword: payload.currentPassword,
         newPassword: payload.newPassword,
         confirmPassword: payload.confirmPassword,
-        ...(payload.code.trim() ? { code: payload.code.trim() } : {}),
+        ...(normalizedCode ? { code: normalizedCode } : {}),
       };
       const response = await apiRequest("POST", securityPaths.password, body);
       return response.json().catch(() => ({}));
@@ -185,12 +195,23 @@ export function SecuritySettings() {
         queryClient.invalidateQueries({ queryKey: ["/api/user"] }),
       ]);
     },
-    onError: (e) => setError(messageFrom(e, "That code could not be verified. Check it and try again.")),
+    onError: (e) => {
+      const msg = messageFrom(e, "That code could not be verified. Check it and try again.");
+      if (/expired|start again/i.test(msg)) {
+        setSetupResult(null);
+        setReauthFields(emptyReauth);
+      }
+      setError(msg);
+    },
   });
 
   const disableMutation = useMutation({
     gcTime: 0,
-    mutationFn: async (body: ReauthFields) => (await apiRequest("POST", securityPaths.disable, body)).json(),
+    mutationFn: async (body: ReauthFields) =>
+      (await apiRequest("POST", securityPaths.disable, {
+        currentPassword: body.currentPassword,
+        code: normalizeCodeInput(body.code),
+      })).json(),
     onSuccess: async () => {
       setDialog(null);
       setReauthFields(emptyReauth);
@@ -263,6 +284,7 @@ export function SecuritySettings() {
     setPasswordFields(emptyPassword);
     setReauthFields(emptyReauth);
     setSetupResult(null);
+    setCopiedSecret(false);
     setError("");
     setupMutation.reset();
     confirmMutation.reset();
@@ -856,10 +878,30 @@ export function SecuritySettings() {
               </div>
               <details className="rounded-md border border-border px-3 py-2 text-sm">
                 <summary className="cursor-pointer font-medium">Enter key manually</summary>
-                <p className="mt-2 break-all font-mono text-xs tracking-wide" aria-label="Authenticator setup key">
-                  {setupResult.secret}
-                </p>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="break-all font-mono text-xs tracking-wide" aria-label="Authenticator setup key">
+                    {setupResult.secret}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 shrink-0 gap-1 px-2 text-xs"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(setupResult.secret).then(() => {
+                        setCopiedSecret(true);
+                        window.setTimeout(() => setCopiedSecret(false), 2000);
+                      }).catch(() => {});
+                    }}
+                  >
+                    {copiedSecret ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copiedSecret ? "Copied" : "Copy"}
+                  </Button>
+                </div>
               </details>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                If you previously added Veritas Wealth in your authenticator app, remove the older entry first and make sure your phone&apos;s Date &amp; Time is set to Automatic.
+              </p>
               <SecurityField
                 id="security-setup-code"
                 label="Six-digit authenticator code"
@@ -872,8 +914,8 @@ export function SecuritySettings() {
               />
               {error && (
                 <p role="alert" className="flex gap-2 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  {error}
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
                 </p>
               )}
               <DialogFooter className="flex-col-reverse gap-2 sm:flex-row">

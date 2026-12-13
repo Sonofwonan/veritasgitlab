@@ -13,7 +13,7 @@ import type {
   SecurityOutcome,
   SecuritySeverity,
 } from "@shared/security";
-import { decryptSecret, digest, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
+import { decryptSecret, digest, normalizeTotpCodeCandidate, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
 import { extractRequestAuditContext, sanitizeAuditMetadata } from "./audit-context";
 
 export type SecurityState = {
@@ -645,11 +645,12 @@ export async function consumeFactor(
   toleranceSeconds?: number,
 ) {
   if (!state.mfa_enabled || !state.secret) throw new SecurityError(409, "Two-factor authentication is not set up.");
-  if (/^\d{6}$/.test(code)) {
+  const normalizedCode = normalizeTotpCodeCandidate(code);
+  if (/^\d{6}$/.test(normalizedCode)) {
     const effectiveTolerance = toleranceSeconds ?? (await resolveEffective2faPolicy(state.user_id)).totpToleranceSeconds;
     const step = await verifyTotp(
       decryptSecret(state.secret, state.user_id),
-      code,
+      normalizedCode,
       Number(state.last_totp_step),
       Math.floor(Date.now() / 1000),
       effectiveTolerance,
@@ -657,10 +658,10 @@ export async function consumeFactor(
     if (step === null) throw new SecurityError(400, "Enter a new code from your authenticator app.");
     await db.query("UPDATE client_security SET last_totp_step=$2 WHERE user_id=$1", [state.user_id, step]);
   } else {
-    if (!/^[a-f0-9]{20}$/i.test(code.replace(/-/g, ""))) throw new SecurityError(400, "Enter a valid security or recovery code.");
+    if (!/^[a-f0-9]{20}$/i.test(normalizedCode.replace(/-/g, ""))) throw new SecurityError(400, "Enter a valid security or recovery code.");
     const result = await db.query(
       "UPDATE client_security_recovery SET consumed_at=NOW() WHERE user_id=$1 AND digest=$2 AND consumed_at IS NULL RETURNING id",
-      [state.user_id, recoveryDigest(state.user_id, code)],
+      [state.user_id, recoveryDigest(state.user_id, normalizedCode)],
     );
     if (result.rowCount !== 1) throw new SecurityError(400, "This recovery code is invalid or has already been used.");
   }
@@ -1693,10 +1694,11 @@ export async function verifyAndClearExtraVerification(
       if (!secState || !secState.mfa_enabled || !secState.secret) {
         throw new SecurityError(409, "Two-factor authenticator app is not enrolled on this profile.");
       }
-      if (/^\d{6}$/.test(trimmed)) {
+      const normalizedAuthenticatorCode = normalizeTotpCodeCandidate(trimmed);
+      if (/^\d{6}$/.test(normalizedAuthenticatorCode)) {
         const step = await verifyTotp(
           decryptSecret(secState.secret, userId),
-          trimmed,
+          normalizedAuthenticatorCode,
           Number(secState.last_totp_step),
           Math.floor(Date.now() / 1000),
           toleranceSeconds,

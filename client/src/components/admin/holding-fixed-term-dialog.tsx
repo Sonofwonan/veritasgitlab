@@ -42,6 +42,12 @@ export type HoldingFixedTermTarget = {
   fixedTermMaturityDate?: string | Date | null;
   fixedTermLocked?: boolean | null;
   fixedTermAdminNotes?: string | null;
+  earlyReleaseStatus?: string | null;
+  earlyReleaseReason?: string | null;
+  earlyReleaseRequestedAt?: string | Date | null;
+  earlyReleaseReviewedAt?: string | Date | null;
+  earlyReleaseReviewedBy?: string | null;
+  earlyReleaseDecisionReason?: string | null;
 };
 
 function toIsoDateInput(dt?: string | Date | null, fallbackNow = false): string {
@@ -66,6 +72,12 @@ export function HoldingFixedTermBadge({ holding }: { holding: HoldingFixedTermTa
         {shortTerm} · {countdown.maturityShort}
       </StatusLabel>
       <span className="font-mono text-[11px] text-slate-400 tabular-nums">{countdown.compact}</span>
+      {isLocked && holding.earlyReleaseStatus === "requested" && (
+        <StatusLabel tone="amber">Early Release Req.</StatusLabel>
+      )}
+      {isLocked && holding.earlyReleaseStatus === "declined" && (
+        <StatusLabel tone="red">Release Declined</StatusLabel>
+      )}
     </div>
   );
 }
@@ -221,6 +233,12 @@ export function AdminHoldingFixedTermDialog({
         </DialogHeader>
 
         <div className="space-y-3.5 text-xs py-1">
+          {holding?.earlyReleaseStatus === "requested" && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200 space-y-0.5">
+              <p className="font-semibold">Pending Client Early Release Request</p>
+              {holding.earlyReleaseReason && <p className="text-amber-200/90">{holding.earlyReleaseReason}</p>}
+            </div>
+          )}
           <div className="space-y-1.5">
             <Label className="text-xs text-slate-300">Apply Fixed-Term Offering Preset</Label>
             <Select value={selectedPreset} onValueChange={handleSelectPreset}>
@@ -368,6 +386,178 @@ export function AdminHoldingFixedTermDialog({
               {saveMutation.isPending ? "Saving…" : "Save Fixed Term"}
             </Button>
           </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function AdminHoldingEarlyReleaseDecisionDialog({
+  holding,
+  defaultDecision = "approve_unlock",
+  open,
+  onOpenChange,
+  adminKey,
+  onSaved,
+}: {
+  holding: HoldingFixedTermTarget | null;
+  defaultDecision?: "approve_unlock" | "decline";
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  adminKey: string;
+  onSaved?: () => void;
+}) {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [decision, setDecision] = useState<"approve_unlock" | "decline">(defaultDecision);
+  const [reason, setReason] = useState("");
+  const [notifyClient, setNotifyClient] = useState(true);
+
+  useEffect(() => {
+    if (!open || !holding) return;
+    setDecision(defaultDecision);
+    setReason(
+      defaultDecision === "approve_unlock"
+        ? "Early release approved and fixed-term custody lock lifted."
+        : "Early release request declined under active fixed-term custody terms.",
+    );
+    setNotifyClient(true);
+  }, [open, holding, defaultDecision]);
+
+  const decisionMutation = useMutation({
+    mutationFn: async () => {
+      if (!holding) return;
+      const res = await adminFetch(`/api/admin/investments/${holding.id}/early-release-decision`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          decision,
+          reason: reason.trim() || undefined,
+          notifyClient,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.message || "Failed to process early release decision");
+      return json;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/api/admin/investments"] });
+      if (holding?.userId) {
+        qc.invalidateQueries({ queryKey: ["/api/admin/users", holding.userId, "details"] });
+      }
+      qc.invalidateQueries({ queryKey: ["/api/investments"] });
+      onSaved?.();
+      onOpenChange(false);
+      toast({
+        title: decision === "approve_unlock" ? "Holding unlocked for client" : "Early release request declined",
+        description:
+          decision === "approve_unlock"
+            ? `${holding?.symbol} custody lock has been lifted.`
+            : `${holding?.symbol} remains locked until maturity.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({ title: "Action failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="bg-[#0E1623] border-slate-800 text-white sm:max-w-md"
+        data-testid="dialog-admin-holding-early-release-decision"
+      >
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold flex items-center gap-2">
+            {decision === "approve_unlock" ? (
+              <Unlock className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Lock className="w-4 h-4 text-amber-400" />
+            )}
+            Review Holding Early Release · {holding?.symbol}
+          </DialogTitle>
+          <DialogDescription className="text-xs text-slate-400">
+            {holding
+              ? `${Number(holding.shares).toFixed(4)} shares${holding.accountLabel ? ` (${holding.accountLabel})` : ""}`
+              : ""}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3 text-xs py-1">
+          {holding?.earlyReleaseReason && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-amber-200 space-y-0.5">
+              <p className="font-semibold">Client Request Reason:</p>
+              <p className="text-amber-100/90">{holding.earlyReleaseReason}</p>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <Label className="text-xs text-slate-300">Decision</Label>
+            <Select
+              value={decision}
+              onValueChange={(v) => {
+                const next = v as "approve_unlock" | "decline";
+                setDecision(next);
+                setReason(
+                  next === "approve_unlock"
+                    ? "Early release approved and fixed-term custody lock lifted."
+                    : "Early release request declined under active fixed-term custody terms.",
+                );
+              }}
+            >
+              <SelectTrigger className="h-9 bg-slate-900 border-slate-700 text-white text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="approve_unlock">Approve &amp; Lift Custody Lock</SelectItem>
+                <SelectItem value="decline">Decline Request &amp; Keep Lock</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label className="text-xs text-slate-300">Decision Note / Reason Sent to Client</Label>
+            <Textarea
+              rows={3}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              className="bg-slate-900 border-slate-700 text-white text-xs resize-none"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer text-slate-300">
+            <Checkbox checked={notifyClient} onCheckedChange={(c) => setNotifyClient(Boolean(c))} />
+            <span>Notify client (Portal Inbox + Email)</span>
+          </label>
+        </div>
+
+        <DialogFooter className="gap-2 pt-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            className="border-slate-700 text-slate-300 text-xs"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={decisionMutation.isPending}
+            onClick={() => decisionMutation.mutate()}
+            data-testid="button-confirm-holding-early-release-decision"
+            className={
+              decision === "approve_unlock"
+                ? "bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                : "bg-amber-600 hover:bg-amber-500 text-white text-xs"
+            }
+          >
+            {decisionMutation.isPending
+              ? "Processing…"
+              : decision === "approve_unlock"
+                ? "Approve & Unlock"
+                : "Confirm Decline"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

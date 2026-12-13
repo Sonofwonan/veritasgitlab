@@ -566,7 +566,10 @@ export default function SettingsPage({
       setContactError("Enter your current password to confirm these changes.");
       return;
     }
-    if (user?.twoFactorEnabled && !code.trim()) {
+    const trimmedCode = code.trim();
+    const compactCode = trimmedCode.replace(/[\s-]+/g, "");
+    const normalizedAuthCode = /^\d{6}$/.test(compactCode) ? compactCode : trimmedCode;
+    if (user?.twoFactorEnabled && !normalizedAuthCode) {
       setContactError("Enter an authenticator or recovery code to confirm these changes.");
       return;
     }
@@ -574,7 +577,7 @@ export default function SettingsPage({
       ...parsed.data,
       phoneCountry,
       currentPassword,
-      ...(user?.twoFactorEnabled ? { code: code.trim() } : {}),
+      ...(user?.twoFactorEnabled ? { code: normalizedAuthCode } : {}),
     });
   };
 

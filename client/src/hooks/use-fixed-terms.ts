@@ -91,3 +91,16 @@ export function useRedeemMaturedFixedTerm() {
     },
   });
 }
+
+export function useRequestHoldingEarlyRelease() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, reason }: { id: number; reason: string }) => {
+      const res = await apiRequest("POST", `/api/investments/${id}/request-early-release`, { reason });
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [api.investments.list.path] });
+    },
+  });
+}

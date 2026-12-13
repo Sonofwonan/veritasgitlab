@@ -741,9 +741,19 @@ function AdminDashboard({
     refetchInterval: refreshIntervalMs,
   });
 
-  const pendingFixedTermExitCount = Array.isArray(adminFixedTermPositions)
-    ? adminFixedTermPositions.filter((p: any) => p.status === "early_exit_requested").length
-    : 0;
+  const { data: adminInvestmentsList = [] } = useQuery<any[]>({
+    queryKey: ["/api/admin/investments"],
+    queryFn: () => adminGet("/api/admin/investments"),
+    refetchInterval: refreshIntervalMs,
+  });
+
+  const pendingFixedTermExitCount =
+    (Array.isArray(adminFixedTermPositions)
+      ? adminFixedTermPositions.filter((p: any) => p.status === "early_exit_requested").length
+      : 0) +
+    (Array.isArray(adminInvestmentsList)
+      ? adminInvestmentsList.filter((inv: any) => inv.earlyReleaseStatus === "requested").length
+      : 0);
 
   const toggleKillSwitchMutation = useMutation({
     mutationFn: async (patch: Partial<PlatformSettings>) => {

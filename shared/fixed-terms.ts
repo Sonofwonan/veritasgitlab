@@ -63,6 +63,16 @@ export const FIXED_TERM_STATUS_LABELS: Record<FixedTermPositionStatus, string> =
   cancelled: "Cancelled / Void",
 };
 
+export const HOLDING_EARLY_RELEASE_STATUSES = [
+  "none",
+  "requested",
+  "approved",
+  "declined",
+] as const;
+
+export type HoldingEarlyReleaseStatus = (typeof HOLDING_EARLY_RELEASE_STATUSES)[number];
+export const holdingEarlyReleaseStatusSchema = z.enum(HOLDING_EARLY_RELEASE_STATUSES);
+
 export const FIXED_TERM_CURRENCY_OPTIONS = ["MULTI", ...BALANCE_CURRENCIES] as const;
 export type FixedTermCurrencyOption = (typeof FIXED_TERM_CURRENCY_OPTIONS)[number];
 

@@ -2045,6 +2045,12 @@ export function registerAdminControlRoutes(
                 COALESCE(i.fixed_term_locked, FALSE) AS "fixedTermLocked",
                 i.fixed_term_admin_notes AS "fixedTermAdminNotes",
                 i.fixed_term_agreed_at AS "fixedTermAgreedAt",
+                COALESCE(i.early_release_status, 'none') AS "earlyReleaseStatus",
+                i.early_release_reason AS "earlyReleaseReason",
+                i.early_release_requested_at AS "earlyReleaseRequestedAt",
+                i.early_release_reviewed_at AS "earlyReleaseReviewedAt",
+                i.early_release_reviewed_by AS "earlyReleaseReviewedBy",
+                i.early_release_decision_reason AS "earlyReleaseDecisionReason",
                 i.created_at AS "createdAt",
                 COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "accountLabel",
                 a.user_id AS "userId",
@@ -2052,7 +2058,7 @@ export function registerAdminControlRoutes(
          FROM investments i
          JOIN accounts a ON a.id = i.account_id
          JOIN users u ON u.id = a.user_id
-         ORDER BY i.id DESC`,
+         ORDER BY CASE WHEN COALESCE(i.early_release_status, 'none') = 'requested' THEN 0 ELSE 1 END, i.id DESC`,
       );
       return res.json(rows);
     } catch (err: any) {
@@ -2109,6 +2115,12 @@ export function registerAdminControlRoutes(
           fixedTermLocked: input.fixedTermLocked ?? termMonths != null,
           fixedTermAdminNotes: input.fixedTermAdminNotes ?? null,
           fixedTermAgreedAt: termMonths != null ? new Date().toISOString() : null,
+          earlyReleaseStatus: "none",
+          earlyReleaseReason: null,
+          earlyReleaseRequestedAt: null,
+          earlyReleaseReviewedAt: null,
+          earlyReleaseReviewedBy: null,
+          earlyReleaseDecisionReason: null,
           createdAt: new Date().toISOString(),
         };
         memoryInvestmentsFallback.set(created.id, created);

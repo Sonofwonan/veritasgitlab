@@ -827,6 +827,9 @@ describe("Veritas Bot full client UI snapshot & fixed-term comprehension", () =>
             fixedTermLocked: true,
             fixedTermAdminNotes: "Locked by admin under 2-year custody mandate.",
             fixedTermAgreedAt: new Date("2026-12-13T00:00:00Z"),
+            earlyReleaseStatus: "requested",
+            earlyReleaseReason: "Need funds after administrator review",
+            earlyReleaseRequestedAt: new Date("2026-12-13T00:00:00Z"),
           } as any,
         ],
         fixedTermProducts: DEFAULT_FIXED_TERM_PRODUCTS.map((p, idx) => ({
@@ -909,6 +912,9 @@ describe("Veritas Bot full client UI snapshot & fixed-term comprehension", () =>
     assert.equal(snapshot.holdings[0].fixedTerm?.remainingCountdown, "2Y");
     assert.equal(snapshot.holdings[0].fixedTerm?.isLockedForSelling, true);
     assert.equal(snapshot.holdings[0].fixedTerm?.compactBadgeDisplay, "2Y · 2028-12-13 (2Y)");
+    assert.equal(snapshot.holdings[0].fixedTerm?.earlyReleaseStatus, "requested");
+    assert.doesNotMatch(snapshot.holdings[0].fixedTerm?.earlyReleaseReason || "", /\badmin(?:istrator)?\b/i);
+    assert.equal(snapshot.portalPolicy.featureAccess.requestEarlyFixedTermExit, true);
     assert.doesNotMatch(snapshot.holdings[0].fixedTerm?.note || "", /\badmin(?:istrator)?\b/i);
     assert.doesNotMatch(snapshot.activeClientNotice?.title || "", /\badmin(?:istrator)?\b/i);
     assert.doesNotMatch(snapshot.activeClientNotice?.message || "", /\badmin(?:istrator)?\b/i);

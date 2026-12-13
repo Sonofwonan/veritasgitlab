@@ -18,7 +18,8 @@ export async function comparePasswords(password: string, stored: string) {
 }
 
 function encryptionKey() {
-  const value = process.env.MFA_ENCRYPTION_KEY || "";
+  const raw = (process.env.MFA_ENCRYPTION_KEY || "").trim();
+  const value = raw.replace(/^(['"])(.*)\1$/, "$2").trim();
   const key = /^[a-f0-9]{64}$/i.test(value) ? Buffer.from(value, "hex") :
     /^[A-Za-z0-9+/]{43}=?$/.test(value) ? Buffer.from(value, "base64") : Buffer.alloc(0);
   if (key.length !== 32) throw new SecurityError(503, "Two-factor setup needs a security update. Please contact support.");
@@ -58,6 +59,12 @@ export const newRecoveryCodes = () => Array.from({ length: 10 }, () => randomByt
 
 const AUTHENTICATOR_PERIOD_SECONDS = 30;
 export const AUTHENTICATOR_TOLERANCE_SECONDS = 60;
+
+export function normalizeTotpCodeCandidate(code: string): string {
+  const trimmed = String(code ?? "").trim();
+  const compact = trimmed.replace(/[\s-]+/g, "");
+  return /^\d{6}$/.test(compact) ? compact : trimmed;
+}
 
 export function clampTotpToleranceSeconds(toleranceSeconds?: number | null): number {
   const numeric = Number(toleranceSeconds);

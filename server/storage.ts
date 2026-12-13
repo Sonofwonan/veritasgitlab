@@ -378,7 +378,7 @@ export class DatabaseStorage implements IStorage {
             : null;
           throw Object.assign(
             new Error(
-              `This ${symbol} investment is locked under a fixed term${matIso ? ` until ${matIso}` : ""}. Only an administrator can modify fixed terms — contact Support for assistance.`,
+              `This ${symbol} investment is locked under a fixed term${matIso ? ` until ${matIso}` : ""}. Only Veritas Support can modify or release fixed terms — submit an Early Release Request or contact Support.`,
             ),
             { status: 403 },
           );
@@ -414,7 +414,7 @@ export class DatabaseStorage implements IStorage {
               : null;
             throw Object.assign(
               new Error(
-                `${symbol} shares are locked under a fixed term${matIso ? ` until ${matIso}` : ""}. Only an administrator can modify fixed terms — contact Support for assistance.`,
+                `${symbol} shares are locked under a fixed term${matIso ? ` until ${matIso}` : ""}. Only Veritas Support can modify or release fixed terms — submit an Early Release Request or contact Support.`,
               ),
               { status: 403 },
             );

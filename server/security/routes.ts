@@ -6,7 +6,7 @@ import { hasDatabaseConfig, pool } from "../db";
 import { storage } from "../storage";
 import type { User } from "@shared/schema";
 import { securityPaths } from "@shared/security";
-import { comparePasswords, decryptSecret, digest, encryptSecret, generateSecret, hashPassword, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
+import { comparePasswords, decryptSecret, digest, encryptSecret, generateSecret, hashPassword, normalizeTotpCodeCandidate, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
 import {
   audit,
   consumeFactor,
@@ -205,7 +205,10 @@ export function registerSecurityRoutes(app: Express) {
   }));
 
   app.post(securityPaths.confirm, ...sensitive, securityHandler(async (req, res) => {
-    const { code } = z.object({ code: z.string().trim().regex(/^\d{6}$/, "Enter the six-digit code from your app.") }).strict().parse(req.body);
+    const { code: rawCode } = z.object({
+      code: z.string().trim().max(32).refine((val) => /^\d{6}$/.test(normalizeTotpCodeCandidate(val)), "Enter the six-digit code from your app."),
+    }).strict().parse(req.body);
+    const code = normalizeTotpCodeCandidate(rawCode);
     const user = req.user as User;
     await rateLimit(`security:${user.id}`);
     const policy = await resolveEffective2faPolicy(user.id);
@@ -316,7 +319,7 @@ export function registerSecurityRoutes(app: Express) {
           category: "auth",
           actorType: "client",
           actorId: String(pending.userId),
-          metadata: { method: /^\d{6}$/.test(code) ? "totp" : "recovery_code" },
+          metadata: { method: /^\d{6}$/.test(normalizeTotpCodeCandidate(code)) ? "totp" : "recovery_code" },
         });
         return state.version;
       });

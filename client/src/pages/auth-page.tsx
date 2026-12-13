@@ -559,14 +559,23 @@ export default function AuthPage() {
     }
   };
 
+  const normalizeChallengeCode = (raw: string) => {
+    const trimmed = raw.trim();
+    const compact = trimmed.replace(/[\s-]+/g, "");
+    return /^\d{6}$/.test(compact) ? compact : trimmed;
+  };
+
   const submitExtraVerification = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!extraCode.trim() || verifyExtraChallenge.isPending) return;
+    const submittedCode = selectedExtraMethod === "clearance_code"
+      ? extraCode.trim()
+      : normalizeChallengeCode(extraCode);
+    if (!submittedCode || verifyExtraChallenge.isPending) return;
     setExtraError(null);
     try {
       const result = await verifyExtraChallenge.mutateAsync({
         method: selectedExtraMethod,
-        code: extraCode.trim(),
+        code: submittedCode,
       });
       setExtraCode("");
       if ("mfaRequired" in result) {
@@ -580,8 +589,17 @@ export default function AuthPage() {
         });
       }
     } catch (err: any) {
+      const raw = err?.message || "";
+      const msg = raw.replace(/^\d+:\s*/, "") || "Verification code could not be confirmed.";
       setExtraCode("");
-      setExtraError((err?.message || "").replace(/^\d+:\s*/, "") || "Verification code could not be confirmed.");
+      if (/^401\b/.test(raw)) {
+        setExtraChallenge(null);
+        setExtraOtpStatus(null);
+        setExtraError(null);
+        setLoginError(msg);
+      } else {
+        setExtraError(msg);
+      }
     }
   };
 
@@ -607,14 +625,23 @@ export default function AuthPage() {
 
   const submitMfa = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!mfaCode.trim() || verifyMfa.isPending) return;
+    const submittedCode = normalizeChallengeCode(mfaCode);
+    if (!submittedCode || verifyMfa.isPending) return;
     setMfaError(null);
     try {
-      await verifyMfa.mutateAsync({ code: mfaCode.trim() });
+      await verifyMfa.mutateAsync({ code: submittedCode });
       setMfaCode("");
     } catch (err: any) {
+      const raw = err?.message || "";
+      const msg = raw.replace(/^\d+:\s*/, "") || "That code could not be verified. Check it and try again.";
       setMfaCode("");
-      setMfaError((err?.message || "").replace(/^\d+:\s*/, "") || "That code could not be verified. Check it and try again.");
+      if (/^401\b/.test(raw)) {
+        setMfaRequired(false);
+        setMfaError(null);
+        setLoginError(msg);
+      } else {
+        setMfaError(msg);
+      }
     }
   };
 

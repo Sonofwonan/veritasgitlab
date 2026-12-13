@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { generate } from "otplib";
-import { comparePasswords, decryptSecret, encryptSecret, generateSecret, hashPassword, verifyTotp } from "../server/security/crypto";
+import { comparePasswords, decryptSecret, encryptSecret, generateSecret, hashPassword, normalizeTotpCodeCandidate, verifyTotp } from "../server/security/crypto";
 import { isTrustedOrigin } from "../server/security/origins";
 
 const requestHost = { get: (_name: string) => "api.example" } as Parameters<typeof isTrustedOrigin>[1];
@@ -65,6 +65,15 @@ assert.equal(await verifyTotp(vector, boundaryToken, -1, 690), null, "First expi
 for (const invalid of ["", "12345", "1234567", "abcdef", "１２３４５６", " 287082 "]) {
   assert.equal(await verifyTotp(vector, invalid, -1, 59), null, "Malformed codes must fail");
 }
+assert.equal(normalizeTotpCodeCandidate(" 287 082 "), "287082", "Spaced 6-digit code must normalize");
+assert.equal(normalizeTotpCodeCandidate("287-082"), "287082", "Hyphenated 6-digit code must normalize");
+assert.equal(normalizeTotpCodeCandidate("ABCD-EF12-3456-7890-ABCD"), "ABCD-EF12-3456-7890-ABCD", "Recovery code must remain intact");
+assert.equal(await verifyTotp(vector, normalizeTotpCodeCandidate(" 287 082 "), -1, 59), 1);
+
+process.env.MFA_ENCRYPTION_KEY = `  "${randomBytes(32).toString("base64")}" \n`;
+const quotedRoundTrip = encryptSecret(secret, 7);
+assert.equal(decryptSecret(quotedRoundTrip, 7), secret, "Trimmed/quoted MFA_ENCRYPTION_KEY must round trip");
+
 delete process.env.MFA_ENCRYPTION_KEY;
 assert.throws(() => encryptSecret(secret, 42), /security update/, "Missing key must not silently use a fallback");
 console.log("Security cryptography checks passed (generated test material only).");

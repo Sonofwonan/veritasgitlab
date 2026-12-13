@@ -116,6 +116,7 @@ import { adminFetch, StatusLabel } from "./admin-status";
 import { ClientKycReviewWorkspace } from "./admin-kyc-panel";
 import { AdminFixedTermsPanel } from "./admin-fixed-terms";
 import {
+  AdminHoldingEarlyReleaseDecisionDialog,
   AdminHoldingFixedTermDialog,
   HoldingFixedTermBadge,
   type HoldingFixedTermTarget,
@@ -1266,6 +1267,10 @@ export function ClientDetailView({
   const [holdingBuyPrice, setHoldingBuyPrice] = useState("");
   const [holdingCurPrice, setHoldingCurPrice] = useState("");
   const [editingHoldingTerm, setEditingHoldingTerm] = useState<HoldingFixedTermTarget | null>(null);
+  const [earlyReleaseDecisionTarget, setEarlyReleaseDecisionTarget] = useState<{
+    holding: HoldingFixedTermTarget;
+    decision: "approve_unlock" | "decline";
+  } | null>(null);
 
   const addHoldingMutation = useMutation({
     mutationFn: async (accountIdOverride?: number) => {
@@ -3793,46 +3798,74 @@ export function ClientDetailView({
                   const invAcc = accounts.find((a) => a.id === Number(inv.accountId));
                   const invCurr = accountCurrency(invAcc, user);
                   return (
-                  <div key={inv.id} className="flex flex-wrap items-center justify-between py-2.5 gap-3">
-                    <div className="space-y-1">
-                      <div>
-                        <span className="font-mono font-semibold text-white">{inv.symbol}</span>{" "}
-                        <span className="text-slate-400">
-                          · {Number(inv.shares).toFixed(4)} shares
-                          {invAcc ? ` · ${accountLabel(invAcc)} (${invCurr})` : ""}
-                        </span>
+                  <div key={inv.id} className="py-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div>
+                          <span className="font-mono font-semibold text-white">{inv.symbol}</span>{" "}
+                          <span className="text-slate-400">
+                            · {Number(inv.shares).toFixed(4)} shares
+                            {invAcc ? ` · ${accountLabel(invAcc)} (${invCurr})` : ""}
+                          </span>
+                        </div>
+                        <HoldingFixedTermBadge holding={inv} />
                       </div>
-                      <HoldingFixedTermBadge holding={inv} />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono tabular-nums text-emerald-300">
+                          {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), invCurr)}
+                        </span>
+                        {inv.earlyReleaseStatus === "requested" && (
+                          <Button
+                            size="sm"
+                            className="h-7 px-2 bg-amber-600 hover:bg-amber-500 text-white text-[11px]"
+                            onClick={() =>
+                              setEarlyReleaseDecisionTarget({
+                                holding: {
+                                  ...inv,
+                                  userId: user.id,
+                                  userName: user.name,
+                                  accountLabel: invAcc ? accountLabel(invAcc) : undefined,
+                                },
+                                decision: "approve_unlock",
+                              })
+                            }
+                            data-testid={`button-client-holding-review-release-${inv.id}`}
+                          >
+                            <Unlock className="w-3 h-3 mr-1" /> Review Release
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px]"
+                          onClick={() =>
+                            setEditingHoldingTerm({
+                              ...inv,
+                              userId: user.id,
+                              userName: user.name,
+                              accountLabel: invAcc ? accountLabel(invAcc) : undefined,
+                            })
+                          }
+                          data-testid={`button-client-holding-term-${inv.id}`}
+                        >
+                          <Lock className="w-3 h-3 mr-1" /> Fixed Term
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-rose-400"
+                          onClick={() => deleteHoldingMutation.mutate(inv.id)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono tabular-nums text-emerald-300">
-                        {formatBalance(Number(inv.shares) * Number(inv.currentPrice || inv.purchasePrice), invCurr)}
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px]"
-                        onClick={() =>
-                          setEditingHoldingTerm({
-                            ...inv,
-                            userId: user.id,
-                            userName: user.name,
-                            accountLabel: invAcc ? accountLabel(invAcc) : undefined,
-                          })
-                        }
-                        data-testid={`button-client-holding-term-${inv.id}`}
-                      >
-                        <Lock className="w-3 h-3 mr-1" /> Fixed Term
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-rose-400"
-                        onClick={() => deleteHoldingMutation.mutate(inv.id)}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
+                    {inv.earlyReleaseStatus === "requested" && inv.earlyReleaseReason && (
+                      <div className="rounded border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200">
+                        <span className="font-semibold">Early release reason: </span>
+                        {inv.earlyReleaseReason}
+                      </div>
+                    )}
                   </div>
                   );
                 })
@@ -5078,6 +5111,17 @@ export function ClientDetailView({
         open={Boolean(editingHoldingTerm)}
         onOpenChange={(open) => {
           if (!open) setEditingHoldingTerm(null);
+        }}
+        adminKey={adminKey}
+        onSaved={invalidateAll}
+      />
+
+      <AdminHoldingEarlyReleaseDecisionDialog
+        holding={earlyReleaseDecisionTarget?.holding ?? null}
+        defaultDecision={earlyReleaseDecisionTarget?.decision ?? "approve_unlock"}
+        open={Boolean(earlyReleaseDecisionTarget)}
+        onOpenChange={(open) => {
+          if (!open) setEarlyReleaseDecisionTarget(null);
         }}
         adminKey={adminKey}
         onSaved={invalidateAll}

@@ -51,12 +51,52 @@ function createTestServer() {
     ],
   ]);
   const transactions = new Map<number, any>();
+  const investments = new Map<number, any>([
+    [
+      701,
+      {
+        id: 701,
+        accountId: 301,
+        symbol: "AAPL",
+        shares: "50.0000",
+        purchasePrice: "200.00",
+        currentPrice: "230.00",
+        fixedTermLabel: "24-Month Custody Lock",
+        fixedTermMonths: 24,
+        fixedTermApy: "5.90",
+        fixedTermStartDate: new Date("2026-01-01T00:00:00Z").toISOString(),
+        fixedTermMaturityDate: new Date("2029-12-31T00:00:00Z").toISOString(),
+        fixedTermLocked: true,
+        earlyReleaseStatus: "none",
+        earlyReleaseReason: null,
+        earlyReleaseRequestedAt: null,
+        earlyReleaseReviewedAt: null,
+        earlyReleaseReviewedBy: null,
+        earlyReleaseDecisionReason: null,
+      },
+    ],
+    [
+      702,
+      {
+        id: 702,
+        accountId: 301,
+        symbol: "MSFT",
+        shares: "10.0000",
+        purchasePrice: "400.00",
+        currentPrice: "420.00",
+        fixedTermLocked: false,
+        fixedTermMaturityDate: null,
+        earlyReleaseStatus: "none",
+      },
+    ],
+  ]);
   let txnSeq = 1000;
 
   setInMemoryFixedTermContext({
     users,
     accounts,
     transactions,
+    investments,
     nextTransactionId: () => ++txnSeq,
   });
   resetInMemoryFixedTerms();
@@ -84,7 +124,7 @@ function createTestServer() {
     requireNoLiquidation: passThrough,
   });
 
-  return { app, users, accounts, transactions, setActiveUser: (id: number) => (activeUserId = id) };
+  return { app, users, accounts, transactions, investments, setActiveUser: (id: number) => (activeUserId = id) };
 }
 
 async function withServer<T>(app: express.Express, fn: (baseUrl: string) => Promise<T>): Promise<T> {
@@ -436,5 +476,115 @@ describe("Fixed-Term Client Portal & Full Admin Control Lifecycle", () => {
       ),
       false,
     );
+  });
+
+  it("handles client holding early-release request, ownership isolation, and admin decline/unlock decisions", async () => {
+    if (hasDatabaseConfig) return;
+
+    const { app, users, investments, setActiveUser } = createTestServer();
+    users.set(202, {
+      id: 202,
+      username: "client_202",
+      name: "Other Client",
+      email: "other@example.com",
+      clientRef: "VW-202",
+    });
+
+    await withServer(app, async (base) => {
+      // Rejects unlocked holding
+      const unlockedRes = await fetch(`${base}/api/investments/702/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Testing unlocked holding guard" }),
+      });
+      assert.equal(unlockedRes.status, 400);
+
+      // Rejects too-short reason
+      const shortRes = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "hi" }),
+      });
+      assert.equal(shortRes.status, 400);
+
+      // Cross-client isolation
+      setActiveUser(202);
+      const crossUserRes = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Unauthorized attempt by another client" }),
+      });
+      assert.equal(crossUserRes.status, 404);
+
+      // Owner submits early release request
+      setActiveUser(201);
+      const reqRes = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Closing on property purchase next month" }),
+      });
+      assert.equal(reqRes.status, 200);
+      const reqJson = (await reqRes.json()) as any;
+      assert.equal(reqJson.ok, true);
+      assert.equal(reqJson.investment.earlyReleaseStatus, "requested");
+      assert.equal(reqJson.investment.earlyReleaseReason, "Closing on property purchase next month");
+      assert.equal(investments.get(701).fixedTermLocked, true);
+
+      // Duplicate request blocked while pending
+      const dupRes = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Second attempt while still pending" }),
+      });
+      assert.equal(dupRes.status, 400);
+
+      // Non-admin blocked from decision endpoint
+      const unauthAdmin = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "approve_unlock" }),
+      });
+      assert.equal(unauthAdmin.status, 401);
+
+      // Admin declines -> keeps lock active
+      const declineRes = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          decision: "decline",
+          reason: "Hold required through quarter-end settlement.",
+          notifyClient: true,
+        }),
+      });
+      assert.equal(declineRes.status, 200);
+      const declineJson = (await declineRes.json()) as any;
+      assert.equal(declineJson.investment.earlyReleaseStatus, "declined");
+      assert.equal(declineJson.investment.fixedTermLocked, true);
+      assert.equal(declineJson.investment.earlyReleaseDecisionReason, "Hold required through quarter-end settlement.");
+
+      // Client can resubmit after decline -> Admin approves & unlocks
+      const resubmitRes = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Updated closing date confirmed by counsel" }),
+      });
+      assert.equal(resubmitRes.status, 200);
+      assert.equal(((await resubmitRes.json()) as any).investment.earlyReleaseStatus, "requested");
+
+      const approveRes = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          decision: "approve_unlock",
+          reason: "Approved after liquidity review.",
+          notifyClient: true,
+        }),
+      });
+      assert.equal(approveRes.status, 200);
+      const approveJson = (await approveRes.json()) as any;
+      assert.equal(approveJson.investment.earlyReleaseStatus, "approved");
+      assert.equal(approveJson.investment.fixedTermLocked, false);
+      assert.equal(approveJson.investment.earlyReleaseDecisionReason, "Approved after liquidity review.");
+    });
   });
 });
