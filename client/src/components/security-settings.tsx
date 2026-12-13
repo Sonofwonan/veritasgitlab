@@ -901,7 +901,20 @@ export function SecuritySettings() {
               </details>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 If you previously added Veritas Wealth in your authenticator app, remove the older entry first and make sure your phone&apos;s Date &amp; Time is set to Automatic.
+                {setupResult.serverTime && (
+                  <span className="mt-1 block font-mono text-[11px] text-slate-600 dark:text-muted-foreground">
+                    Server UTC: {new Date(setupResult.serverTime).toISOString().slice(0, 19).replace("T", " ")} UTC (6-digit · 30s)
+                  </span>
+                )}
               </p>
+              {setupResult.serverTime && Math.abs(Date.now() - Date.parse(setupResult.serverTime)) >= (setupResult.totpToleranceSeconds ?? 60) * 1000 && (
+                <div role="status" className="flex gap-2 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>
+                    Your device clock differs from server time by more than ±{setupResult.totpToleranceSeconds ?? 60}s, which will cause authenticator codes to fail. Set your device Date &amp; Time to Automatic before scanning.
+                  </span>
+                </div>
+              )}
               <SecurityField
                 id="security-setup-code"
                 label="Six-digit authenticator code"

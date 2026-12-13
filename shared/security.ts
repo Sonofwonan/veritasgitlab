@@ -13,7 +13,13 @@ export type SecurityStatus = {
 };
 
 export type MfaChallenge = { mfaRequired: true };
-export type SetupResult = { secret: string; qrCodeDataUrl: string; expiresAt: string };
+export type SetupResult = {
+  secret: string;
+  qrCodeDataUrl: string;
+  expiresAt: string;
+  serverTime?: string;
+  totpToleranceSeconds?: number;
+};
 export type RecoveryResult = { recoveryCodes: string[] };
 export type Reauthentication = { currentPassword: string; code?: string };
 

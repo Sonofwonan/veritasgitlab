@@ -96,6 +96,37 @@ export async function verifyTotp(
   return result.valid && "timeStep" in result ? result.timeStep : null;
 }
 
+// Diagnostic-only check used to give actionable clock-skew feedback when enrollment fails.
+// Never call this to accept an authentication or enrollment code.
+export async function diagnoseTotpSkew(
+  secret: string,
+  code: string,
+  epoch = Math.floor(Date.now() / 1000),
+  maxDiagnosticSeconds = 1200,
+): Promise<{ matched: false } | { matched: true; offsetSeconds: number }> {
+  if (!/^\d{6}$/.test(code)) return { matched: false };
+  try {
+    const result = await verify({
+      strategy: "totp",
+      secret,
+      token: code,
+      epoch,
+      period: AUTHENTICATOR_PERIOD_SECONDS,
+      epochTolerance: Math.max(AUTHENTICATOR_TOLERANCE_SECONDS, Math.min(1200, Math.floor(maxDiagnosticSeconds))),
+    });
+    if (!result.valid || !("timeStep" in result) || typeof result.timeStep !== "number") {
+      return { matched: false };
+    }
+    const currentStep = Math.floor(epoch / AUTHENTICATOR_PERIOD_SECONDS);
+    return {
+      matched: true,
+      offsetSeconds: (result.timeStep - currentStep) * AUTHENTICATOR_PERIOD_SECONDS,
+    };
+  } catch {
+    return { matched: false };
+  }
+}
+
 export class SecurityError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }

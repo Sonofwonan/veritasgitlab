@@ -6,7 +6,7 @@ import { hasDatabaseConfig, pool } from "../db";
 import { storage } from "../storage";
 import type { User } from "@shared/schema";
 import { securityPaths } from "@shared/security";
-import { comparePasswords, decryptSecret, digest, encryptSecret, generateSecret, hashPassword, normalizeTotpCodeCandidate, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
+import { comparePasswords, decryptSecret, diagnoseTotpSkew, digest, encryptSecret, generateSecret, hashPassword, normalizeTotpCodeCandidate, recoveryDigest, SecurityError, verifyTotp } from "./crypto";
 import {
   audit,
   consumeFactor,
@@ -201,7 +201,13 @@ export function registerSecurityRoutes(app: Express) {
       });
       return nextExpiresAt;
     });
-    res.json({ secret, qrCodeDataUrl, expiresAt: expiresAt.toISOString() });
+    res.json({
+      secret,
+      qrCodeDataUrl,
+      expiresAt: expiresAt.toISOString(),
+      serverTime: new Date().toISOString(),
+      totpToleranceSeconds: policy.totpToleranceSeconds,
+    });
   }));
 
   app.post(securityPaths.confirm, ...sensitive, securityHandler(async (req, res) => {
@@ -219,14 +225,34 @@ export function registerSecurityRoutes(app: Express) {
           state.pending_expires.getTime() <= Date.now() || state.pending_session !== digest(req.sessionID)) {
         throw new SecurityError(400, "Setup has expired. Please start again.");
       }
+      const decryptedSecret = decryptSecret(state.pending_secret, user.id);
+      const nowEpoch = Math.floor(Date.now() / 1000);
       const step = await verifyTotp(
-        decryptSecret(state.pending_secret, user.id),
+        decryptedSecret,
         code,
         -1,
-        Math.floor(Date.now() / 1000),
+        nowEpoch,
         policy.totpToleranceSeconds,
       );
-      if (step === null) throw new SecurityError(400, "Enter a valid code from your authenticator app.");
+      if (step === null) {
+        const skew = await diagnoseTotpSkew(decryptedSecret, code, nowEpoch);
+        if (skew.matched) {
+          const absSeconds = Math.abs(skew.offsetSeconds);
+          const duration = absSeconds >= 120
+            ? `about ${Math.round(absSeconds / 60)} minutes`
+            : `about ${absSeconds} seconds`;
+          const direction = skew.offsetSeconds > 0 ? "ahead of" : "behind";
+          throw new SecurityError(
+            400,
+            `That code matches your key, but your authenticator clock is ${duration} ${direction} server time (allowed window: ±${policy.totpToleranceSeconds}s). Set your device Date & Time to Automatic and enter the updated code.`,
+          );
+        }
+        const serverUtc = new Date(nowEpoch * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+        throw new SecurityError(
+          400,
+          `Enter a valid code from your authenticator app. Delete any older Veritas Wealth entry and rescan this QR code, and verify your device matches server time (${serverUtc}).`,
+        );
+      }
       await db.query("UPDATE client_security SET mfa_enabled=TRUE,secret=pending_secret,last_totp_step=$2,version=version+1,pending_secret=NULL,pending_expires=NULL,pending_session=NULL WHERE user_id=$1", [user.id, step]);
       await db.query("UPDATE users SET two_factor_enabled=TRUE WHERE id=$1", [user.id]);
       await replaceRecoveryCodes(db, user.id, codes);
