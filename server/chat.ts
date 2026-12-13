@@ -1088,7 +1088,7 @@ export function registerChatRoutes(
         return res.status(403).json({ message: "Live support chat is disabled for your profile." });
       }
       const aiAllowed = Boolean(controls.effective.canUseAiAssistant && isChatAiConfigured());
-      const { message, mode: requestedMode } = sendChatMessageSchema.parse(req.body);
+      const { message, mode: requestedMode, currentRoute } = sendChatMessageSchema.parse(req.body);
       let session = await getChatSession(pool, user.id);
 
       const safeRequestedMode: ChatSessionMode | undefined =
@@ -1144,6 +1144,7 @@ export function registerChatRoutes(
             user,
             userMessage: message,
             history: historyBefore,
+            currentRoute,
           });
 
           // Mark the client prompt as handled by AI only after AI succeeds
@@ -1279,11 +1280,13 @@ export function registerChatRoutes(
       });
 
       try {
+        const retryRoute = typeof (req.body as any)?.currentRoute === "string" ? (req.body as any).currentRoute : undefined;
         const aiResult = await generateClientChatAiReply({
           pool,
           user,
           userMessage: targetMsg.body,
           history: historyBefore,
+          currentRoute: retryRoute,
         });
 
         if (!aiResult.handoffRequested) {
@@ -1608,7 +1611,7 @@ export function registerChatRoutes(
         return res.status(401).json({ message: "Your support session has expired. Start a new chat." });
       }
 
-      const { message, mode: requestedMode } = sendGuestChatMessageSchema.parse(req.body);
+      const { message, mode: requestedMode, currentRoute } = sendGuestChatMessageSchema.parse(req.body);
       const aiAllowed = isChatAiConfigured();
       let effectiveMode: ChatSessionMode = session.mode;
       let escalatedAt = session.escalatedAt;
@@ -1651,6 +1654,7 @@ export function registerChatRoutes(
             topic: session.topic,
             userMessage: message,
             history: historyBefore,
+            currentRoute,
           });
 
           if (!aiResult.handoffRequested) {

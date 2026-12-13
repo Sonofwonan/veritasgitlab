@@ -71,6 +71,7 @@ export const sendChatMessageSchema = z
       .min(1, "Message cannot be empty")
       .max(4000, "Message must be 4,000 characters or fewer"),
     mode: z.enum(["ai", "support"]).optional(),
+    currentRoute: z.string().trim().max(200).optional(),
   })
   .strict();
 
@@ -119,6 +120,7 @@ export const sendGuestChatMessageSchema = z
       .min(1, "Message cannot be empty")
       .max(4000, "Message must be 4,000 characters or fewer"),
     mode: z.enum(["ai", "support"]).optional(),
+    currentRoute: z.string().trim().max(200).optional(),
   })
   .strict();
 

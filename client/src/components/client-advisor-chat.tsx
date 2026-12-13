@@ -25,10 +25,10 @@ type ClientAdvisorChatProps = {
 };
 
 const QUICK_AI_PROMPTS = [
-  "How do I enable 2FA security?",
-  "Where do I update my contact info?",
-  "How do I change alert & statement settings?",
+  "Explain my fixed-term holdings",
   "Why is my transfer pending?",
+  "What's on my screen right now?",
+  "How do I enable 2FA security?",
 ];
 
 function sanitizeSupportTitle(rawName?: string | null): string {
@@ -260,7 +260,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
             <>
               <Sparkles className="h-3.5 w-3.5 text-[var(--site-brand)] dark:text-primary shrink-0" />
               <span className="truncate font-medium text-slate-700 dark:text-foreground">
-                Veritas Bot active — quick help with portal &amp; settings
+                Veritas Bot active — portfolio, fixed terms &amp; portal help
               </span>
             </>
           ) : (
@@ -346,7 +346,7 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
               </p>
               <p className="text-xs text-slate-500 dark:text-muted-foreground max-w-md mx-auto">
                 {isAiMode
-                  ? "Ask anything about settings, security, alerts, or pending transfers — or tap Connect to Support anytime."
+                  ? "Ask anything about your accounts, fixed terms, investments, cards, fees, or transfers — or tap Connect to Support anytime."
                   : "Send a message below to chat directly with Veritas Support. Replies appear here live."}
               </p>
             </div>
@@ -560,8 +560,8 @@ export function ClientAdvisorChat({ compact = false, onExpand, onClose }: Client
             placeholder={
               isAiMode
                 ? compact
-                  ? "Chat with Veritas Bot…"
-                  : "Ask Veritas Bot about settings, security, or transfers — or click Connect to Support…"
+                  ? "Ask Veritas Bot about this page…"
+                  : "Ask Veritas Bot about fixed terms, holdings, cards, fees, transfers, or settings…"
                 : compact
                   ? "Message Veritas Support…"
                   : "Write a message to Veritas Support…"

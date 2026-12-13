@@ -2,8 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import express from "express";
 import type { Pool } from "pg";
-import { DEFAULT_CLIENT_FEATURE_FLAGS } from "@shared/client-controls";
-import { isRoutePermittedForClient, sanitizePublicSuggestedRoutes, sanitizeSuggestedRoutes } from "./chat-ai";
+import { DEFAULT_CLIENT_FEATURE_FLAGS, DEFAULT_PLATFORM_SETTINGS } from "@shared/client-controls";
+import { DEFAULT_FIXED_TERM_PRODUCTS } from "@shared/fixed-terms";
+import {
+  buildClientUiSnapshot,
+  isRoutePermittedForClient,
+  normalizeClientCurrentRoute,
+  sanitizePublicSuggestedRoutes,
+  sanitizeSuggestedRoutes,
+} from "./chat-ai";
 import { registerChatRoutes } from "./chat";
 import { hasDatabaseConfig } from "./db";
 import {
@@ -737,4 +744,224 @@ describe("Auto-featured transfer details & insufficient-balance client notificat
     }
   });
 });
+
+describe("Veritas Bot full client UI snapshot & fixed-term comprehension", () => {
+  it("reads fixed-term holdings, fees, cards, notifications, and current route while respecting privacy & terminology", () => {
+    assert.equal(normalizeClientCurrentRoute("/investments"), "/investments");
+    assert.equal(normalizeClientCurrentRoute("/transfers?tab=deposit"), "/transfers?tab=deposit");
+    assert.equal(normalizeClientCurrentRoute("/admin"), null);
+    assert.equal(normalizeClientCurrentRoute("//evil.example/phish"), null);
+
+    const asOf = new Date("2026-12-13T00:00:00Z");
+    const baseUser = {
+      id: 77,
+      username: "alex_mercer",
+      password: "hashed-password",
+      name: "Alex Mercer",
+      email: "alex@example.com",
+      clientRef: "VW-077",
+      displayCurrency: "USD",
+      kycStatus: "verified",
+      initialDepositStatus: "completed",
+      accountFrozen: false,
+      twoFactorEnabled: true,
+      theme: "dark",
+      preferredLanguage: "en",
+    } as any;
+
+    const snapshot = buildClientUiSnapshot(
+      {
+        user: baseUser,
+        platform: { ...DEFAULT_PLATFORM_SETTINGS },
+        features: { ...DEFAULT_CLIENT_FEATURE_FLAGS },
+        notice: {
+          enabled: true,
+          title: "Admin Review Notice",
+          message: "Please confirm with Administrator before large international wires.",
+          severity: "warning",
+          requireAcknowledge: false,
+          acknowledgedAt: null,
+        },
+        kycStatus: "verified",
+        currentRoute: "/investments",
+        visibleAccounts: [
+          {
+            id: 10,
+            userId: 77,
+            accountNumber: "482910573412",
+            accountType: "Brokerage Account",
+            displayName: "Core Equity Custody",
+            balance: "125000.00",
+            currency: "USD",
+            isHiddenFromClient: false,
+            isFrozen: false,
+            blockOutgoingTransfers: false,
+            blockTrading: false,
+            statusNote: null,
+          } as any,
+          {
+            id: 11,
+            userId: 77,
+            accountNumber: "999900001111",
+            accountType: "Trust Account",
+            displayName: "Hidden Internal Reserve",
+            balance: "999999.00",
+            currency: "USD",
+            isHiddenFromClient: true,
+          } as any,
+        ],
+        holdings: [
+          {
+            id: 501,
+            accountId: 10,
+            symbol: "AAPL",
+            shares: "100",
+            purchasePrice: "200.00",
+            currentPrice: "235.00",
+            fixedTermProductId: 3,
+            fixedTermLabel: "24-Month Custody Lock",
+            fixedTermMonths: 24,
+            fixedTermApy: "6.50",
+            fixedTermStartDate: new Date("2026-12-13T00:00:00Z"),
+            fixedTermMaturityDate: new Date("2028-12-13T00:00:00Z"),
+            fixedTermLocked: true,
+            fixedTermAdminNotes: "Locked by admin under 2-year custody mandate.",
+            fixedTermAgreedAt: new Date("2026-12-13T00:00:00Z"),
+          } as any,
+        ],
+        fixedTermProducts: DEFAULT_FIXED_TERM_PRODUCTS.map((p, idx) => ({
+          ...p,
+          id: idx + 1,
+          createdAt: asOf.toISOString(),
+          updatedAt: asOf.toISOString(),
+        })) as any,
+        recentTransactions: [
+          {
+            id: 901,
+            fromAccountId: 10,
+            toAccountId: null,
+            amount: "1200.00",
+            description: "Wire transfer declined — insufficient balance",
+            transactionType: "wire",
+            status: "failed",
+            createdAt: asOf,
+          } as any,
+        ],
+        activeNotifications: [
+          {
+            subject: "Wire Declined (Ref: TXN-901)",
+            category: "security",
+            priority: "high",
+            body: "Your wire of USD $1,200.00 was declined due to insufficient balance.",
+            createdAt: asOf,
+          },
+        ],
+        cards: [
+          {
+            label: "Primary Virtual Card",
+            cardKind: "virtual",
+            last4: "4419",
+            network: "Visa",
+            status: "active",
+            dailyLimit: "5000",
+            onlinePayments: true,
+            internationalSpend: false,
+            fraudProtection: true,
+          },
+        ],
+        beneficiaries: [
+          {
+            name: "Daniel Mercer",
+            type: "individual",
+            bankName: "JPMorgan Chase Bank, N.A.",
+            country: "United States",
+            currency: "USD",
+            status: "approved",
+          },
+        ],
+        accountRequests: [],
+        institutionalTransfers: [],
+        feeSummary: {
+          accounts: [],
+          totalUnpaid: "381.00",
+          totalOverdraft: "0.00",
+          totalOwed: "381.00",
+        },
+        fundsAccessStatus: {
+          locked: false,
+          requiresPayment: false,
+          paymentRecorded: false,
+          totalOwed: "381.00",
+          paymentAccountId: null,
+          paymentAccountName: null,
+          debtRestrictionConfirmed: false,
+        },
+      },
+      asOf,
+    );
+
+    assert.equal(snapshot.currentUiRoute, "/investments");
+    assert.equal(snapshot.accounts.length, 1);
+    assert.equal(snapshot.accounts[0].label, "Core Equity Custody");
+    assert.equal(snapshot.holdings.length, 1);
+    assert.equal(snapshot.holdings[0].fixedTerm?.termShort, "2Y");
+    assert.equal(snapshot.holdings[0].fixedTerm?.maturityDate, "2028-12-13");
+    assert.equal(snapshot.holdings[0].fixedTerm?.remainingCountdown, "2Y");
+    assert.equal(snapshot.holdings[0].fixedTerm?.isLockedForSelling, true);
+    assert.equal(snapshot.holdings[0].fixedTerm?.compactBadgeDisplay, "2Y · 2028-12-13 (2Y)");
+    assert.doesNotMatch(snapshot.holdings[0].fixedTerm?.note || "", /\badmin(?:istrator)?\b/i);
+    assert.doesNotMatch(snapshot.activeClientNotice?.title || "", /\badmin(?:istrator)?\b/i);
+    assert.doesNotMatch(snapshot.activeClientNotice?.message || "", /\badmin(?:istrator)?\b/i);
+    assert.ok(snapshot.availableFixedTermProducts.length >= 5);
+    assert.equal(snapshot.cards.length, 1);
+    assert.equal(snapshot.activeNotifications.length, 1);
+    assert.equal(snapshot.feeSummary?.hasAnyBalanceOwed, true);
+
+    // Respects forceHideBalances and disabled tabs
+    const hiddenSnapshot = buildClientUiSnapshot(
+      {
+        user: baseUser,
+        platform: { ...DEFAULT_PLATFORM_SETTINGS },
+        features: {
+          ...DEFAULT_CLIENT_FEATURE_FLAGS,
+          forceHideBalances: true,
+          canAccessCards: false,
+          canViewTransactions: false,
+        },
+        kycStatus: "verified",
+        currentRoute: "/dashboard",
+        visibleAccounts: [
+          {
+            id: 10,
+            userId: 77,
+            accountNumber: "482910573412",
+            accountType: "Brokerage Account",
+            balance: "125000.00",
+            currency: "USD",
+            isHiddenFromClient: false,
+          } as any,
+        ],
+        holdings: [],
+        fixedTermProducts: [],
+        recentTransactions: [
+          { id: 1, fromAccountId: 10, toAccountId: null, amount: "100.00", description: "Secret", transactionType: "wire", status: "completed", createdAt: asOf } as any,
+        ],
+        activeNotifications: [],
+        cards: [
+          { label: "Hidden Card", cardKind: "virtual", last4: "9999", network: "Visa", status: "active", dailyLimit: "5000", onlinePayments: true, internationalSpend: true, fraudProtection: true },
+        ],
+        beneficiaries: [],
+        accountRequests: [],
+        institutionalTransfers: [],
+        feeSummary: null,
+        fundsAccessStatus: null,
+      },
+      asOf,
+    );
+    assert.equal(hiddenSnapshot.accounts[0].balance, "[Hidden by profile privacy setting]");
+    assert.deepEqual(hiddenSnapshot.cards, []);
+    assert.deepEqual(hiddenSnapshot.recentTransactions, []);
+  });
+});
+
 

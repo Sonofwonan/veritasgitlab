@@ -306,8 +306,11 @@ export function useGuestSupportChat(enabled: boolean) {
       }
       sendTyping(false);
     },
-    mutationFn: async (input: string | { message: string; mode?: "ai" | "support" }) => {
-      const payload = typeof input === "string" ? { message: input } : input;
+    mutationFn: async (input: string | { message: string; mode?: "ai" | "support"; currentRoute?: string }) => {
+      const currentRoute =
+        typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : undefined;
+      const base = typeof input === "string" ? { message: input } : input;
+      const payload = { ...base, ...(base.currentRoute ? {} : currentRoute ? { currentRoute } : {}) };
       const res = await guestFetch("/api/public/chat/messages", {
         method: "POST",
         body: JSON.stringify(payload),

@@ -381,8 +381,11 @@ export function useClientAdvisorChat(enabled: boolean) {
       }
       sendClientChatTyping(false);
     },
-    mutationFn: async (input: string | { message: string; mode?: "ai" | "support" }) => {
-      const payload = typeof input === "string" ? { message: input } : input;
+    mutationFn: async (input: string | { message: string; mode?: "ai" | "support"; currentRoute?: string }) => {
+      const currentRoute =
+        typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : undefined;
+      const base = typeof input === "string" ? { message: input } : input;
+      const payload = { ...base, ...(base.currentRoute ? {} : currentRoute ? { currentRoute } : {}) };
       const apiBase = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
       const res = await fetch(`${apiBase}/chat/messages`, {
         method: "POST",
@@ -502,11 +505,14 @@ export function useClientAdvisorChat(enabled: boolean) {
 
   const retryAiMutation = useMutation({
     mutationFn: async () => {
+      const currentRoute =
+        typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : undefined;
       const apiBase = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
       const res = await fetch(`${apiBase}/chat/retry-ai`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
+        body: JSON.stringify(currentRoute ? { currentRoute } : {}),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
