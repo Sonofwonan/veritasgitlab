@@ -73,6 +73,100 @@ export const HOLDING_EARLY_RELEASE_STATUSES = [
 export type HoldingEarlyReleaseStatus = (typeof HOLDING_EARLY_RELEASE_STATUSES)[number];
 export const holdingEarlyReleaseStatusSchema = z.enum(HOLDING_EARLY_RELEASE_STATUSES);
 
+export const HOLDING_PENALTY_MODES = ["deduct_account_cash", "record_only", "waive_by_default"] as const;
+export type HoldingPenaltyMode = (typeof HOLDING_PENALTY_MODES)[number];
+export const holdingPenaltyModeSchema = z.enum(HOLDING_PENALTY_MODES);
+
+export const EARLY_RELEASE_NOTIFICATION_CHANNELS = ["in_app", "email", "sms", "whatsapp"] as const;
+export type EarlyReleaseNotificationChannel = (typeof EARLY_RELEASE_NOTIFICATION_CHANNELS)[number];
+
+export const earlyReleasePolicySchema = z.object({
+  enabled: z.boolean().default(true),
+  defaultHoldingPenaltyPercent: z.coerce.number().finite().min(0).max(100).default(2.5),
+  defaultPositionPenaltyPercent: z.coerce.number().finite().min(0).max(100).default(2.5),
+  holdingPenaltyMode: holdingPenaltyModeSchema.default("deduct_account_cash"),
+  forfeitAccruedYieldOnEarlyExit: z.boolean().default(false),
+  minHoldDaysBeforeRequest: z.coerce.number().int().min(0).max(3650).default(0),
+  requireClientReason: z.boolean().default(true),
+  minReasonLength: z.coerce.number().int().min(1).max(200).default(5),
+  defaultApprovalChannels: z
+    .array(z.enum(EARLY_RELEASE_NOTIFICATION_CHANNELS))
+    .min(1)
+    .default(["in_app", "email"]),
+  defaultDeclineChannels: z
+    .array(z.enum(EARLY_RELEASE_NOTIFICATION_CHANNELS))
+    .min(1)
+    .default(["in_app", "email"]),
+  defaultApprovalNote: z
+    .string()
+    .trim()
+    .max(500)
+    .default("Early release approved and custody lock lifted by Veritas Support."),
+  defaultDeclineNote: z
+    .string()
+    .trim()
+    .max(500)
+    .default("Early release request declined under active fixed-term custody terms."),
+  clientPolicySummary: z
+    .string()
+    .trim()
+    .max(500)
+    .default("Early release before maturity requires review by Veritas Support and may incur an early exit penalty."),
+});
+
+export type EarlyReleasePolicySettings = z.infer<typeof earlyReleasePolicySchema>;
+
+export const DEFAULT_EARLY_RELEASE_POLICY: EarlyReleasePolicySettings = {
+  enabled: true,
+  defaultHoldingPenaltyPercent: 2.5,
+  defaultPositionPenaltyPercent: 2.5,
+  holdingPenaltyMode: "deduct_account_cash",
+  forfeitAccruedYieldOnEarlyExit: false,
+  minHoldDaysBeforeRequest: 0,
+  requireClientReason: true,
+  minReasonLength: 5,
+  defaultApprovalChannels: ["in_app", "email"],
+  defaultDeclineChannels: ["in_app", "email"],
+  defaultApprovalNote: "Early release approved and custody lock lifted by Veritas Support.",
+  defaultDeclineNote: "Early release request declined under active fixed-term custody terms.",
+  clientPolicySummary:
+    "Early release before maturity requires review by Veritas Support and may incur an early exit penalty.",
+};
+
+export function calculateHoldingEarlyExitPenalty(params: {
+  shares: string | number;
+  unitPrice: string | number;
+  penaltyPercent: string | number;
+}): {
+  marketValueCents: bigint;
+  marketValueFormatted: string;
+  penaltyPercent: number;
+  penaltyCents: bigint;
+  penaltyFormatted: string;
+  netValueAfterPenaltyCents: bigint;
+  netValueAfterPenaltyFormatted: string;
+} {
+  const sharesNum = Number(params.shares || 0);
+  const priceNum = Number(params.unitPrice || 0);
+  const rawValue = Number.isFinite(sharesNum) && Number.isFinite(priceNum) && sharesNum > 0 && priceNum > 0
+    ? sharesNum * priceNum
+    : 0;
+  const marketValueCents = moneyToCents(rawValue.toFixed(2));
+  const rawPct = Number(params.penaltyPercent ?? 0);
+  const penaltyPercent = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+  const penaltyCents = BigInt(Math.round(Number(marketValueCents) * (penaltyPercent / 100)));
+  const netCents = marketValueCents > penaltyCents ? marketValueCents - penaltyCents : 0n;
+  return {
+    marketValueCents,
+    marketValueFormatted: centsToMoney(marketValueCents),
+    penaltyPercent,
+    penaltyCents,
+    penaltyFormatted: centsToMoney(penaltyCents),
+    netValueAfterPenaltyCents: netCents,
+    netValueAfterPenaltyFormatted: centsToMoney(netCents),
+  };
+}
+
 export const FIXED_TERM_CURRENCY_OPTIONS = ["MULTI", ...BALANCE_CURRENCIES] as const;
 export type FixedTermCurrencyOption = (typeof FIXED_TERM_CURRENCY_OPTIONS)[number];
 
@@ -301,6 +395,7 @@ export function calculatePositionAccrualAndEarlyExit(
     status: string;
   },
   asOfDate: Date = new Date(),
+  options?: { forfeitAccruedYield?: boolean },
 ): {
   projectedMaturityValue: string;
   projectedInterest: string;
@@ -328,7 +423,8 @@ export function calculatePositionAccrualAndEarlyExit(
   const accruedCents = BigInt(Math.round(Number(matCalc.interestCents) * progress));
   const penaltyRatePct = Math.max(0, Math.min(100, Number(pos.earlyPenaltyPercent || 0)));
   const penaltyCents = BigInt(Math.round(Number(matCalc.principalCents) * (penaltyRatePct / 100)));
-  const rawEarlyPayout = matCalc.principalCents + accruedCents - penaltyCents;
+  const effectiveAccruedForExit = options?.forfeitAccruedYield ? 0n : accruedCents;
+  const rawEarlyPayout = matCalc.principalCents + effectiveAccruedForExit - penaltyCents;
   const earlyPayoutCents = rawEarlyPayout > 0n ? rawEarlyPayout : 0n;
 
   const msRemaining = matMs - nowMs;
@@ -358,7 +454,7 @@ export const fixedTermProductInputSchema = z.object({
   minAmount: z.coerce.number().finite().positive(),
   maxAmount: z.coerce.number().finite().positive().nullable().optional().default(null),
   earlyWithdrawalAllowed: z.boolean().default(false),
-  earlyPenaltyPercent: z.coerce.number().finite().min(0).max(50).default(2.5),
+  earlyPenaltyPercent: z.coerce.number().finite().min(0).max(100).default(2.5),
   autoRenewAllowed: z.boolean().default(true),
   riskRating: z.enum(FIXED_TERM_RISK_RATINGS).default("Low"),
   summary: z.string().trim().min(5).max(500),

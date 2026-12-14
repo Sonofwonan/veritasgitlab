@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  EARLY_RELEASE_NOTIFICATION_CHANNELS,
   FIXED_TERM_CATEGORIES,
   FIXED_TERM_CATEGORY_LABELS,
   FIXED_TERM_COMPOUNDING_LABELS,
@@ -12,7 +13,9 @@ import {
   FIXED_TERM_STATUS_LABELS,
   MAX_FIXED_TERM_MONTHS,
   MIN_FIXED_TERM_MONTHS,
+  calculatePositionAccrualAndEarlyExit,
   formatTermDurationLabel,
+  type EarlyReleaseNotificationChannel,
   type FixedTermCategory,
   type FixedTermCompounding,
   type FixedTermCurrencyOption,
@@ -64,6 +67,14 @@ import {
   HoldingFixedTermBadge,
   type HoldingFixedTermTarget,
 } from "./holding-fixed-term-dialog";
+import { AdminEarlyReleasePanel } from "./admin-early-release";
+
+const CHANNEL_LABELS: Record<EarlyReleaseNotificationChannel, string> = {
+  in_app: "Portal Inbox",
+  email: "Email",
+  sms: "SMS",
+  whatsapp: "WhatsApp",
+};
 
 type AdminFixedTermsProps = {
   adminKey: string;
@@ -554,15 +565,21 @@ export function AdminFixedTermsPanel({
     destinationAccountId: string;
     customPayoutAmount: string;
     waivePenalty: boolean;
+    penaltyPercentOverride: string;
+    forfeitAccruedYield: boolean;
     adminNotes: string;
     notifyClient: boolean;
+    channels: EarlyReleaseNotificationChannel[];
   }>({
     mode: "maturity",
     destinationAccountId: "",
     customPayoutAmount: "",
     waivePenalty: false,
+    penaltyPercentOverride: "2.50",
+    forfeitAccruedYield: false,
     adminNotes: "",
     notifyClient: true,
+    channels: ["in_app", "email"],
   });
 
   const releaseUserDetailsQuery = useQuery<any>({
@@ -583,14 +600,38 @@ export function AdminFixedTermsPanel({
       destinationAccountId: p.accountId ? String(p.accountId) : "",
       customPayoutAmount: p.projectedMaturityValue ?? p.principalAmount,
       waivePenalty: false,
+      penaltyPercentOverride: String(p.earlyPenaltyPercent ?? "2.50"),
+      forfeitAccruedYield: false,
       adminNotes: "",
       notifyClient: true,
+      channels: ["in_app", "email"],
     });
   };
+
+  const releaseLivePreview = useMemo(() => {
+    if (!releasePos) return null;
+    const pct = Number(releaseForm.penaltyPercentOverride);
+    return calculatePositionAccrualAndEarlyExit(
+      {
+        principalAmount: releasePos.principalAmount,
+        apyPercent: releasePos.apyPercent,
+        termMonths: releasePos.termMonths,
+        compounding: releasePos.compounding,
+        payoutOverride: releasePos.payoutOverride,
+        earlyPenaltyPercent: Number.isFinite(pct) && pct >= 0 ? pct : releasePos.earlyPenaltyPercent,
+        startDate: releasePos.startDate,
+        maturityDate: releasePos.maturityDate,
+        status: releasePos.status,
+      },
+      new Date(),
+      { forfeitAccruedYield: releaseForm.forfeitAccruedYield },
+    );
+  }, [releasePos, releaseForm.penaltyPercentOverride, releaseForm.forfeitAccruedYield]);
 
   const releaseMutation = useMutation({
     mutationFn: async () => {
       if (!releasePos) return;
+      const pctNum = Number(releaseForm.penaltyPercentOverride);
       const res = await adminFetch(`/api/admin/fixed-terms/positions/${releasePos.id}/release`, adminKey, {
         method: "POST",
         body: JSON.stringify({
@@ -598,8 +639,12 @@ export function AdminFixedTermsPanel({
           destinationAccountId: releaseForm.destinationAccountId ? Number(releaseForm.destinationAccountId) : null,
           customPayoutAmount: releaseForm.mode === "custom" ? releaseForm.customPayoutAmount.trim() : null,
           waivePenalty: releaseForm.waivePenalty,
+          penaltyPercentOverride:
+            releaseForm.mode === "early_exit" && Number.isFinite(pctNum) ? pctNum : undefined,
+          forfeitAccruedYield: releaseForm.forfeitAccruedYield,
           adminNotes: releaseForm.adminNotes.trim() || null,
           notifyClient: releaseForm.notifyClient,
+          channels: releaseForm.channels,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -720,6 +765,14 @@ export function AdminFixedTermsPanel({
             {pendingHoldingReleaseCount > 0 && (
               <span className="rounded bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-mono font-semibold text-amber-300">
                 {pendingHoldingReleaseCount} req
+              </span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="early-release" data-testid="tab-admin-fixed-terms-early-release" className="text-xs data-[state=active]:bg-emerald-600 data-[state=active]:text-white gap-1.5">
+            <span>Early Release Controls</span>
+            {earlyRequestsCount > 0 && (
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-mono font-semibold text-amber-300">
+                {earlyRequestsCount}
               </span>
             )}
           </TabsTrigger>
@@ -1156,6 +1209,19 @@ export function AdminFixedTermsPanel({
             )}
           </TabsContent>
         )}
+
+        {/* ── EARLY RELEASE CONTROLS TAB ───────────────────────────────────── */}
+        <TabsContent value="early-release" className="space-y-4 mt-0">
+          <AdminEarlyReleasePanel
+            adminKey={adminKey}
+            allUsers={allUsers}
+            scopedUserId={scopedUserId}
+            scopedAccounts={scopedAccounts}
+            scopedInvestments={scopedInvestments}
+            onOpenClient={onOpenClient}
+            onMutationSuccess={invalidate}
+          />
+        </TabsContent>
       </Tabs>
 
       {/* ── DIALOG: Create / Edit Fixed-Term Product ──────────────────────── */}
@@ -1534,6 +1600,19 @@ export function AdminFixedTermsPanel({
               />
             </div>
 
+            <div className="space-y-1.5">
+              <Label className="text-xs text-slate-300">Early Exit Penalty (%)</Label>
+              <Input
+                type="number"
+                min={0}
+                max={100}
+                step="0.25"
+                value={createPosForm.earlyPenaltyPercent}
+                onChange={(e) => setCreatePosForm((f) => ({ ...f, earlyPenaltyPercent: e.target.value }))}
+                className="bg-[#080D15] border-[#1E293B] text-white tabular-nums"
+              />
+            </div>
+
             <div className="sm:col-span-2 flex flex-wrap gap-4 py-1">
               {createPosForm.accountId && (
                 <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -1808,13 +1887,63 @@ export function AdminFixedTermsPanel({
               </div>
 
               {releaseForm.mode === "early_exit" && (
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <Checkbox
-                    checked={releaseForm.waivePenalty}
-                    onCheckedChange={(v) => setReleaseForm((f) => ({ ...f, waivePenalty: Boolean(v) }))}
-                  />
-                  <span>Waive early exit penalty ({releasePos.earlyPenaltyPercent}%)</span>
-                </label>
+                <div className="space-y-2.5 rounded-lg border border-[#1E293B] bg-[#080D15] p-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-300">Early Exit Penalty Override (%)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.25"
+                      disabled={releaseForm.waivePenalty}
+                      value={releaseForm.penaltyPercentOverride}
+                      onChange={(e) => setReleaseForm((f) => ({ ...f, penaltyPercentOverride: e.target.value }))}
+                      className="h-8 bg-[#0E1623] border-[#1E293B] text-white font-mono"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-4">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={releaseForm.waivePenalty}
+                        onCheckedChange={(v) => setReleaseForm((f) => ({ ...f, waivePenalty: Boolean(v) }))}
+                      />
+                      <span>Waive exit penalty</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={releaseForm.forfeitAccruedYield}
+                        onCheckedChange={(v) => setReleaseForm((f) => ({ ...f, forfeitAccruedYield: Boolean(v) }))}
+                      />
+                      <span>Forfeit accrued yield</span>
+                    </label>
+                  </div>
+                  {releaseLivePreview && (
+                    <div className="pt-1.5 border-t border-[#1E293B] flex flex-wrap justify-between gap-2 text-[11px] text-slate-400">
+                      <span>
+                        Penalty:{" "}
+                        <strong className="text-amber-300 font-mono">
+                          {releaseForm.waivePenalty
+                            ? formatBalance("0.00", releasePos.currency as BalanceCurrency)
+                            : formatBalance(releaseLivePreview.estimatedEarlyPenaltyAmount, releasePos.currency as BalanceCurrency)}
+                        </strong>
+                      </span>
+                      <span>
+                        Net Payout:{" "}
+                        <strong className="text-emerald-300 font-mono">
+                          {formatBalance(
+                            releaseForm.waivePenalty
+                              ? (
+                                  Number(releasePos.principalAmount) +
+                                  (releaseForm.forfeitAccruedYield ? 0 : Number(releaseLivePreview.accruedInterestToDate))
+                                ).toFixed(2)
+                              : releaseLivePreview.estimatedEarlyExitPayout,
+                            releasePos.currency as BalanceCurrency,
+                          )}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
               )}
 
               {releaseForm.mode === "custom" && (
@@ -1857,13 +1986,35 @@ export function AdminFixedTermsPanel({
                 />
               </div>
 
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <Checkbox
-                  checked={releaseForm.notifyClient}
-                  onCheckedChange={(v) => setReleaseForm((f) => ({ ...f, notifyClient: Boolean(v) }))}
-                />
-                <span>Send client notification (Portal Inbox + Email)</span>
-              </label>
+              <div className="space-y-2">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <Checkbox
+                    checked={releaseForm.notifyClient}
+                    onCheckedChange={(v) => setReleaseForm((f) => ({ ...f, notifyClient: Boolean(v) }))}
+                  />
+                  <span>Send client notification</span>
+                </label>
+                {releaseForm.notifyClient && (
+                  <div className="flex flex-wrap gap-3 pl-6">
+                    {EARLY_RELEASE_NOTIFICATION_CHANNELS.map((ch) => (
+                      <label key={ch} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+                        <Checkbox
+                          checked={releaseForm.channels.includes(ch)}
+                          onCheckedChange={() =>
+                            setReleaseForm((f) => {
+                              const next = f.channels.includes(ch)
+                                ? f.channels.filter((x) => x !== ch)
+                                : [...f.channels, ch];
+                              return { ...f, channels: next.length > 0 ? next : ["in_app"] };
+                            })
+                          }
+                        />
+                        <span>{CHANNEL_LABELS[ch]}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

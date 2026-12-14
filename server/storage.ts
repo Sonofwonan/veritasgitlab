@@ -21,6 +21,8 @@ export type HoldingFixedTermLock = {
   fixedTermLocked?: boolean;
   fixedTermAdminNotes?: string | null;
   fixedTermAgreedAt?: Date | null;
+  earlyWithdrawalAllowed?: boolean;
+  earlyPenaltyPercent?: string;
 };
 
 export function isInvestmentFixedTermLocked(
@@ -294,6 +296,8 @@ export class DatabaseStorage implements IStorage {
           fixedTermLocked: fixedTerm.fixedTermLocked ?? true,
           fixedTermAdminNotes: fixedTerm.fixedTermAdminNotes ?? null,
           fixedTermAgreedAt: fixedTerm.fixedTermAgreedAt ?? new Date(),
+          earlyWithdrawalAllowed: fixedTerm.earlyWithdrawalAllowed ?? true,
+          earlyPenaltyPercent: fixedTerm.earlyPenaltyPercent ?? "2.50",
         }).returning();
         investment = created;
       } else {

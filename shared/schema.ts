@@ -198,6 +198,11 @@ export const investments = pgTable("investments", {
   earlyReleaseReviewedAt: timestamp("early_release_reviewed_at"),
   earlyReleaseReviewedBy: text("early_release_reviewed_by"),
   earlyReleaseDecisionReason: text("early_release_decision_reason"),
+  earlyWithdrawalAllowed: boolean("early_withdrawal_allowed").notNull().default(true),
+  earlyPenaltyPercent: numeric("early_penalty_percent").notNull().default("2.50"),
+  earlyReleasePenaltyWaived: boolean("early_release_penalty_waived").notNull().default(false),
+  earlyReleasePenaltyAmount: numeric("early_release_penalty_amount"),
+  earlyReleasePenaltyCurrency: text("early_release_penalty_currency"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

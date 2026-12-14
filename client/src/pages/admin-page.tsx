@@ -108,6 +108,7 @@ import { PlatformControlsPanel } from "@/components/admin/platform-controls";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { HoldingsAndCardsPanel } from "@/components/admin/holdings-cards-panel";
 import { AdminFixedTermsPanel } from "@/components/admin/admin-fixed-terms";
+import { AdminEarlyReleasePanel } from "@/components/admin/admin-early-release";
 import { AdminKycPanel } from "@/components/admin/admin-kyc-panel";
 import { NotificationCenterPanel, type NotificationSubTab } from "@/components/admin/notification-center-panel";
 import { useAdminChatSocket, useAdminChatThreads } from "@/hooks/use-chat";
@@ -156,6 +157,7 @@ type AdminSection =
   | "wire"
   | "holdings-cards"
   | "fixed-terms"
+  | "early-release"
   | "fees"
   | "historical-balances"
   | "security"
@@ -1712,6 +1714,14 @@ function AdminDashboard({
           testId: "tab-admin-fixed-terms",
           accent: "emerald",
         },
+        {
+          id: "early-release",
+          label: "Early Release Controls",
+          icon: Unlock,
+          badge: pendingFixedTermExitCount > 0 ? pendingFixedTermExitCount : undefined,
+          testId: "tab-admin-early-release",
+          accent: "amber",
+        },
         { id: "fees", label: "Service & Mgmt Fees", icon: DollarSign, accent: "amber" },
         { id: "historical-balances", label: "Historical Balances", icon: History, accent: "sky" },
       ],
@@ -1737,6 +1747,7 @@ function AdminDashboard({
     wire: "Wire Disbursements & Beneficiaries",
     "holdings-cards": "Holdings & Cards Control",
     "fixed-terms": "Fixed-Term & Locked Investments (7M–30Y+)",
+    "early-release": "Early Release Controls, Exit Penalties & Queue",
     fees: "Service & Management Fees",
     "historical-balances": "Historical Balances",
     security: "Security, Compliance Audit & 2FA Recovery",
@@ -4958,6 +4969,15 @@ function AdminDashboard({
           {/* ── VIEW 6C: FIXED-TERM & LOCKED INVESTMENTS (7M+) ── */}
           {activeSection === "fixed-terms" && (
             <AdminFixedTermsPanel
+              adminKey={adminKey}
+              allUsers={Array.isArray(allUsers) ? allUsers : []}
+              onOpenClient={openClientProfile}
+            />
+          )}
+
+          {/* ── VIEW 6D: EARLY RELEASE GOVERNANCE & EXIT PENALTIES ── */}
+          {activeSection === "early-release" && (
+            <AdminEarlyReleasePanel
               adminKey={adminKey}
               allUsers={Array.isArray(allUsers) ? allUsers : []}
               onOpenClient={openClientProfile}

@@ -3,6 +3,7 @@ import { describe, it, beforeEach } from "node:test";
 import express from "express";
 import type { Pool } from "pg";
 import {
+  DEFAULT_EARLY_RELEASE_POLICY,
   DEFAULT_FIXED_TERM_PRODUCTS,
   FIXED_TERM_CATEGORIES,
   MIN_FIXED_TERM_MONTHS,
@@ -11,6 +12,7 @@ import {
   formatCompactTermShort,
 } from "@shared/fixed-terms";
 import { hasDatabaseConfig } from "./db";
+import { updatePlatformSettings } from "./admin-controls";
 import { isInvestmentFixedTermLocked } from "./storage";
 import {
   registerFixedTermRoutes,
@@ -187,8 +189,13 @@ describe("Fixed-Term & Locked Investments Catalog (7M+)", () => {
 });
 
 describe("Fixed-Term Client Portal & Full Admin Control Lifecycle", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetInMemoryFixedTerms();
+    await updatePlatformSettings(
+      {} as Pool,
+      { earlyReleasePolicy: DEFAULT_EARLY_RELEASE_POLICY },
+      "test-reset",
+    );
   });
 
   it("handles client subscription, lock enforcement, early exit review, admin edits, maturity settlement, and deletion refunds", async () => {
@@ -587,4 +594,223 @@ describe("Fixed-Term Client Portal & Full Admin Control Lifecycle", () => {
       assert.equal(approveJson.investment.earlyReleaseDecisionReason, "Approved after liquidity review.");
     });
   });
+
+  it("enforces admin early-release policy, per-holding rules, penalty settlement, waivers, and position overrides", async () => {
+    if (hasDatabaseConfig) return;
+
+    const { app, accounts, transactions, investments } = createTestServer();
+
+    await withServer(app, async (base) => {
+      // 1. Auth guards on admin early-release endpoints
+      assert.equal((await fetch(`${base}/api/admin/early-release/settings`)).status, 401);
+      assert.equal(
+        (
+          await fetch(`${base}/api/admin/early-release/settings`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: false }),
+          })
+        ).status,
+        401,
+      );
+      assert.equal(
+        (
+          await fetch(`${base}/api/admin/investments/701/early-release-rules`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ earlyPenaltyPercent: 5 }),
+          })
+        ).status,
+        401,
+      );
+
+      // 2. Admin updates global policy -> client sees safe policy & enforcement triggers
+      const patchPolicyRes = await fetch(`${base}/api/admin/early-release/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          enabled: false,
+          defaultHoldingPenaltyPercent: 4.5,
+          defaultPositionPenaltyPercent: 6.25,
+          forfeitAccruedYieldOnEarlyExit: true,
+          minHoldDaysBeforeRequest: 30,
+          clientPolicySummary: "Custom early release custody terms.",
+        }),
+      });
+      assert.equal(patchPolicyRes.status, 200);
+      const patchedPolicy = (await patchPolicyRes.json()) as any;
+      assert.equal(patchedPolicy.policy.enabled, false);
+      assert.equal(patchedPolicy.policy.defaultHoldingPenaltyPercent, 4.5);
+
+      const clientPolicyRes = await fetch(`${base}/api/early-release/policy`);
+      assert.equal(clientPolicyRes.status, 200);
+      const clientPolicy = (await clientPolicyRes.json()) as any;
+      assert.equal(clientPolicy.enabled, false);
+      assert.equal(clientPolicy.defaultHoldingPenaltyPercent, 4.5);
+      assert.equal(clientPolicy.clientPolicySummary, "Custom early release custody terms.");
+      assert.equal(clientPolicy.defaultApprovalNote, undefined);
+
+      // Disabled globally blocks both holdings and positions (403)
+      const disabledHoldReq = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Testing disabled global policy enforcement" }),
+      });
+      assert.equal(disabledHoldReq.status, 403);
+
+      // Re-enable with future startDate to test minHoldDaysBeforeRequest (400)
+      await fetch(`${base}/api/admin/early-release/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ enabled: true, minHoldDaysBeforeRequest: 30 }),
+      });
+      investments.get(701).fixedTermStartDate = new Date().toISOString();
+      const tooEarlyReq = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Requesting exit before minimum hold days" }),
+      });
+      assert.equal(tooEarlyReq.status, 400);
+
+      // Reset minHoldDaysBeforeRequest to 0 for rule & penalty tests
+      await fetch(`${base}/api/admin/early-release/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ enabled: true, minHoldDaysBeforeRequest: 0 }),
+      });
+
+      // 3. Per-holding rules: disable earlyWithdrawalAllowed (403), then re-enable with 4.00% penalty
+      const disableRuleRes = await fetch(`${base}/api/admin/investments/701/early-release-rules`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ earlyWithdrawalAllowed: false, earlyPenaltyPercent: 4.0 }),
+      });
+      assert.equal(disableRuleRes.status, 200);
+      const disabledRuleInv = ((await disableRuleRes.json()) as any).investment;
+      assert.equal(disabledRuleInv.earlyWithdrawalAllowed, false);
+      assert.equal(disabledRuleInv.earlyPenaltyPercent, "4.00");
+
+      const blockedHoldReq = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Should be blocked by holding-level rule" }),
+      });
+      assert.equal(blockedHoldReq.status, 403);
+
+      await fetch(`${base}/api/admin/investments/701/early-release-rules`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ earlyWithdrawalAllowed: true, earlyPenaltyPercent: 4.0 }),
+      });
+
+      // 4. Penalty settlement & insufficient balance guard on holding decision (50 shares * $230 = $11,500; 4% = $460.00)
+      const validReq = await fetch(`${base}/api/investments/701/request-early-release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Verified portfolio rebalancing request" }),
+      });
+      assert.equal(validReq.status, 200);
+
+      // Drain cash balance below $460 -> expect 400
+      accounts.get(301).balance = "100.00";
+      const lowBalDecision = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ decision: "approve_unlock", chargeAccount: true }),
+      });
+      assert.equal(lowBalDecision.status, 400);
+      assert.equal(accounts.get(301).balance, "100.00");
+
+      // Restore balance -> approve with 4% fee -> deducts $460.00 and creates 'fee' transaction
+      accounts.get(301).balance = "10000.00";
+      const txnCountBefore = transactions.size;
+      const paidDecision = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ decision: "approve_unlock", chargeAccount: true }),
+      });
+      assert.equal(paidDecision.status, 200);
+      const paidInv = ((await paidDecision.json()) as any).investment;
+      assert.equal(paidInv.fixedTermLocked, false);
+      assert.equal(paidInv.earlyPenaltyPercent, "4.00");
+      assert.equal(paidInv.earlyReleasePenaltyAmount, "460.00");
+      assert.equal(paidInv.earlyReleasePenaltyWaived, false);
+      assert.equal(accounts.get(301).balance, "9540.00");
+      assert.equal(transactions.size, txnCountBefore + 1);
+
+      // Re-lock and test waivePenalty + customPenaltyAmount on holding
+      investments.get(701).fixedTermLocked = true;
+      investments.get(701).earlyReleaseStatus = "requested";
+      const waivedDecision = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({ decision: "approve_unlock", waivePenalty: true }),
+      });
+      assert.equal(waivedDecision.status, 200);
+      const waivedInv = ((await waivedDecision.json()) as any).investment;
+      assert.equal(waivedInv.earlyReleasePenaltyWaived, true);
+      assert.equal(waivedInv.earlyReleasePenaltyAmount, "0.00");
+      assert.equal(accounts.get(301).balance, "9540.00");
+
+      investments.get(701).fixedTermLocked = true;
+      investments.get(701).earlyReleaseStatus = "requested";
+      const customDecision = await fetch(`${base}/api/admin/investments/701/early-release-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          decision: "approve_unlock",
+          customPenaltyAmount: "250.00",
+          chargeAccount: true,
+        }),
+      });
+      assert.equal(customDecision.status, 200);
+      const customInv = ((await customDecision.json()) as any).investment;
+      assert.equal(customInv.earlyReleasePenaltyAmount, "250.00");
+      assert.equal(accounts.get(301).balance, "9290.00");
+
+      // 5. Fixed-term cash position release with admin penaltyPercentOverride & forfeitAccruedYield
+      const createPosRes = await fetch(`${base}/api/admin/fixed-terms/positions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          userId: 201,
+          accountId: 301,
+          productName: "12-Month Treasury Note",
+          category: "fixed_bond",
+          currency: "USD",
+          principalAmount: "10000.00",
+          apyPercent: "6.00",
+          termMonths: 12,
+          compounding: "simple",
+          earlyWithdrawalAllowed: true,
+          earlyPenaltyPercent: 2.0,
+          lockedByAdmin: false,
+          status: "active",
+          startDate: new Date(Date.now() - 180 * 86_400_000).toISOString(),
+          debitAccount: false,
+        }),
+      });
+      assert.equal(createPosRes.status, 201);
+      const pos = (await createPosRes.json()) as any;
+      const balBeforeRelease = Number(accounts.get(301).balance);
+
+      const releaseOverrideRes = await fetch(`${base}/api/admin/fixed-terms/positions/${pos.id}/release`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+        body: JSON.stringify({
+          mode: "early_exit",
+          penaltyPercentOverride: 10,
+          forfeitAccruedYield: true,
+          waivePenalty: false,
+        }),
+      });
+      assert.equal(releaseOverrideRes.status, 200);
+      const releasedPos = (await releaseOverrideRes.json()) as any;
+      assert.equal(releasedPos.status, "early_redeemed");
+      // 10% penalty on $10,000 principal with accrued yield forfeited => $9,000.00 net payout
+      assert.equal(releasedPos.redeemedAmount, "9000.00");
+      assert.equal(Number(accounts.get(301).balance), balBeforeRelease + 9000);
+    });
+  });
 });
+

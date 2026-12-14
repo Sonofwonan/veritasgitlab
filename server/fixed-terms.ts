@@ -2,7 +2,9 @@ import type { Express, RequestHandler } from "express";
 import type { Pool } from "pg";
 import { z } from "zod";
 import {
+  DEFAULT_EARLY_RELEASE_POLICY,
   DEFAULT_FIXED_TERM_PRODUCTS,
+  EARLY_RELEASE_NOTIFICATION_CHANNELS,
   FIXED_TERM_CATEGORIES,
   FIXED_TERM_COMPOUNDING_MODES,
   FIXED_TERM_CURRENCY_OPTIONS,
@@ -10,10 +12,13 @@ import {
   MAX_FIXED_TERM_MONTHS,
   MIN_FIXED_TERM_MONTHS,
   addMonthsUtc,
+  calculateHoldingEarlyExitPenalty,
   calculateMaturityValue,
   calculatePositionAccrualAndEarlyExit,
+  earlyReleasePolicySchema,
   fixedTermProductInputSchema,
   formatTermDurationLabel,
+  type EarlyReleasePolicySettings,
   type FixedTermCategory,
   type FixedTermCompounding,
   type FixedTermPosition,
@@ -26,7 +31,7 @@ import { validatePositiveAmount } from "@shared/banking-validation";
 import { centsToMoney, moneyToCents } from "@shared/fees";
 import type { User } from "@shared/schema";
 import { hasDatabaseConfig } from "./db";
-import { getEffectiveClientControls } from "./admin-controls";
+import { getEffectiveClientControls, getPlatformSettings, updatePlatformSettings } from "./admin-controls";
 import { recordTransactionAudit } from "./admin-ledger";
 import { dispatchNotificationToClient } from "./notifications";
 import { isInvestmentFixedTermLocked } from "./storage";
@@ -119,7 +124,7 @@ function mapProductRow(r: any): FixedTermProduct {
   };
 }
 
-function enrichPosition(raw: any): FixedTermPosition {
+function enrichPosition(raw: any, options?: { forfeitAccruedYield?: boolean }): FixedTermPosition {
   const startDate = new Date(raw.start_date ?? raw.startDate ?? Date.now()).toISOString();
   const maturityDate = new Date(raw.maturity_date ?? raw.maturityDate ?? Date.now()).toISOString();
   const compounding = (
@@ -139,17 +144,21 @@ function enrichPosition(raw: any): FixedTermPosition {
         : null;
   const earlyPenaltyPercent = String(raw.early_penalty_percent ?? raw.earlyPenaltyPercent ?? "2.50");
 
-  const metrics = calculatePositionAccrualAndEarlyExit({
-    principalAmount,
-    apyPercent,
-    termMonths,
-    compounding,
-    payoutOverride,
-    earlyPenaltyPercent,
-    startDate,
-    maturityDate,
-    status,
-  });
+  const metrics = calculatePositionAccrualAndEarlyExit(
+    {
+      principalAmount,
+      apyPercent,
+      termMonths,
+      compounding,
+      payoutOverride,
+      earlyPenaltyPercent,
+      startDate,
+      maturityDate,
+      status,
+    },
+    new Date(),
+    { forfeitAccruedYield: options?.forfeitAccruedYield },
+  );
 
   const accLabel = raw.account_label ?? raw.accountLabel ?? (raw.account_type ? accountLabel({ accountType: raw.account_type, displayName: raw.account_display_name }) : null);
 
@@ -298,6 +307,11 @@ export async function ensureFixedTermTables(pool: Pool): Promise<void> {
     ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_release_reviewed_at TIMESTAMPTZ;
     ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_release_reviewed_by TEXT;
     ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_release_decision_reason TEXT;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_withdrawal_allowed BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_penalty_percent NUMERIC NOT NULL DEFAULT 2.50;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_release_penalty_waived BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_release_penalty_amount NUMERIC;
+    ALTER TABLE investments ADD COLUMN IF NOT EXISTS early_release_penalty_currency TEXT;
   `);
 
   const { rows: countRows } = await pool.query(`SELECT COUNT(*)::int AS count FROM fixed_term_products`);
@@ -365,11 +379,13 @@ export async function getFixedTermProductById(
 }
 
 export async function listClientFixedTermPositions(pool: Pool, userId: number): Promise<FixedTermPosition[]> {
+  const settings = await getPlatformSettings(pool).catch(() => null);
+  const forfeitAccruedYield = Boolean(settings?.earlyReleasePolicy?.forfeitAccruedYieldOnEarlyExit);
   if (!hasDatabaseConfig) {
     return Array.from(memoryPositions.values())
       .filter((p) => p.userId === userId)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .map((p) => enrichPosition(p));
+      .map((p) => enrichPosition(p, { forfeitAccruedYield }));
   }
   const { rows } = await pool.query(
     `SELECT fp.*,
@@ -382,13 +398,15 @@ export async function listClientFixedTermPositions(pool: Pool, userId: number): 
      ORDER BY fp.created_at DESC, fp.id DESC`,
     [userId],
   );
-  return rows.map(enrichPosition);
+  return rows.map((r) => enrichPosition(r, { forfeitAccruedYield }));
 }
 
 export async function listAllFixedTermPositions(
   pool: Pool,
   filters: { userId?: number; status?: string } = {},
 ): Promise<FixedTermPosition[]> {
+  const settings = await getPlatformSettings(pool).catch(() => null);
+  const forfeitAccruedYield = Boolean(settings?.earlyReleasePolicy?.forfeitAccruedYieldOnEarlyExit);
   if (!hasDatabaseConfig) {
     return Array.from(memoryPositions.values())
       .filter((p) => {
@@ -397,7 +415,7 @@ export async function listAllFixedTermPositions(
         return true;
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .map((p) => enrichPosition(p));
+      .map((p) => enrichPosition(p, { forfeitAccruedYield }));
   }
   const clauses: string[] = [];
   const params: unknown[] = [];
@@ -425,7 +443,7 @@ export async function listAllFixedTermPositions(
      ORDER BY CASE WHEN fp.status = 'early_exit_requested' THEN 0 ELSE 1 END, fp.created_at DESC, fp.id DESC`,
     params,
   );
-  return rows.map(enrichPosition);
+  return rows.map((r) => enrichPosition(r, { forfeitAccruedYield }));
 }
 
 const subscribeInputSchema = z.object({
@@ -1124,15 +1142,29 @@ export async function adminReleaseFixedTermPosition(
     destinationAccountId?: number | null;
     customPayoutAmount?: string | null;
     waivePenalty?: boolean;
+    penaltyPercentOverride?: number | null;
+    forfeitAccruedYield?: boolean;
     adminNotes?: string | null;
     notifyClient?: boolean;
     channels?: Array<"in_app" | "email" | "sms" | "whatsapp">;
   },
   staffName: string,
 ): Promise<FixedTermPosition> {
+  const settings = await getPlatformSettings(pool).catch(() => null);
+  const policy: EarlyReleasePolicySettings = settings?.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
+  const effectiveForfeit = options.forfeitAccruedYield ?? policy.forfeitAccruedYieldOnEarlyExit;
+
   if (!hasDatabaseConfig) {
-    const pos = memoryPositions.get(positionId);
-    if (!pos) throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+    const rawPos = memoryPositions.get(positionId);
+    if (!rawPos) throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
+    const effectivePenaltyPct =
+      options.penaltyPercentOverride !== undefined && options.penaltyPercentOverride !== null
+        ? Number(options.penaltyPercentOverride).toFixed(2)
+        : rawPos.earlyPenaltyPercent;
+    const pos = enrichPosition(
+      { ...rawPos, earlyPenaltyPercent: effectivePenaltyPct },
+      { forfeitAccruedYield: effectiveForfeit },
+    );
     if (["redeemed", "early_redeemed", "cancelled"].includes(pos.status)) {
       throw Object.assign(new Error(`Position is already closed (${pos.status}).`), { status: 400 });
     }
@@ -1148,7 +1180,9 @@ export async function adminReleaseFixedTermPosition(
       payoutCents = moneyToCents(check.canonical);
     } else if (options.mode === "early_exit") {
       if (options.waivePenalty) {
-        payoutCents = moneyToCents(pos.principalAmount) + moneyToCents(pos.accruedInterestToDate ?? "0");
+        payoutCents =
+          moneyToCents(pos.principalAmount) +
+          (effectiveForfeit ? 0n : moneyToCents(pos.accruedInterestToDate ?? "0"));
       } else {
         payoutCents = moneyToCents(pos.estimatedEarlyExitPayout ?? pos.principalAmount);
       }
@@ -1174,16 +1208,20 @@ export async function adminReleaseFixedTermPosition(
       });
     }
     const nextStatus: FixedTermPositionStatus = options.mode === "early_exit" ? "early_redeemed" : "redeemed";
-    const updated = enrichPosition({
-      ...pos,
-      status: nextStatus,
-      redeemedAt: new Date().toISOString(),
-      redeemedAmount: payoutFormatted,
-      payoutTransactionId: txnId,
-      adminNotes: options.adminNotes !== undefined ? options.adminNotes : pos.adminNotes,
-      updatedByStaffName: staffName,
-      updatedAt: new Date().toISOString(),
-    });
+    const updated = enrichPosition(
+      {
+        ...pos,
+        earlyPenaltyPercent: effectivePenaltyPct,
+        status: nextStatus,
+        redeemedAt: new Date().toISOString(),
+        redeemedAmount: payoutFormatted,
+        payoutTransactionId: txnId,
+        adminNotes: options.adminNotes !== undefined ? options.adminNotes : pos.adminNotes,
+        updatedByStaffName: staffName,
+        updatedAt: new Date().toISOString(),
+      },
+      { forfeitAccruedYield: effectiveForfeit },
+    );
     memoryPositions.set(positionId, updated);
     return updated;
   }
@@ -1206,7 +1244,15 @@ export async function adminReleaseFixedTermPosition(
     if (posRows.length === 0) {
       throw Object.assign(new Error("Fixed-term position not found."), { status: 404 });
     }
-    const pos = enrichPosition(posRows[0]);
+    const rawRow = posRows[0];
+    const effectivePenaltyPct =
+      options.penaltyPercentOverride !== undefined && options.penaltyPercentOverride !== null
+        ? Number(options.penaltyPercentOverride).toFixed(2)
+        : String(rawRow.early_penalty_percent ?? "2.50");
+    const pos = enrichPosition(
+      { ...rawRow, early_penalty_percent: effectivePenaltyPct },
+      { forfeitAccruedYield: effectiveForfeit },
+    );
     posCurrency = pos.currency;
     posName = pos.productName;
 
@@ -1239,7 +1285,9 @@ export async function adminReleaseFixedTermPosition(
       nextStatus = pos.isMaturedByDate ? "redeemed" : "early_redeemed";
     } else if (options.mode === "early_exit") {
       if (options.waivePenalty) {
-        payoutCents = moneyToCents(pos.principalAmount) + moneyToCents(pos.accruedInterestToDate ?? "0");
+        payoutCents =
+          moneyToCents(pos.principalAmount) +
+          (effectiveForfeit ? 0n : moneyToCents(pos.accruedInterestToDate ?? "0"));
       } else {
         payoutCents = moneyToCents(pos.estimatedEarlyExitPayout ?? pos.principalAmount);
       }
@@ -1275,11 +1323,12 @@ export async function adminReleaseFixedTermPosition(
            redeemed_amount = $2,
            payout_transaction_id = $3,
            locked_by_admin = FALSE,
-           admin_notes = COALESCE($4, admin_notes),
-           updated_by_staff_name = $5,
+           early_penalty_percent = $4,
+           admin_notes = COALESCE($5, admin_notes),
+           updated_by_staff_name = $6,
            updated_at = NOW()
-       WHERE id = $6`,
-      [nextStatus, payoutFormatted, txnId, options.adminNotes ?? null, staffName, positionId],
+       WHERE id = $7`,
+      [nextStatus, payoutFormatted, txnId, effectivePenaltyPct, options.adminNotes ?? null, staffName, positionId],
     );
 
     await c.query("COMMIT");
@@ -1303,7 +1352,7 @@ export async function adminReleaseFixedTermPosition(
   if (options.notifyClient !== false && userRow) {
     const fmtPayout = formatBalance(payoutFormatted, posCurrency as any);
     await dispatchNotificationToClient(pool, userRow, {
-      channels: options.channels && options.channels.length > 0 ? options.channels : ["in_app", "email"],
+      channels: options.channels && options.channels.length > 0 ? options.channels : policy.defaultApprovalChannels,
       category: "account",
       priority: "high",
       templateKey: nextStatus === "early_redeemed" ? "fixed_term_early_released" : "fixed_term_matured_settled",
@@ -1313,12 +1362,12 @@ export async function adminReleaseFixedTermPosition(
           : `Fixed-Term Released & Credited · ${posName}`,
       body:
         nextStatus === "early_redeemed"
-          ? `Your early redemption request for "${posName}" (FT-${positionId}) has been approved and ${fmtPayout} has been credited to ${destAccLabel}.`
+          ? `Your early redemption request for "${posName}" (FT-${positionId}) has been approved by Veritas Support and ${fmtPayout} has been credited to ${destAccLabel}.`
           : `Your fixed-term investment "${posName}" (FT-${positionId}) has been released and ${fmtPayout} has been credited to ${destAccLabel}.`,
       amount: fmtPayout,
       accountName: destAccLabel,
       reference: `FT-${positionId}`,
-      sentByStaffName: staffName,
+      sentByStaffName: "Veritas Support",
     }).catch(() => {});
   }
 
@@ -1436,6 +1485,28 @@ export function registerFixedTermRoutes(
     }
   });
 
+  // ── Client Early-Release Policy & Request Routes ────────────────────────────
+  app.get("/api/early-release/policy", requireAuth, async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const settings = await getPlatformSettings(pool);
+      const policy = settings.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
+      res.json({
+        enabled: policy.enabled,
+        defaultHoldingPenaltyPercent: policy.defaultHoldingPenaltyPercent,
+        defaultPositionPenaltyPercent: policy.defaultPositionPenaltyPercent,
+        holdingPenaltyMode: policy.holdingPenaltyMode,
+        forfeitAccruedYieldOnEarlyExit: policy.forfeitAccruedYieldOnEarlyExit,
+        minHoldDaysBeforeRequest: policy.minHoldDaysBeforeRequest,
+        requireClientReason: policy.requireClientReason,
+        minReasonLength: policy.minReasonLength,
+        clientPolicySummary: policy.clientPolicySummary,
+      });
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load early-release policy." });
+    }
+  });
+
   app.post(
     "/api/fixed-terms/positions/:id/request-early-exit",
     requireAuth,
@@ -1445,13 +1516,39 @@ export function registerFixedTermRoutes(
       try {
         const user = req.user as User;
         const id = z.coerce.number().int().positive().parse(req.params.id);
-        const { reason } = z
-          .object({ reason: z.string().trim().min(5, "Please explain the reason for early exit (minimum 5 characters).").max(500) })
-          .parse(req.body);
+        const { reason: rawReason } = z
+          .object({ reason: z.string().trim().max(500).optional().default("") })
+          .parse(req.body || {});
         const controls = await getEffectiveClientControls(pool, user.id);
+        const policy: EarlyReleasePolicySettings =
+          controls.platform.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
+
+        if (!policy.enabled) {
+          return res.status(403).json({
+            message: "Early redemption requests are currently paused platform-wide. Please contact Veritas Support.",
+          });
+        }
         if (!controls.effective.canRequestEarlyFixedTermExit) {
           return res.status(403).json({ message: "Early redemption requests are disabled for your profile." });
         }
+        if (policy.requireClientReason && rawReason.length < policy.minReasonLength) {
+          return res.status(400).json({
+            message: `Please explain the reason for early exit (minimum ${policy.minReasonLength} characters).`,
+          });
+        }
+        const reason =
+          rawReason || "Early redemption requested under current policy.";
+
+        const enforceMinHold = (startDateIso: string | Date | null | undefined) => {
+          if (policy.minHoldDaysBeforeRequest <= 0 || !startDateIso) return null;
+          const startMs = new Date(startDateIso).getTime();
+          if (Number.isNaN(startMs)) return null;
+          const eligibleAt = new Date(startMs + policy.minHoldDaysBeforeRequest * 86_400_000);
+          if (Date.now() < eligibleAt.getTime()) {
+            return `This fixed-term position must be held for at least ${policy.minHoldDaysBeforeRequest} day(s) before requesting early release (eligible ${eligibleAt.toISOString().slice(0, 10)}).`;
+          }
+          return null;
+        };
 
         if (!hasDatabaseConfig) {
           const pos = memoryPositions.get(id);
@@ -1462,13 +1559,18 @@ export function registerFixedTermRoutes(
           if (pos.status !== "active") {
             return res.status(400).json({ message: `Cannot request early exit from status "${pos.status}".` });
           }
-          const updated = enrichPosition({
-            ...pos,
-            status: "early_exit_requested",
-            earlyExitReason: reason,
-            earlyExitRequestedAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          });
+          const holdErr = enforceMinHold(pos.startDate);
+          if (holdErr) return res.status(400).json({ message: holdErr });
+          const updated = enrichPosition(
+            {
+              ...pos,
+              status: "early_exit_requested",
+              earlyExitReason: reason,
+              earlyExitRequestedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            { forfeitAccruedYield: policy.forfeitAccruedYieldOnEarlyExit },
+          );
           memoryPositions.set(id, updated);
           return res.json(updated);
         }
@@ -1478,13 +1580,15 @@ export function registerFixedTermRoutes(
           [id, user.id],
         );
         if (rows.length === 0) return res.status(404).json({ message: "Position not found." });
-        const pos = enrichPosition(rows[0]);
+        const pos = enrichPosition(rows[0], { forfeitAccruedYield: policy.forfeitAccruedYieldOnEarlyExit });
         if (pos.lockedByAdmin || !pos.earlyWithdrawalAllowed) {
           return res.status(403).json({ message: "Early withdrawal is not permitted on this locked investment. Please contact your advisor." });
         }
         if (pos.status !== "active") {
           return res.status(400).json({ message: `Early exit cannot be requested while status is "${pos.status}".` });
         }
+        const holdErr = enforceMinHold(pos.startDate);
+        if (holdErr) return res.status(400).json({ message: holdErr });
         await pool.query(
           `UPDATE fixed_term_positions
            SET status = 'early_exit_requested',
@@ -1539,6 +1643,50 @@ export function registerFixedTermRoutes(
   );
 
   // ── Admin Routes (Full Control Over Everything) ──────────────────────────────
+  app.get("/api/admin/early-release/settings", requireAdmin, async (_req, res) => {
+    try {
+      const settings = await getPlatformSettings(pool);
+      res.json(settings.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY);
+    } catch (err: any) {
+      res.status(500).json({ message: err?.message || "Failed to load early-release policy." });
+    }
+  });
+
+  app.patch("/api/admin/early-release/settings", requireAdmin, async (req, res) => {
+    try {
+      const patch = earlyReleasePolicySchema.partial().parse(req.body || {});
+      const current = await getPlatformSettings(pool);
+      const nextPolicy = earlyReleasePolicySchema.parse({
+        ...(current.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY),
+        ...patch,
+      });
+      const actor = staffLabel(req);
+      await updatePlatformSettings(pool, { earlyReleasePolicy: nextPolicy }, actor);
+      await recordComplianceAudit({
+        req,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_early_release_policy_updated",
+        category: "admin_control",
+        outcome: "success",
+        metadata: {
+          enabled: nextPolicy.enabled,
+          defaultHoldingPenaltyPercent: nextPolicy.defaultHoldingPenaltyPercent,
+          defaultPositionPenaltyPercent: nextPolicy.defaultPositionPenaltyPercent,
+          holdingPenaltyMode: nextPolicy.holdingPenaltyMode,
+          forfeitAccruedYieldOnEarlyExit: nextPolicy.forfeitAccruedYieldOnEarlyExit,
+          minHoldDaysBeforeRequest: nextPolicy.minHoldDaysBeforeRequest,
+        },
+      });
+      res.json({ ok: true, policy: nextPolicy });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid early-release policy settings." });
+      }
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to update early-release policy." });
+    }
+  });
+
   app.get("/api/admin/fixed-terms/products", requireAdmin, async (_req, res) => {
     try {
       const products = await listFixedTermProducts(pool, { includeInactive: true });
@@ -2008,9 +2156,11 @@ export function registerFixedTermRoutes(
           destinationAccountId: z.coerce.number().int().positive().nullable().optional(),
           customPayoutAmount: z.union([z.string(), z.number(), z.null()]).optional().transform((v) => (v == null ? null : String(v))),
           waivePenalty: z.boolean().optional().default(false),
+          penaltyPercentOverride: z.coerce.number().finite().min(0).max(100).nullable().optional(),
+          forfeitAccruedYield: z.boolean().optional(),
           adminNotes: z.string().max(1000).nullable().optional(),
           notifyClient: z.boolean().optional().default(true),
-          channels: z.array(z.enum(["in_app", "email", "sms", "whatsapp"])).optional(),
+          channels: z.array(z.enum(EARLY_RELEASE_NOTIFICATION_CHANNELS)).optional(),
         })
         .parse(req.body || {});
       const released = await adminReleaseFixedTermPosition(pool, id, body, staffLabel(req));
@@ -2026,36 +2176,62 @@ export function registerFixedTermRoutes(
   app.post("/api/admin/fixed-terms/positions/:id/reject-early-exit", requireAdmin, async (req, res) => {
     try {
       const id = z.coerce.number().int().positive().parse(req.params.id);
-      const { reason, notifyClient } = z
+      const { reason, notifyClient, channels } = z
         .object({
-          reason: z.string().trim().min(3).max(500).default("Early redemption declined under lock-up agreement."),
+          reason: z.string().trim().max(500).optional(),
           notifyClient: z.boolean().optional().default(true),
+          channels: z.array(z.enum(EARLY_RELEASE_NOTIFICATION_CHANNELS)).optional(),
         })
         .parse(req.body || {});
       const actor = staffLabel(req);
+      const settings = await getPlatformSettings(pool).catch(() => null);
+      const policy: EarlyReleasePolicySettings =
+        settings?.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
+      const resolvedReason =
+        reason && reason.trim().length > 0 ? reason.trim() : policy.defaultDeclineNote;
+      const chosenChannels =
+        channels && channels.length > 0 ? channels : policy.defaultDeclineChannels;
 
       if (!hasDatabaseConfig) {
         const pos = memoryPositions.get(id);
         if (!pos) return res.status(404).json({ message: "Position not found." });
-        const updated = enrichPosition({
-          ...pos,
-          status: "active",
-          adminNotes: reason,
-          updatedByStaffName: actor,
-          updatedAt: new Date().toISOString(),
-        });
+        const updated = enrichPosition(
+          {
+            ...pos,
+            status: "active",
+            adminNotes: resolvedReason,
+            updatedByStaffName: actor,
+            updatedAt: new Date().toISOString(),
+          },
+          { forfeitAccruedYield: policy.forfeitAccruedYieldOnEarlyExit },
+        );
         memoryPositions.set(id, updated);
+        if (notifyClient) {
+          const clientUser = memoryContext?.users.get(pos.userId);
+          if (clientUser) {
+            await dispatchNotificationToClient(pool, clientUser, {
+              channels: chosenChannels,
+              category: "account",
+              priority: "high",
+              templateKey: "fixed_term_early_exit_declined",
+              subject: `Early Exit Request Declined · ${pos.productName}`,
+              body: `Your early redemption request for "${pos.productName}" (FT-${id}) could not be approved. Reason: ${resolvedReason}. Your position remains active until ${new Date(pos.maturityDate).toLocaleDateString("en-CA")}.`,
+              reference: `FT-${id}`,
+              sentByStaffName: "Veritas Support",
+            }).catch(() => {});
+          }
+        }
         return res.json(updated);
       }
 
       const { rows } = await pool.query(`SELECT * FROM fixed_term_positions WHERE id = $1`, [id]);
       if (rows.length === 0) return res.status(404).json({ message: "Position not found." });
-      const cur = enrichPosition(rows[0]);
+      const cur = enrichPosition(rows[0], { forfeitAccruedYield: policy.forfeitAccruedYieldOnEarlyExit });
       await pool.query(
         `UPDATE fixed_term_positions
          SET status = 'active', admin_notes = $1, updated_by_staff_name = $2, updated_at = NOW()
          WHERE id = $3`,
-        [reason, actor, id],
+        [resolvedReason, actor, id],
       );
       await recordComplianceAudit({
         req,
@@ -2065,20 +2241,20 @@ export function registerFixedTermRoutes(
         action: "admin_fixed_term_early_exit_rejected",
         category: "admin_control",
         outcome: "success",
-        metadata: { positionId: id, reason },
+        metadata: { positionId: id, reason: resolvedReason },
       });
       if (notifyClient) {
         const { rows: uRows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [cur.userId]);
         if (uRows[0]) {
           await dispatchNotificationToClient(pool, uRows[0], {
-            channels: ["in_app", "email"],
+            channels: chosenChannels,
             category: "account",
             priority: "high",
             templateKey: "fixed_term_early_exit_declined",
             subject: `Early Exit Request Declined · ${cur.productName}`,
-            body: `Your early redemption request for "${cur.productName}" (FT-${id}) could not be approved. Reason: ${reason}. Your position remains active until ${new Date(cur.maturityDate).toLocaleDateString("en-CA")}.`,
+            body: `Your early redemption request for "${cur.productName}" (FT-${id}) could not be approved. Reason: ${resolvedReason}. Your position remains active until ${new Date(cur.maturityDate).toLocaleDateString("en-CA")}.`,
             reference: `FT-${id}`,
-            sentByStaffName: actor,
+            sentByStaffName: "Veritas Support",
           }).catch(() => {});
         }
       }
@@ -2174,6 +2350,74 @@ export function registerFixedTermRoutes(
     }
   });
 
+  const mapInvestmentHoldingRow = (r: any) => ({
+    id: Number(r.id),
+    accountId: Number(r.account_id ?? r.accountId),
+    symbol: String(r.symbol),
+    shares: String(r.shares),
+    purchasePrice: String(r.purchase_price ?? r.purchasePrice),
+    currentPrice:
+      r.current_price != null
+        ? String(r.current_price)
+        : r.currentPrice != null
+          ? String(r.currentPrice)
+          : null,
+    fixedTermProductId:
+      r.fixed_term_product_id != null
+        ? Number(r.fixed_term_product_id)
+        : r.fixedTermProductId != null
+          ? Number(r.fixedTermProductId)
+          : null,
+    fixedTermLabel: r.fixed_term_label ?? r.fixedTermLabel ?? null,
+    fixedTermMonths:
+      r.fixed_term_months != null
+        ? Number(r.fixed_term_months)
+        : r.fixedTermMonths != null
+          ? Number(r.fixedTermMonths)
+          : null,
+    fixedTermApy:
+      r.fixed_term_apy != null
+        ? String(r.fixed_term_apy)
+        : r.fixedTermApy != null
+          ? String(r.fixedTermApy)
+          : null,
+    fixedTermStartDate: r.fixed_term_start_date ?? r.fixedTermStartDate ?? null,
+    fixedTermMaturityDate: r.fixed_term_maturity_date ?? r.fixedTermMaturityDate ?? null,
+    fixedTermLocked: Boolean(r.fixed_term_locked ?? r.fixedTermLocked),
+    fixedTermAdminNotes: r.fixed_term_admin_notes ?? r.fixedTermAdminNotes ?? null,
+    fixedTermAgreedAt: r.fixed_term_agreed_at ?? r.fixedTermAgreedAt ?? null,
+    earlyReleaseStatus: r.early_release_status ?? r.earlyReleaseStatus ?? "none",
+    earlyReleaseReason: r.early_release_reason ?? r.earlyReleaseReason ?? null,
+    earlyReleaseRequestedAt: r.early_release_requested_at ?? r.earlyReleaseRequestedAt ?? null,
+    earlyReleaseReviewedAt: r.early_release_reviewed_at ?? r.earlyReleaseReviewedAt ?? null,
+    earlyReleaseReviewedBy: r.early_release_reviewed_by ?? r.earlyReleaseReviewedBy ?? null,
+    earlyReleaseDecisionReason: r.early_release_decision_reason ?? r.earlyReleaseDecisionReason ?? null,
+    earlyWithdrawalAllowed:
+      r.early_withdrawal_allowed !== undefined
+        ? Boolean(r.early_withdrawal_allowed)
+        : r.earlyWithdrawalAllowed !== undefined
+          ? Boolean(r.earlyWithdrawalAllowed)
+          : true,
+    earlyPenaltyPercent:
+      r.early_penalty_percent != null
+        ? String(r.early_penalty_percent)
+        : r.earlyPenaltyPercent != null
+          ? String(r.earlyPenaltyPercent)
+          : "2.50",
+    earlyReleasePenaltyWaived: Boolean(
+      r.early_release_penalty_waived ?? r.earlyReleasePenaltyWaived ?? false,
+    ),
+    earlyReleasePenaltyAmount:
+      r.early_release_penalty_amount != null
+        ? String(r.early_release_penalty_amount)
+        : r.earlyReleasePenaltyAmount != null
+          ? String(r.earlyReleasePenaltyAmount)
+          : null,
+    earlyReleasePenaltyCurrency:
+      r.early_release_penalty_currency ?? r.earlyReleasePenaltyCurrency ?? null,
+    createdAt: r.created_at ?? r.createdAt,
+  });
+
   app.patch("/api/admin/investments/:id/fixed-term", requireAdmin, async (req, res) => {
     try {
       const investmentId = z.coerce.number().int().positive().parse(req.params.id);
@@ -2194,12 +2438,174 @@ export function registerFixedTermRoutes(
         recalculateMaturityFromTerm: z.boolean().optional().default(false),
         fixedTermLocked: z.boolean().optional(),
         fixedTermAdminNotes: z.string().max(1000).nullable().optional(),
+        earlyWithdrawalAllowed: z.boolean().optional(),
+        earlyPenaltyPercent: z.coerce.number().finite().min(0).max(100).optional(),
         notifyClient: z.boolean().optional().default(false),
       });
       const input = bodySchema.parse(req.body || {});
+      const settings = await getPlatformSettings(pool).catch(() => null);
+      const policy: EarlyReleasePolicySettings =
+        settings?.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
 
       if (!hasDatabaseConfig) {
-        return res.status(501).json({ message: "Holding fixed-term persistence requires database configuration." });
+        if (!memoryContext?.investments) {
+          return res.status(501).json({ message: "Holding fixed-term persistence requires database configuration." });
+        }
+        const existing = memoryContext.investments.get(investmentId);
+        if (!existing) {
+          return res.status(404).json({ message: "Investment holding not found." });
+        }
+        const acc = memoryContext.accounts.get(Number(existing.accountId));
+        const targetUserId = acc ? Number(acc.userId) : null;
+        const accName = acc ? accountLabel(acc) : "Investment Account";
+        const nowIso = new Date().toISOString();
+
+        let updated: any;
+        if (input.clearFixedTerm) {
+          const approvePending = existing.earlyReleaseStatus === "requested";
+          updated = {
+            ...existing,
+            fixedTermProductId: null,
+            fixedTermLabel: null,
+            fixedTermMonths: null,
+            fixedTermApy: null,
+            fixedTermStartDate: null,
+            fixedTermMaturityDate: null,
+            fixedTermLocked: false,
+            fixedTermAdminNotes: input.fixedTermAdminNotes !== undefined ? input.fixedTermAdminNotes : null,
+            fixedTermAgreedAt: null,
+            earlyWithdrawalAllowed: input.earlyWithdrawalAllowed ?? true,
+            earlyPenaltyPercent:
+              input.earlyPenaltyPercent !== undefined
+                ? Number(input.earlyPenaltyPercent).toFixed(2)
+                : existing.earlyPenaltyPercent ?? Number(policy.defaultHoldingPenaltyPercent).toFixed(2),
+            earlyReleaseStatus: approvePending ? "approved" : existing.earlyReleaseStatus ?? "none",
+            earlyReleaseReviewedAt: approvePending ? nowIso : existing.earlyReleaseReviewedAt ?? null,
+            earlyReleaseReviewedBy: approvePending ? actor : existing.earlyReleaseReviewedBy ?? null,
+          };
+        } else {
+          const product = input.fixedTermProductId
+            ? await getFixedTermProductById(pool, input.fixedTermProductId)
+            : null;
+          if (input.fixedTermProductId && !product) {
+            return res.status(404).json({ message: "Selected fixed-term offering not found." });
+          }
+          const resolvedMonths =
+            input.fixedTermMonths ??
+            product?.termMonths ??
+            (existing.fixedTermMonths != null ? Number(existing.fixedTermMonths) : null);
+          if (resolvedMonths == null || resolvedMonths < MIN_FIXED_TERM_MONTHS) {
+            return res.status(400).json({
+              message: `Please specify a fixed term of at least ${MIN_FIXED_TERM_MONTHS} months or select a fixed-term offering.`,
+            });
+          }
+          const resolvedLabel =
+            input.fixedTermLabel ??
+            product?.name ??
+            existing.fixedTermLabel ??
+            `${formatTermDurationLabel(resolvedMonths)} Fixed Term`;
+          let resolvedApy: string | null =
+            existing.fixedTermApy != null ? String(existing.fixedTermApy) : null;
+          if (input.fixedTermApy !== undefined) {
+            resolvedApy =
+              input.fixedTermApy === null || String(input.fixedTermApy).trim() === ""
+                ? null
+                : Number(input.fixedTermApy).toFixed(2);
+          } else if (product) {
+            resolvedApy = product.apyPercent;
+          }
+          const startDt = input.fixedTermStartDate
+            ? new Date(input.fixedTermStartDate)
+            : existing.fixedTermStartDate
+              ? new Date(existing.fixedTermStartDate)
+              : new Date();
+          if (Number.isNaN(startDt.getTime())) {
+            return res.status(400).json({ message: "Invalid fixed-term start date." });
+          }
+          let maturityDt: Date;
+          if (input.fixedTermMaturityDate) {
+            maturityDt = new Date(input.fixedTermMaturityDate);
+            if (Number.isNaN(maturityDt.getTime())) {
+              return res.status(400).json({ message: "Invalid fixed-term maturity date." });
+            }
+          } else if (
+            input.recalculateMaturityFromTerm ||
+            !existing.fixedTermMaturityDate ||
+            input.fixedTermMonths !== undefined ||
+            input.fixedTermProductId !== undefined ||
+            input.fixedTermStartDate !== undefined
+          ) {
+            maturityDt = addMonthsUtc(startDt, resolvedMonths);
+          } else {
+            maturityDt = new Date(existing.fixedTermMaturityDate);
+          }
+          const resolvedLocked =
+            input.fixedTermLocked !== undefined
+              ? input.fixedTermLocked
+              : existing.fixedTermMonths == null
+                ? true
+                : Boolean(existing.fixedTermLocked);
+          const resolvedEarlyAllowed =
+            input.earlyWithdrawalAllowed !== undefined
+              ? input.earlyWithdrawalAllowed
+              : product
+                ? product.earlyWithdrawalAllowed
+                : existing.earlyWithdrawalAllowed ?? true;
+          const resolvedPenaltyPct =
+            input.earlyPenaltyPercent !== undefined
+              ? Number(input.earlyPenaltyPercent).toFixed(2)
+              : product
+                ? product.earlyPenaltyPercent
+                : existing.earlyPenaltyPercent ?? Number(policy.defaultHoldingPenaltyPercent).toFixed(2);
+          const approvePendingOnUnlock = !resolvedLocked && existing.earlyReleaseStatus === "requested";
+
+          updated = {
+            ...existing,
+            fixedTermProductId:
+              input.fixedTermProductId !== undefined
+                ? input.fixedTermProductId
+                : existing.fixedTermProductId ?? null,
+            fixedTermLabel: resolvedLabel,
+            fixedTermMonths: resolvedMonths,
+            fixedTermApy: resolvedApy,
+            fixedTermStartDate: startDt.toISOString(),
+            fixedTermMaturityDate: maturityDt.toISOString(),
+            fixedTermLocked: resolvedLocked,
+            fixedTermAdminNotes:
+              input.fixedTermAdminNotes !== undefined
+                ? input.fixedTermAdminNotes
+                : existing.fixedTermAdminNotes ?? null,
+            fixedTermAgreedAt: existing.fixedTermAgreedAt ?? nowIso,
+            earlyWithdrawalAllowed: resolvedEarlyAllowed,
+            earlyPenaltyPercent: resolvedPenaltyPct,
+            earlyReleaseStatus: approvePendingOnUnlock ? "approved" : existing.earlyReleaseStatus ?? "none",
+            earlyReleaseReviewedAt: approvePendingOnUnlock ? nowIso : existing.earlyReleaseReviewedAt ?? null,
+            earlyReleaseReviewedBy: approvePendingOnUnlock ? actor : existing.earlyReleaseReviewedBy ?? null,
+          };
+        }
+
+        memoryContext.investments.set(investmentId, updated);
+        if (input.notifyClient && targetUserId) {
+          const clientUser = memoryContext.users.get(targetUserId);
+          if (clientUser) {
+            await dispatchNotificationToClient(pool, clientUser, {
+              channels: ["in_app", "email"],
+              category: "account",
+              priority: "normal",
+              templateKey: "holding_fixed_term_updated",
+              subject: input.clearFixedTerm
+                ? `Fixed-Term Lock Removed · ${existing.symbol}`
+                : `Fixed-Term Terms Updated · ${existing.symbol}`,
+              body: input.clearFixedTerm
+                ? `Veritas Support has removed the fixed-term custody lock on your ${existing.symbol} holding in ${accName}.`
+                : `Veritas Support updated the fixed-term schedule on your ${existing.symbol} holding (${updated.fixedTermLabel}).`,
+              accountName: accName,
+              reference: `INV-${investmentId}`,
+              sentByStaffName: "Veritas Support",
+            }).catch(() => {});
+          }
+        }
+        return res.json({ ok: true, investment: mapInvestmentHoldingRow(updated) });
       }
 
       const { rows: invRows } = await pool.query(
@@ -2218,6 +2624,12 @@ export function registerFixedTermRoutes(
       let updatedRow: any;
       if (input.clearFixedTerm) {
         const approvePending = existing.early_release_status === "requested";
+        const clearedPenaltyPct =
+          input.earlyPenaltyPercent !== undefined
+            ? Number(input.earlyPenaltyPercent).toFixed(2)
+            : existing.early_penalty_percent != null
+              ? String(existing.early_penalty_percent)
+              : Number(policy.defaultHoldingPenaltyPercent).toFixed(2);
         const { rows } = await pool.query(
           `UPDATE investments
            SET fixed_term_product_id = NULL,
@@ -2229,6 +2641,8 @@ export function registerFixedTermRoutes(
                fixed_term_locked = FALSE,
                fixed_term_admin_notes = $1,
                fixed_term_agreed_at = NULL,
+               early_withdrawal_allowed = $5,
+               early_penalty_percent = $6,
                early_release_status = CASE WHEN $3 THEN 'approved' ELSE early_release_status END,
                early_release_reviewed_at = CASE WHEN $3 THEN NOW() ELSE early_release_reviewed_at END,
                early_release_reviewed_by = CASE WHEN $3 THEN $4 ELSE early_release_reviewed_by END
@@ -2239,6 +2653,8 @@ export function registerFixedTermRoutes(
             investmentId,
             approvePending,
             actor,
+            input.earlyWithdrawalAllowed ?? true,
+            clearedPenaltyPct,
           ],
         );
         updatedRow = rows[0];
@@ -2324,6 +2740,24 @@ export function registerFixedTermRoutes(
             ? input.fixedTermAdminNotes
             : existing.fixed_term_admin_notes ?? null;
 
+        const resolvedEarlyAllowed =
+          input.earlyWithdrawalAllowed !== undefined
+            ? input.earlyWithdrawalAllowed
+            : product
+              ? product.earlyWithdrawalAllowed
+              : existing.early_withdrawal_allowed !== undefined
+                ? Boolean(existing.early_withdrawal_allowed)
+                : true;
+
+        const resolvedPenaltyPct =
+          input.earlyPenaltyPercent !== undefined
+            ? Number(input.earlyPenaltyPercent).toFixed(2)
+            : product
+              ? product.earlyPenaltyPercent
+              : existing.early_penalty_percent != null
+                ? String(existing.early_penalty_percent)
+                : Number(policy.defaultHoldingPenaltyPercent).toFixed(2);
+
         const approvePendingOnUnlock = !resolvedLocked && existing.early_release_status === "requested";
         const { rows } = await pool.query(
           `UPDATE investments
@@ -2336,6 +2770,8 @@ export function registerFixedTermRoutes(
                fixed_term_locked = $7,
                fixed_term_admin_notes = $8,
                fixed_term_agreed_at = COALESCE(fixed_term_agreed_at, NOW()),
+               early_withdrawal_allowed = $12,
+               early_penalty_percent = $13,
                early_release_status = CASE WHEN $10 THEN 'approved' ELSE early_release_status END,
                early_release_reviewed_at = CASE WHEN $10 THEN NOW() ELSE early_release_reviewed_at END,
                early_release_reviewed_by = CASE WHEN $10 THEN $11 ELSE early_release_reviewed_by END
@@ -2353,6 +2789,8 @@ export function registerFixedTermRoutes(
             investmentId,
             approvePendingOnUnlock,
             actor,
+            resolvedEarlyAllowed,
+            resolvedPenaltyPct,
           ],
         );
         updatedRow = rows[0];
@@ -2372,6 +2810,8 @@ export function registerFixedTermRoutes(
           fixedTermMonths: updatedRow.fixed_term_months ?? null,
           fixedTermLocked: Boolean(updatedRow.fixed_term_locked),
           fixedTermMaturityDate: updatedRow.fixed_term_maturity_date ?? null,
+          earlyWithdrawalAllowed: Boolean(updatedRow.early_withdrawal_allowed ?? true),
+          earlyPenaltyPercent: String(updatedRow.early_penalty_percent ?? "2.50"),
         },
       });
 
@@ -2399,40 +2839,145 @@ export function registerFixedTermRoutes(
         }
       }
 
-      res.json({
-        ok: true,
-        investment: {
-          id: Number(updatedRow.id),
-          accountId: Number(updatedRow.account_id),
-          symbol: String(updatedRow.symbol),
-          shares: String(updatedRow.shares),
-          purchasePrice: String(updatedRow.purchase_price),
-          currentPrice: updatedRow.current_price != null ? String(updatedRow.current_price) : null,
-          fixedTermProductId:
-            updatedRow.fixed_term_product_id != null ? Number(updatedRow.fixed_term_product_id) : null,
-          fixedTermLabel: updatedRow.fixed_term_label ?? null,
-          fixedTermMonths:
-            updatedRow.fixed_term_months != null ? Number(updatedRow.fixed_term_months) : null,
-          fixedTermApy: updatedRow.fixed_term_apy != null ? String(updatedRow.fixed_term_apy) : null,
-          fixedTermStartDate: updatedRow.fixed_term_start_date ?? null,
-          fixedTermMaturityDate: updatedRow.fixed_term_maturity_date ?? null,
-          fixedTermLocked: Boolean(updatedRow.fixed_term_locked),
-          fixedTermAdminNotes: updatedRow.fixed_term_admin_notes ?? null,
-          fixedTermAgreedAt: updatedRow.fixed_term_agreed_at ?? null,
-          earlyReleaseStatus: updatedRow.early_release_status ?? "none",
-          earlyReleaseReason: updatedRow.early_release_reason ?? null,
-          earlyReleaseRequestedAt: updatedRow.early_release_requested_at ?? null,
-          earlyReleaseReviewedAt: updatedRow.early_release_reviewed_at ?? null,
-          earlyReleaseReviewedBy: updatedRow.early_release_reviewed_by ?? null,
-          earlyReleaseDecisionReason: updatedRow.early_release_decision_reason ?? null,
-          createdAt: updatedRow.created_at,
-        },
-      });
+      res.json({ ok: true, investment: mapInvestmentHoldingRow(updatedRow) });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.issues[0]?.message || "Invalid fixed-term update payload." });
       }
       res.status(err?.status || 500).json({ message: err?.message || "Failed to update holding fixed term." });
+    }
+  });
+
+  app.patch("/api/admin/investments/:id/early-release-rules", requireAdmin, async (req, res) => {
+    try {
+      const investmentId = z.coerce.number().int().positive().parse(req.params.id);
+      const actor = staffLabel(req);
+      const input = z
+        .object({
+          earlyWithdrawalAllowed: z.boolean().optional(),
+          earlyPenaltyPercent: z.coerce.number().finite().min(0).max(100).optional(),
+          notifyClient: z.boolean().optional().default(false),
+        })
+        .parse(req.body || {});
+
+      if (input.earlyWithdrawalAllowed === undefined && input.earlyPenaltyPercent === undefined) {
+        return res.status(400).json({ message: "Provide earlyWithdrawalAllowed or earlyPenaltyPercent to update." });
+      }
+
+      if (!hasDatabaseConfig) {
+        if (!memoryContext?.investments) {
+          return res.status(501).json({ message: "Holding rule updates require database configuration." });
+        }
+        const existing = memoryContext.investments.get(investmentId);
+        if (!existing) return res.status(404).json({ message: "Investment holding not found." });
+        const acc = memoryContext.accounts.get(Number(existing.accountId));
+        const targetUserId = acc ? Number(acc.userId) : null;
+        const accName = acc ? accountLabel(acc) : "Investment Account";
+        const updated = {
+          ...existing,
+          earlyWithdrawalAllowed:
+            input.earlyWithdrawalAllowed !== undefined
+              ? input.earlyWithdrawalAllowed
+              : existing.earlyWithdrawalAllowed ?? true,
+          earlyPenaltyPercent:
+            input.earlyPenaltyPercent !== undefined
+              ? Number(input.earlyPenaltyPercent).toFixed(2)
+              : existing.earlyPenaltyPercent ?? "2.50",
+        };
+        memoryContext.investments.set(investmentId, updated);
+        if (input.notifyClient && targetUserId) {
+          const clientUser = memoryContext.users.get(targetUserId);
+          if (clientUser) {
+            await dispatchNotificationToClient(pool, clientUser, {
+              channels: ["in_app", "email"],
+              category: "account",
+              priority: "normal",
+              templateKey: "holding_early_release_rules_updated",
+              subject: `Early Release Terms Updated · ${existing.symbol}`,
+              body: `Veritas Support updated early-release terms for ${existing.symbol} in ${accName}: early release requests are ${updated.earlyWithdrawalAllowed ? "enabled" : "disabled"} with an exit fee of ${updated.earlyPenaltyPercent}%.`,
+              accountName: accName,
+              reference: `INV-${investmentId}`,
+              sentByStaffName: "Veritas Support",
+            }).catch(() => {});
+          }
+        }
+        return res.json({ ok: true, investment: mapInvestmentHoldingRow(updated) });
+      }
+
+      const { rows: invRows } = await pool.query(
+        `SELECT i.*, a.user_id, COALESCE(NULLIF(a.display_name, ''), a.account_type) AS account_label
+         FROM investments i
+         JOIN accounts a ON a.id = i.account_id
+         WHERE i.id = $1`,
+        [investmentId],
+      );
+      if (invRows.length === 0) {
+        return res.status(404).json({ message: "Investment holding not found." });
+      }
+      const existing = invRows[0];
+      const targetUserId = Number(existing.user_id);
+      const nextAllowed =
+        input.earlyWithdrawalAllowed !== undefined
+          ? input.earlyWithdrawalAllowed
+          : existing.early_withdrawal_allowed !== undefined
+            ? Boolean(existing.early_withdrawal_allowed)
+            : true;
+      const nextPenalty =
+        input.earlyPenaltyPercent !== undefined
+          ? Number(input.earlyPenaltyPercent).toFixed(2)
+          : existing.early_penalty_percent != null
+            ? String(existing.early_penalty_percent)
+            : "2.50";
+
+      const { rows: updatedRows } = await pool.query(
+        `UPDATE investments
+         SET early_withdrawal_allowed = $1,
+             early_penalty_percent = $2
+         WHERE id = $3
+         RETURNING *`,
+        [nextAllowed, nextPenalty, investmentId],
+      );
+      const updatedRow = updatedRows[0];
+
+      await recordComplianceAudit({
+        req,
+        targetUserId,
+        actorType: "admin",
+        actorLabel: actor,
+        action: "admin_holding_early_release_rules_updated",
+        category: "admin_control",
+        outcome: "success",
+        metadata: {
+          investmentId,
+          symbol: existing.symbol,
+          earlyWithdrawalAllowed: nextAllowed,
+          earlyPenaltyPercent: nextPenalty,
+        },
+      });
+
+      if (input.notifyClient) {
+        const { rows: uRows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [targetUserId]);
+        if (uRows[0]) {
+          await dispatchNotificationToClient(pool, uRows[0], {
+            channels: ["in_app", "email"],
+            category: "account",
+            priority: "normal",
+            templateKey: "holding_early_release_rules_updated",
+            subject: `Early Release Terms Updated · ${existing.symbol}`,
+            body: `Veritas Support updated early-release terms for ${existing.symbol} in ${existing.account_label}: early release requests are ${nextAllowed ? "enabled" : "disabled"} with an exit fee of ${nextPenalty}%.`,
+            accountName: existing.account_label,
+            reference: `INV-${investmentId}`,
+            sentByStaffName: "Veritas Support",
+          }).catch(() => {});
+        }
+      }
+
+      res.json({ ok: true, investment: mapInvestmentHoldingRow(updatedRow) });
+    } catch (err: any) {
+      if (err instanceof z.ZodError) {
+        return res.status(400).json({ message: err.issues[0]?.message || "Invalid rule update payload." });
+      }
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to update holding early release rules." });
     }
   });
 
@@ -2447,22 +2992,43 @@ export function registerFixedTermRoutes(
         const user = req.user as User;
         await rateLimit(`holding-early-release:${user.id}`, 20);
         const investmentId = z.coerce.number().int().positive().parse(req.params.id);
-        const { reason } = z
+        const { reason: rawReason } = z
           .object({
-            reason: z
-              .string()
-              .trim()
-              .min(5, "Please explain why you are requesting early release (minimum 5 characters).")
-              .max(500, "Reason cannot exceed 500 characters."),
+            reason: z.string().trim().max(500, "Reason cannot exceed 500 characters.").optional().default(""),
           })
           .parse(req.body || {});
 
         const controls = await getEffectiveClientControls(pool, user.id);
+        const policy: EarlyReleasePolicySettings =
+          controls.platform.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
+
+        if (!policy.enabled) {
+          return res.status(403).json({
+            message: "Early release requests are currently paused platform-wide. Please contact Veritas Support.",
+          });
+        }
         if (!controls.effective.canRequestEarlyFixedTermExit) {
           return res.status(403).json({
             message: "Early release requests are currently disabled for your profile. Please contact Veritas Support.",
           });
         }
+        if (policy.requireClientReason && rawReason.length < policy.minReasonLength) {
+          return res.status(400).json({
+            message: `Please explain why you are requesting early release (minimum ${policy.minReasonLength} characters).`,
+          });
+        }
+        const reason = rawReason || "Early release requested under current policy.";
+
+        const enforceMinHold = (startDateVal: string | Date | null | undefined) => {
+          if (policy.minHoldDaysBeforeRequest <= 0 || !startDateVal) return null;
+          const startMs = new Date(startDateVal).getTime();
+          if (Number.isNaN(startMs)) return null;
+          const eligibleAt = new Date(startMs + policy.minHoldDaysBeforeRequest * 86_400_000);
+          if (Date.now() < eligibleAt.getTime()) {
+            return `This holding must be held for at least ${policy.minHoldDaysBeforeRequest} day(s) before requesting early release (eligible ${eligibleAt.toISOString().slice(0, 10)}).`;
+          }
+          return null;
+        };
 
         if (!hasDatabaseConfig) {
           const inv = memoryContext?.investments?.get(investmentId);
@@ -2481,11 +3047,19 @@ export function registerFixedTermRoutes(
           ) {
             return res.status(400).json({ message: "This holding is not currently under an active fixed-term lock." });
           }
+          if (inv.earlyWithdrawalAllowed === false) {
+            return res.status(403).json({
+              message: "Early release is not permitted on this holding under your current custody terms. Please contact Veritas Support.",
+            });
+          }
           if (inv.earlyReleaseStatus === "requested") {
             return res.status(400).json({
               message: "An early release request is already pending review for this holding.",
             });
           }
+          const holdErr = enforceMinHold(inv.fixedTermStartDate);
+          if (holdErr) return res.status(400).json({ message: holdErr });
+
           const nowIso = new Date().toISOString();
           const updated = {
             ...inv,
@@ -2497,7 +3071,7 @@ export function registerFixedTermRoutes(
             earlyReleaseDecisionReason: null,
           };
           memoryContext!.investments!.set(investmentId, updated);
-          return res.json({ ok: true, investment: updated });
+          return res.json({ ok: true, investment: mapInvestmentHoldingRow(updated) });
         }
 
         const { rows: invRows } = await pool.query(
@@ -2523,11 +3097,18 @@ export function registerFixedTermRoutes(
         ) {
           return res.status(400).json({ message: "This holding is not currently under an active fixed-term lock." });
         }
+        if (existing.early_withdrawal_allowed === false) {
+          return res.status(403).json({
+            message: "Early release is not permitted on this holding under your current custody terms. Please contact Veritas Support.",
+          });
+        }
         if (existing.early_release_status === "requested") {
           return res.status(400).json({
             message: "An early release request is already pending review for this holding.",
           });
         }
+        const holdErr = enforceMinHold(existing.fixed_term_start_date);
+        if (holdErr) return res.status(400).json({ message: holdErr });
 
         const { rows: updatedRows } = await pool.query(
           `UPDATE investments
@@ -2558,34 +3139,7 @@ export function registerFixedTermRoutes(
           },
         });
 
-        res.json({
-          ok: true,
-          investment: {
-            id: Number(updatedRow.id),
-            accountId: Number(updatedRow.account_id),
-            symbol: String(updatedRow.symbol),
-            shares: String(updatedRow.shares),
-            purchasePrice: String(updatedRow.purchase_price),
-            currentPrice: updatedRow.current_price != null ? String(updatedRow.current_price) : null,
-            fixedTermProductId:
-              updatedRow.fixed_term_product_id != null ? Number(updatedRow.fixed_term_product_id) : null,
-            fixedTermLabel: updatedRow.fixed_term_label ?? null,
-            fixedTermMonths: updatedRow.fixed_term_months != null ? Number(updatedRow.fixed_term_months) : null,
-            fixedTermApy: updatedRow.fixed_term_apy != null ? String(updatedRow.fixed_term_apy) : null,
-            fixedTermStartDate: updatedRow.fixed_term_start_date ?? null,
-            fixedTermMaturityDate: updatedRow.fixed_term_maturity_date ?? null,
-            fixedTermLocked: Boolean(updatedRow.fixed_term_locked),
-            fixedTermAdminNotes: updatedRow.fixed_term_admin_notes ?? null,
-            fixedTermAgreedAt: updatedRow.fixed_term_agreed_at ?? null,
-            earlyReleaseStatus: updatedRow.early_release_status ?? "requested",
-            earlyReleaseReason: updatedRow.early_release_reason ?? reason,
-            earlyReleaseRequestedAt: updatedRow.early_release_requested_at ?? null,
-            earlyReleaseReviewedAt: updatedRow.early_release_reviewed_at ?? null,
-            earlyReleaseReviewedBy: updatedRow.early_release_reviewed_by ?? null,
-            earlyReleaseDecisionReason: updatedRow.early_release_decision_reason ?? null,
-            createdAt: updatedRow.created_at,
-          },
-        });
+        res.json({ ok: true, investment: mapInvestmentHoldingRow(updatedRow) });
       } catch (err: any) {
         if (err instanceof z.ZodError) {
           return res.status(400).json({ message: err.issues[0]?.message || "Invalid early release request." });
@@ -2600,20 +3154,97 @@ export function registerFixedTermRoutes(
     try {
       const investmentId = z.coerce.number().int().positive().parse(req.params.id);
       const actor = staffLabel(req);
-      const { decision, reason, notifyClient } = z
+      const {
+        decision,
+        reason,
+        notifyClient,
+        channels,
+        penaltyPercent,
+        waivePenalty,
+        customPenaltyAmount,
+        chargeAccount,
+      } = z
         .object({
           decision: z.enum(["approve_unlock", "decline"]),
           reason: z.string().trim().max(600).optional(),
           notifyClient: z.boolean().optional().default(true),
+          channels: z.array(z.enum(EARLY_RELEASE_NOTIFICATION_CHANNELS)).optional(),
+          penaltyPercent: z.coerce.number().finite().min(0).max(100).optional(),
+          waivePenalty: z.boolean().optional(),
+          customPenaltyAmount: z.union([z.string(), z.number(), z.null()]).optional(),
+          chargeAccount: z.boolean().optional(),
         })
         .parse(req.body || {});
+
+      const settings = await getPlatformSettings(pool).catch(() => null);
+      const policy: EarlyReleasePolicySettings =
+        settings?.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
 
       const resolvedReason =
         reason && reason.trim().length > 0
           ? reason.trim()
           : decision === "approve_unlock"
-            ? "Early release approved and custody lock lifted by Veritas Support."
-            : "Early release request declined under active fixed-term custody terms.";
+            ? policy.defaultApprovalNote
+            : policy.defaultDeclineNote;
+
+      const effectiveWaive =
+        decision === "approve_unlock"
+          ? waivePenalty ?? policy.holdingPenaltyMode === "waive_by_default"
+          : false;
+
+      const computePenalty = (invLike: {
+        shares: string | number;
+        currentPrice?: string | number | null;
+        purchasePrice?: string | number | null;
+        earlyPenaltyPercent?: string | number | null;
+      }) => {
+        const pct =
+          penaltyPercent !== undefined
+            ? Number(penaltyPercent)
+            : Number(invLike.earlyPenaltyPercent ?? policy.defaultHoldingPenaltyPercent);
+        if (decision !== "approve_unlock" || effectiveWaive) {
+          return {
+            pctStr: Number.isFinite(pct) ? pct.toFixed(2) : "0.00",
+            penaltyCents: 0n,
+            penaltyFormatted: "0.00",
+          };
+        }
+        if (
+          customPenaltyAmount !== undefined &&
+          customPenaltyAmount !== null &&
+          String(customPenaltyAmount).trim() !== ""
+        ) {
+          const parsedAmt = Number(String(customPenaltyAmount).trim());
+          if (!Number.isFinite(parsedAmt) || parsedAmt < 0) {
+            throw Object.assign(new Error("Custom penalty amount must be a valid non-negative number."), {
+              status: 400,
+            });
+          }
+          const canonical = parsedAmt.toFixed(2);
+          return {
+            pctStr: Number.isFinite(pct) ? pct.toFixed(2) : "0.00",
+            penaltyCents: moneyToCents(canonical),
+            penaltyFormatted: canonical,
+          };
+        }
+        const unitPrice = invLike.currentPrice ?? invLike.purchasePrice ?? 0;
+        const calc = calculateHoldingEarlyExitPenalty({
+          shares: invLike.shares,
+          unitPrice,
+          penaltyPercent: pct,
+        });
+        return {
+          pctStr: Number.isFinite(pct) ? pct.toFixed(2) : "0.00",
+          penaltyCents: calc.penaltyCents,
+          penaltyFormatted: calc.penaltyFormatted,
+        };
+      };
+
+      const shouldChargeAccount = (penaltyCents: bigint) =>
+        decision === "approve_unlock" &&
+        !effectiveWaive &&
+        penaltyCents > 0n &&
+        (chargeAccount ?? policy.holdingPenaltyMode === "deduct_account_cash");
 
       if (!hasDatabaseConfig) {
         const inv = memoryContext?.investments?.get(investmentId);
@@ -2622,6 +3253,41 @@ export function registerFixedTermRoutes(
         }
         const acc = memoryContext?.accounts.get(Number(inv.accountId));
         const targetUserId = acc ? Number(acc.userId) : null;
+        const accCurrency = acc ? String(accountCurrency(acc)) : "USD";
+        const { pctStr, penaltyCents, penaltyFormatted } = computePenalty({
+          shares: inv.shares,
+          currentPrice: inv.currentPrice ?? null,
+          purchasePrice: inv.purchasePrice ?? null,
+          earlyPenaltyPercent: inv.earlyPenaltyPercent ?? null,
+        });
+        const deductCash = shouldChargeAccount(penaltyCents);
+        const accName = acc ? accountLabel(acc) : "Investment Account";
+
+        if (deductCash) {
+          if (!acc) {
+            return res.status(400).json({ message: "Funding cash account not found to debit exit fee." });
+          }
+          const curBalCents = moneyToCents(String(acc.balance ?? "0"));
+          if (curBalCents < penaltyCents) {
+            const fmtFee = formatBalance(penaltyFormatted, accCurrency as any);
+            return res.status(400).json({
+              message: `Insufficient cash balance in ${accName} to cover the ${fmtFee} early-release exit fee (${pctStr}%).`,
+            });
+          }
+          acc.balance = centsToMoney(curBalCents - penaltyCents);
+          const txnId = memoryContext!.nextTransactionId();
+          memoryContext!.transactions.set(txnId, {
+            id: txnId,
+            fromAccountId: acc.id,
+            toAccountId: null,
+            amount: penaltyFormatted,
+            transactionType: "fee",
+            status: "completed",
+            description: `Early Release Exit Fee · ${inv.symbol} (${pctStr}%)`,
+            createdAt: new Date(),
+          });
+        }
+
         const nowIso = new Date().toISOString();
         const updated = {
           ...inv,
@@ -2630,6 +3296,11 @@ export function registerFixedTermRoutes(
           earlyReleaseReviewedAt: nowIso,
           earlyReleaseReviewedBy: actor,
           earlyReleaseDecisionReason: resolvedReason,
+          earlyPenaltyPercent: decision === "approve_unlock" ? pctStr : inv.earlyPenaltyPercent ?? pctStr,
+          earlyReleasePenaltyWaived: decision === "approve_unlock" ? effectiveWaive : false,
+          earlyReleasePenaltyAmount:
+            decision === "approve_unlock" ? (effectiveWaive ? "0.00" : penaltyFormatted) : null,
+          earlyReleasePenaltyCurrency: decision === "approve_unlock" ? accCurrency : null,
         };
         memoryContext!.investments!.set(investmentId, updated);
 
@@ -2639,9 +3310,25 @@ export function registerFixedTermRoutes(
             const matIso = inv.fixedTermMaturityDate
               ? new Date(inv.fixedTermMaturityDate).toISOString().slice(0, 10)
               : null;
-            const accName = acc ? accountLabel(acc) : "Investment Account";
+            const fmtFee = formatBalance(penaltyFormatted, accCurrency as any);
+            const feeClause =
+              decision === "approve_unlock"
+                ? effectiveWaive
+                  ? " Any early-release exit fee was waived."
+                  : penaltyCents > 0n
+                    ? deductCash
+                      ? ` An early-release exit fee of ${fmtFee} (${pctStr}%) was settled from ${accName}.`
+                      : ` An early-release exit fee of ${fmtFee} (${pctStr}%) was recorded.`
+                    : ""
+                : "";
+            const chosenChannels =
+              channels && channels.length > 0
+                ? channels
+                : decision === "approve_unlock"
+                  ? policy.defaultApprovalChannels
+                  : policy.defaultDeclineChannels;
             await dispatchNotificationToClient(pool, clientUser, {
-              channels: ["in_app", "email"],
+              channels: chosenChannels,
               category: "account",
               priority: "high",
               templateKey:
@@ -2652,8 +3339,9 @@ export function registerFixedTermRoutes(
                   : `Early Release Request Declined · ${inv.symbol}`,
               body:
                 decision === "approve_unlock"
-                  ? `Your early release request for ${inv.symbol} in ${accName} has been approved by Veritas Support. The custody lock has been lifted and your shares are now unlocked.${resolvedReason ? ` Note: ${resolvedReason}` : ""}`
+                  ? `Your early release request for ${inv.symbol} in ${accName} has been approved by Veritas Support. The custody lock has been lifted and your shares are now unlocked.${feeClause}${resolvedReason ? ` Note: ${resolvedReason}` : ""}`
                   : `Your early release request for ${inv.symbol} in ${accName} could not be approved. Reason: ${resolvedReason}. Your fixed-term custody schedule remains active${matIso ? ` until ${matIso}` : ""}.`,
+              amount: decision === "approve_unlock" && !effectiveWaive && penaltyCents > 0n ? fmtFee : undefined,
               accountName: accName,
               reference: `INV-${investmentId}`,
               sentByStaffName: "Veritas Support",
@@ -2661,34 +3349,136 @@ export function registerFixedTermRoutes(
           }
         }
 
-        return res.json({ ok: true, investment: updated });
+        return res.json({ ok: true, investment: mapInvestmentHoldingRow(updated) });
       }
 
-      const { rows: invRows } = await pool.query(
-        `SELECT i.*, a.user_id, COALESCE(NULLIF(a.display_name, ''), a.account_type) AS account_label
-         FROM investments i
-         JOIN accounts a ON a.id = i.account_id
-         WHERE i.id = $1`,
-        [investmentId],
-      );
-      if (invRows.length === 0) {
-        return res.status(404).json({ message: "Investment holding not found." });
-      }
-      const existing = invRows[0];
-      const targetUserId = Number(existing.user_id);
+      const c = await pool.connect();
+      let updatedRow: any;
+      let existing: any;
+      let targetUserId = 0;
+      let accCurrency = "USD";
+      let feeTxnId: number | null = null;
+      let penaltyInfo = { pctStr: "0.00", penaltyCents: 0n, penaltyFormatted: "0.00" };
+      let deductCash = false;
 
-      const { rows: updatedRows } = await pool.query(
-        `UPDATE investments
-         SET fixed_term_locked = CASE WHEN $1 = 'approve_unlock' THEN FALSE ELSE fixed_term_locked END,
-             early_release_status = CASE WHEN $1 = 'approve_unlock' THEN 'approved' ELSE 'declined' END,
-             early_release_reviewed_at = NOW(),
-             early_release_reviewed_by = $2,
-             early_release_decision_reason = $3
-         WHERE id = $4
-         RETURNING *`,
-        [decision, actor, resolvedReason, investmentId],
-      );
-      const updatedRow = updatedRows[0];
+      try {
+        await c.query("BEGIN");
+        const { rows: invRows } = await c.query(
+          `SELECT i.*, a.user_id, a.account_type, a.display_name, a.currency AS account_currency,
+                  COALESCE(NULLIF(a.display_name, ''), a.account_type) AS account_label
+           FROM investments i
+           JOIN accounts a ON a.id = i.account_id
+           WHERE i.id = $1
+           FOR UPDATE OF i`,
+          [investmentId],
+        );
+        if (invRows.length === 0) {
+          throw Object.assign(new Error("Investment holding not found."), { status: 404 });
+        }
+        existing = invRows[0];
+        targetUserId = Number(existing.user_id);
+        accCurrency = String(
+          existing.account_currency || accountCurrency({ currency: existing.account_currency }),
+        );
+
+        penaltyInfo = computePenalty({
+          shares: existing.shares,
+          currentPrice: existing.current_price,
+          purchasePrice: existing.purchase_price,
+          earlyPenaltyPercent: existing.early_penalty_percent,
+        });
+        deductCash = shouldChargeAccount(penaltyInfo.penaltyCents);
+
+        if (deductCash) {
+          const { rows: accRows } = await c.query(
+            `SELECT * FROM accounts WHERE id = $1 FOR UPDATE`,
+            [existing.account_id],
+          );
+          if (accRows.length === 0) {
+            throw Object.assign(new Error("Funding cash account not found to debit exit fee."), { status: 400 });
+          }
+          const acc = accRows[0];
+          const curBalCents = moneyToCents(String(acc.balance ?? "0"));
+          if (curBalCents < penaltyInfo.penaltyCents) {
+            const fmtFee = formatBalance(penaltyInfo.penaltyFormatted, accCurrency as any);
+            throw Object.assign(
+              new Error(
+                `Insufficient cash balance in ${existing.account_label} to cover the ${fmtFee} early-release exit fee (${penaltyInfo.pctStr}%).`,
+              ),
+              { status: 400 },
+            );
+          }
+          const nextBalance = centsToMoney(curBalCents - penaltyInfo.penaltyCents);
+          await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBalance, acc.id]);
+
+          const { rows: tRows } = await c.query(
+            `INSERT INTO transactions (
+              from_account_id, to_account_id, amount, description, transaction_type, status,
+              entry_origin, created_by_staff_name, approved_by_staff_name, approved_at, audit_reason, is_demo
+            ) VALUES ($1, NULL, $2, $3, 'fee', 'completed', 'staff', $4, $4, NOW(), $5, FALSE)
+            RETURNING id`,
+            [
+              acc.id,
+              penaltyInfo.penaltyFormatted,
+              `Early Release Exit Fee · ${existing.symbol} (${penaltyInfo.pctStr}%)`,
+              actor,
+              resolvedReason,
+            ],
+          );
+          feeTxnId = Number(tRows[0].id);
+          await c.query(`SELECT record_cash_posting($1, $2)`, [feeTxnId, acc.id]);
+        }
+
+        const { rows: updatedRows } = await c.query(
+          `UPDATE investments
+           SET fixed_term_locked = CASE WHEN $1 = 'approve_unlock' THEN FALSE ELSE fixed_term_locked END,
+               early_release_status = CASE WHEN $1 = 'approve_unlock' THEN 'approved' ELSE 'declined' END,
+               early_release_reviewed_at = NOW(),
+               early_release_reviewed_by = $2,
+               early_release_decision_reason = $3,
+               early_penalty_percent = CASE WHEN $1 = 'approve_unlock' THEN $4 ELSE early_penalty_percent END,
+               early_release_penalty_waived = CASE WHEN $1 = 'approve_unlock' THEN $5 ELSE FALSE END,
+               early_release_penalty_amount = CASE WHEN $1 = 'approve_unlock' THEN $6 ELSE NULL END,
+               early_release_penalty_currency = CASE WHEN $1 = 'approve_unlock' THEN $7 ELSE NULL END
+           WHERE id = $8
+           RETURNING *`,
+          [
+            decision,
+            actor,
+            resolvedReason,
+            penaltyInfo.pctStr,
+            effectiveWaive,
+            decision === "approve_unlock" ? (effectiveWaive ? "0.00" : penaltyInfo.penaltyFormatted) : null,
+            decision === "approve_unlock" ? accCurrency : null,
+            investmentId,
+          ],
+        );
+        updatedRow = updatedRows[0];
+        await c.query("COMMIT");
+      } catch (err) {
+        await c.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        c.release();
+      }
+
+      if (feeTxnId) {
+        await recordTransactionAudit(pool, {
+          transactionId: feeTxnId,
+          entryOrigin: "staff",
+          action: "holding_early_release_fee_charged",
+          actorType: "staff",
+          actorName: actor,
+          reason: resolvedReason,
+          metadata: {
+            investmentId,
+            symbol: existing.symbol,
+            penaltyPercent: penaltyInfo.pctStr,
+            penaltyAmount: penaltyInfo.penaltyFormatted,
+            currency: accCurrency,
+          },
+        }).catch(() => {});
+      }
 
       await recordComplianceAudit({
         req,
@@ -2706,6 +3496,11 @@ export function registerFixedTermRoutes(
           symbol: existing.symbol,
           decision,
           reason: resolvedReason,
+          penaltyPercent: penaltyInfo.pctStr,
+          penaltyWaived: effectiveWaive,
+          penaltyAmount: decision === "approve_unlock" ? (effectiveWaive ? "0.00" : penaltyInfo.penaltyFormatted) : null,
+          chargedAccount: deductCash,
+          feeTransactionId: feeTxnId,
         },
       });
 
@@ -2715,8 +3510,25 @@ export function registerFixedTermRoutes(
           const matIso = existing.fixed_term_maturity_date
             ? new Date(existing.fixed_term_maturity_date).toISOString().slice(0, 10)
             : null;
+          const fmtFee = formatBalance(penaltyInfo.penaltyFormatted, accCurrency as any);
+          const feeClause =
+            decision === "approve_unlock"
+              ? effectiveWaive
+                ? " Any early-release exit fee was waived."
+                : penaltyInfo.penaltyCents > 0n
+                  ? deductCash
+                    ? ` An early-release exit fee of ${fmtFee} (${penaltyInfo.pctStr}%) was settled from ${existing.account_label}.`
+                    : ` An early-release exit fee of ${fmtFee} (${penaltyInfo.pctStr}%) was recorded.`
+                  : ""
+              : "";
+          const chosenChannels =
+            channels && channels.length > 0
+              ? channels
+              : decision === "approve_unlock"
+                ? policy.defaultApprovalChannels
+                : policy.defaultDeclineChannels;
           await dispatchNotificationToClient(pool, uRows[0], {
-            channels: ["in_app", "email"],
+            channels: chosenChannels,
             category: "account",
             priority: "high",
             templateKey:
@@ -2727,8 +3539,12 @@ export function registerFixedTermRoutes(
                 : `Early Release Request Declined · ${existing.symbol}`,
             body:
               decision === "approve_unlock"
-                ? `Your early release request for ${existing.symbol} in ${existing.account_label} has been approved by Veritas Support. The custody lock has been lifted and your shares are now unlocked.${resolvedReason ? ` Note: ${resolvedReason}` : ""}`
+                ? `Your early release request for ${existing.symbol} in ${existing.account_label} has been approved by Veritas Support. The custody lock has been lifted and your shares are now unlocked.${feeClause}${resolvedReason ? ` Note: ${resolvedReason}` : ""}`
                 : `Your early release request for ${existing.symbol} in ${existing.account_label} could not be approved. Reason: ${resolvedReason}. Your fixed-term custody schedule remains active${matIso ? ` until ${matIso}` : ""}.`,
+            amount:
+              decision === "approve_unlock" && !effectiveWaive && penaltyInfo.penaltyCents > 0n
+                ? fmtFee
+                : undefined,
             accountName: existing.account_label,
             reference: `INV-${investmentId}`,
             sentByStaffName: "Veritas Support",
@@ -2736,34 +3552,7 @@ export function registerFixedTermRoutes(
         }
       }
 
-      res.json({
-        ok: true,
-        investment: {
-          id: Number(updatedRow.id),
-          accountId: Number(updatedRow.account_id),
-          symbol: String(updatedRow.symbol),
-          shares: String(updatedRow.shares),
-          purchasePrice: String(updatedRow.purchase_price),
-          currentPrice: updatedRow.current_price != null ? String(updatedRow.current_price) : null,
-          fixedTermProductId:
-            updatedRow.fixed_term_product_id != null ? Number(updatedRow.fixed_term_product_id) : null,
-          fixedTermLabel: updatedRow.fixed_term_label ?? null,
-          fixedTermMonths: updatedRow.fixed_term_months != null ? Number(updatedRow.fixed_term_months) : null,
-          fixedTermApy: updatedRow.fixed_term_apy != null ? String(updatedRow.fixed_term_apy) : null,
-          fixedTermStartDate: updatedRow.fixed_term_start_date ?? null,
-          fixedTermMaturityDate: updatedRow.fixed_term_maturity_date ?? null,
-          fixedTermLocked: Boolean(updatedRow.fixed_term_locked),
-          fixedTermAdminNotes: updatedRow.fixed_term_admin_notes ?? null,
-          fixedTermAgreedAt: updatedRow.fixed_term_agreed_at ?? null,
-          earlyReleaseStatus: updatedRow.early_release_status ?? "none",
-          earlyReleaseReason: updatedRow.early_release_reason ?? null,
-          earlyReleaseRequestedAt: updatedRow.early_release_requested_at ?? null,
-          earlyReleaseReviewedAt: updatedRow.early_release_reviewed_at ?? null,
-          earlyReleaseReviewedBy: updatedRow.early_release_reviewed_by ?? null,
-          earlyReleaseDecisionReason: updatedRow.early_release_decision_reason ?? null,
-          createdAt: updatedRow.created_at,
-        },
-      });
+      res.json({ ok: true, investment: mapInvestmentHoldingRow(updatedRow) });
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: err.issues[0]?.message || "Invalid early release decision payload." });

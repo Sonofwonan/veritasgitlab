@@ -4,7 +4,9 @@ import { DEFAULT_ETF_SYMBOLS, DEFAULT_STOCK_SYMBOLS } from "@shared/market";
 import { accountLabel } from "@shared/account-display";
 import { accountCurrency, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import {
+  DEFAULT_EARLY_RELEASE_POLICY,
   addMonthsUtc,
+  calculateHoldingEarlyExitPenalty,
   formatCompactRemainingCountdown,
   formatCompactTermShort,
   type FixedTermProduct,
@@ -97,6 +99,8 @@ function formatDateIsoShort(dt: string | Date | null | undefined): string {
 
 function FixedTermLockInfoPopover({
   inv,
+  holdingCurrency,
+  defaultPenaltyPercent,
   canRequestEarlyRelease,
   onRequestEarlyRelease,
   onContactSupport,
@@ -115,7 +119,14 @@ function FixedTermLockInfoPopover({
     earlyReleaseReason?: string | null;
     earlyReleaseRequestedAt?: string | Date | null;
     earlyReleaseDecisionReason?: string | null;
+    earlyWithdrawalAllowed?: boolean | null;
+    earlyPenaltyPercent?: string | number | null;
+    earlyReleasePenaltyWaived?: boolean | null;
+    earlyReleasePenaltyAmount?: string | number | null;
+    earlyReleasePenaltyCurrency?: string | null;
   };
+  holdingCurrency: BalanceCurrency;
+  defaultPenaltyPercent: number;
   canRequestEarlyRelease: boolean;
   onRequestEarlyRelease: () => void;
   onContactSupport: () => void;
@@ -125,6 +136,8 @@ function FixedTermLockInfoPopover({
   const termShort = inv.fixedTermMonths != null ? formatCompactTermShort(inv.fixedTermMonths) : null;
   const lockedActive = Boolean(inv.fixedTermLocked && (!countdown || !countdown.isMatured));
   const earlyStatus = inv.earlyReleaseStatus ?? "none";
+  const earlyAllowed = inv.earlyWithdrawalAllowed !== false;
+  const penaltyPct = Number(inv.earlyPenaltyPercent ?? defaultPenaltyPercent);
 
   return (
     <Popover>
@@ -201,6 +214,12 @@ function FixedTermLockInfoPopover({
                   </span>
                 </div>
               )}
+              <div className="col-span-2 pt-1 border-t border-slate-200/60 dark:border-border/60 flex items-center justify-between">
+                <span className="text-[11px] text-slate-500 dark:text-muted-foreground">Early Release Terms</span>
+                <span className="font-mono font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                  {earlyAllowed ? `${penaltyPct.toFixed(2)}% Exit Fee` : "Restricted"}
+                </span>
+              </div>
             </div>
 
             {inv.fixedTermAdminNotes && (
@@ -230,20 +249,33 @@ function FixedTermLockInfoPopover({
             )}
 
             {earlyStatus === "approved" && !lockedActive && (
-              <div className="rounded-md border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-2 text-[11px] text-emerald-900 dark:text-emerald-200">
+              <div className="rounded-md border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-2 text-[11px] text-emerald-900 dark:text-emerald-200 space-y-0.5">
                 <p className="font-semibold">Early Release Approved</p>
                 <p className="text-emerald-800/90 dark:text-emerald-200/80">
                   Custody lock lifted — shares may now be sold.
                 </p>
+                {inv.earlyReleasePenaltyWaived ? (
+                  <p className="text-emerald-800/90 dark:text-emerald-200/80">Exit fee waived ($0.00).</p>
+                ) : inv.earlyReleasePenaltyAmount && Number(inv.earlyReleasePenaltyAmount) > 0 ? (
+                  <p className="text-emerald-800/90 dark:text-emerald-200/80">
+                    Settled exit fee:{" "}
+                    {formatBalance(
+                      String(inv.earlyReleasePenaltyAmount),
+                      (inv.earlyReleasePenaltyCurrency as BalanceCurrency) || holdingCurrency,
+                    )}
+                  </p>
+                ) : null}
               </div>
             )}
 
             <p className="text-[11px] text-slate-500 dark:text-muted-foreground leading-relaxed">
-              Fixed-term custody schedules are set at order placement and can only be updated or unlocked by Veritas Support.
+              {lockedActive && !earlyAllowed
+                ? "Early release is restricted for this lot. Please contact Veritas Support for custody assistance."
+                : "Fixed-term custody schedules are set at order placement and can only be updated or unlocked by Veritas Support."}
             </p>
 
             <div className="flex flex-col gap-1.5">
-              {lockedActive && canRequestEarlyRelease && earlyStatus !== "requested" && (
+              {lockedActive && canRequestEarlyRelease && earlyAllowed && earlyStatus !== "requested" && (
                 <Button
                   type="button"
                   size="sm"
@@ -332,6 +364,7 @@ export default function InvestmentsPage() {
   const { toast } = useToast();
   const { user } = useAuth();
   const { platform, features } = useClientControls();
+  const earlyReleasePolicy = platform.earlyReleasePolicy ?? DEFAULT_EARLY_RELEASE_POLICY;
   const [, setLocation] = useLocation();
   const initialDepositPending = user?.initialDepositStatus === "pending_review";
   const needsInitialDeposit = user?.initialDepositStatus === "required" || initialDepositPending;
@@ -1003,24 +1036,30 @@ export default function InvestmentsPage() {
                                         )}
                                         <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
                                           Only Veritas Support can modify or unlock an active fixed-term holding.
+                                          {firstLockedLot && firstLockedLot.earlyWithdrawalAllowed !== false && (
+                                            <> Standard early-exit fee: {Number(firstLockedLot.earlyPenaltyPercent ?? earlyReleasePolicy.defaultHoldingPenaltyPercent).toFixed(2)}%.</>
+                                          )}
                                         </p>
                                       </>
                                     )}
                                     <div className="flex flex-col gap-1.5">
-                                      {features.canRequestEarlyFixedTermExit && firstLockedLot && !pendingLot && (
-                                        <Button
-                                          type="button"
-                                          size="sm"
-                                          onClick={() => {
-                                            setEarlyReleaseTarget(firstLockedLot);
-                                            setEarlyReleaseReason("");
-                                          }}
-                                          data-testid="button-sell-panel-request-early-release"
-                                          className="h-8 w-full text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
-                                        >
-                                          Request Early Release
-                                        </Button>
-                                      )}
+                                      {features.canRequestEarlyFixedTermExit &&
+                                        firstLockedLot &&
+                                        firstLockedLot.earlyWithdrawalAllowed !== false &&
+                                        !pendingLot && (
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            onClick={() => {
+                                              setEarlyReleaseTarget(firstLockedLot);
+                                              setEarlyReleaseReason("");
+                                            }}
+                                            data-testid="button-sell-panel-request-early-release"
+                                            className="h-8 w-full text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+                                          >
+                                            Request Early Release
+                                          </Button>
+                                        )}
                                       <Button
                                         type="button"
                                         size="sm"
@@ -1212,6 +1251,8 @@ export default function InvestmentsPage() {
                                       )}
                                       <FixedTermLockInfoPopover
                                         inv={inv}
+                                        holdingCurrency={holdingCurr}
+                                        defaultPenaltyPercent={earlyReleasePolicy.defaultHoldingPenaltyPercent}
                                         canRequestEarlyRelease={features.canRequestEarlyFixedTermExit}
                                         onRequestEarlyRelease={() => {
                                           setEarlyReleaseTarget(inv);
@@ -1633,9 +1674,43 @@ export default function InvestmentsPage() {
             </DialogDescription>
           </DialogHeader>
 
+          {earlyReleaseTarget && (() => {
+            const targetAcc = accounts?.find((a) => a.id === earlyReleaseTarget.accountId);
+            const targetCurr = accountCurrency(targetAcc, user);
+            const penaltyPct = Number(
+              earlyReleaseTarget.earlyPenaltyPercent ?? earlyReleasePolicy.defaultHoldingPenaltyPercent,
+            );
+            const unitPrice = Number(
+              earlyReleaseTarget.currentPrice ?? earlyReleaseTarget.purchasePrice ?? 0,
+            );
+            const feeEstimate = calculateHoldingEarlyExitPenalty({
+              shares: earlyReleaseTarget.shares,
+              unitPrice,
+              penaltyPercent: penaltyPct,
+            });
+            return (
+              <div className="rounded-md border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 p-3 text-xs space-y-1.5">
+                <div className="flex items-center justify-between text-amber-900 dark:text-amber-200 font-semibold">
+                  <span>Configured Exit Penalty</span>
+                  <span className="font-mono tabular-nums">
+                    {penaltyPct.toFixed(2)}% (~{formatBalance(feeEstimate.penaltyFormatted, targetCurr)})
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
+                  {earlyReleasePolicy.clientPolicySummary}
+                </p>
+                {earlyReleasePolicy.minHoldDaysBeforeRequest > 0 && (
+                  <p className="text-[11px] text-slate-600 dark:text-muted-foreground">
+                    Minimum hold before early release: {earlyReleasePolicy.minHoldDaysBeforeRequest} day(s).
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="space-y-2 py-1">
             <Label htmlFor="early-release-reason-input" className="text-xs font-medium text-slate-700 dark:text-foreground">
-              Reason for Early Release
+              Reason for Early Release{earlyReleasePolicy.requireClientReason ? "" : " (optional)"}
             </Label>
             <Textarea
               id="early-release-reason-input"
@@ -1648,7 +1723,10 @@ export default function InvestmentsPage() {
               className="text-xs bg-white dark:bg-background border-slate-200 dark:border-border resize-none"
             />
             <p className="text-[11px] text-slate-500 dark:text-muted-foreground">
-              Minimum 5 characters. Submitting this request does not automatically sell shares until Veritas Support lifts the custody lock.
+              {earlyReleasePolicy.requireClientReason
+                ? `Minimum ${earlyReleasePolicy.minReasonLength} characters. `
+                : ""}
+              Submitting this request does not automatically sell shares until Veritas Support lifts the custody lock.
             </p>
           </div>
 
@@ -1665,7 +1743,11 @@ export default function InvestmentsPage() {
             <Button
               type="button"
               size="sm"
-              disabled={earlyReleaseReason.trim().length < 5 || requestEarlyReleaseMutation.isPending}
+              disabled={
+                (earlyReleasePolicy.requireClientReason &&
+                  earlyReleaseReason.trim().length < earlyReleasePolicy.minReasonLength) ||
+                requestEarlyReleaseMutation.isPending
+              }
               data-testid="button-submit-holding-early-release"
               onClick={() => {
                 if (!earlyReleaseTarget) return;

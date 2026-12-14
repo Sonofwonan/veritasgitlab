@@ -3,6 +3,10 @@ import {
   DEFAULT_CLIENT_EXTRA_VERIFICATION,
   type ClientExtraVerificationConfig,
 } from "./security";
+import {
+  DEFAULT_EARLY_RELEASE_POLICY,
+  earlyReleasePolicySchema,
+} from "./fixed-terms";
 
 export { DEFAULT_CLIENT_EXTRA_VERIFICATION, type ClientExtraVerificationConfig };
 
@@ -247,6 +251,7 @@ export const platformSettingsSchema = z.object({
   defaultMfaChallengeTtlMinutes: z.coerce.number().int().min(1).max(1440).default(5),
   defaultMfaSetupTtlMinutes: z.coerce.number().int().min(2).max(10080).default(10),
   defaultMfaSessionTtlHours: z.coerce.number().int().min(1).max(720).default(8),
+  earlyReleasePolicy: earlyReleasePolicySchema.default(DEFAULT_EARLY_RELEASE_POLICY),
 });
 
 export type PlatformSettings = z.infer<typeof platformSettingsSchema>;
@@ -282,6 +287,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   defaultMfaChallengeTtlMinutes: 5,
   defaultMfaSetupTtlMinutes: 10,
   defaultMfaSessionTtlHours: 8,
+  earlyReleasePolicy: DEFAULT_EARLY_RELEASE_POLICY,
 };
 
 export type ClientCardRecord = {
@@ -334,7 +340,10 @@ export function resolveEffectiveFeatures(
   const canViewFixedTerms = platform.fixedTermsFeatureEnabled && features.canViewFixedTerms;
   const canSubscribeFixedTerms =
     canViewFixedTerms && platform.fixedTermSubscriptionsEnabled && features.canSubscribeFixedTerms;
-  const canRequestEarlyFixedTermExit = canViewFixedTerms && features.canRequestEarlyFixedTermExit;
+  const canRequestEarlyFixedTermExit =
+    canViewFixedTerms &&
+    (platform.earlyReleasePolicy?.enabled ?? true) &&
+    features.canRequestEarlyFixedTermExit;
   const canRedeemMaturedFixedTerms = canViewFixedTerms && features.canRedeemMaturedFixedTerms;
   const canBuyInvestments =
     platform.investmentsFeatureEnabled &&

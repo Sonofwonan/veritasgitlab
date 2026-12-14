@@ -1302,6 +1302,8 @@ export async function registerRoutes(
           fixedTermMaturityDate: addMonthsUtc(now, product.termMonths),
           fixedTermLocked: true,
           fixedTermAgreedAt: now,
+          earlyWithdrawalAllowed: product.earlyWithdrawalAllowed,
+          earlyPenaltyPercent: product.earlyPenaltyPercent,
         };
       } else if (controls.effective.canViewFixedTerms) {
         const activeProducts = await listFixedTermProducts(pool, { includeInactive: false });

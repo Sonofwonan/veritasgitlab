@@ -2051,6 +2051,11 @@ export function registerAdminControlRoutes(
                 i.early_release_reviewed_at AS "earlyReleaseReviewedAt",
                 i.early_release_reviewed_by AS "earlyReleaseReviewedBy",
                 i.early_release_decision_reason AS "earlyReleaseDecisionReason",
+                COALESCE(i.early_withdrawal_allowed, TRUE) AS "earlyWithdrawalAllowed",
+                COALESCE(i.early_penalty_percent, 2.50)::text AS "earlyPenaltyPercent",
+                COALESCE(i.early_release_penalty_waived, FALSE) AS "earlyReleasePenaltyWaived",
+                i.early_release_penalty_amount::text AS "earlyReleasePenaltyAmount",
+                i.early_release_penalty_currency AS "earlyReleasePenaltyCurrency",
                 i.created_at AS "createdAt",
                 COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "accountLabel",
                 a.user_id AS "userId",
@@ -2085,6 +2090,8 @@ export function registerAdminControlRoutes(
           fixedTermMaturityDate: z.string().optional(),
           fixedTermLocked: z.boolean().optional(),
           fixedTermAdminNotes: z.string().max(1000).nullable().optional(),
+          earlyWithdrawalAllowed: z.boolean().optional(),
+          earlyPenaltyPercent: z.coerce.number().finite().min(0).max(100).optional(),
         })
         .strict()
         .parse(req.body);
@@ -2121,6 +2128,14 @@ export function registerAdminControlRoutes(
           earlyReleaseReviewedAt: null,
           earlyReleaseReviewedBy: null,
           earlyReleaseDecisionReason: null,
+          earlyWithdrawalAllowed: input.earlyWithdrawalAllowed ?? true,
+          earlyPenaltyPercent:
+            input.earlyPenaltyPercent !== undefined
+              ? Number(input.earlyPenaltyPercent).toFixed(2)
+              : Number(memoryPlatformSettings.earlyReleasePolicy?.defaultHoldingPenaltyPercent ?? 2.5).toFixed(2),
+          earlyReleasePenaltyWaived: false,
+          earlyReleasePenaltyAmount: null,
+          earlyReleasePenaltyCurrency: null,
           createdAt: new Date().toISOString(),
         };
         memoryInvestmentsFallback.set(created.id, created);
@@ -2146,6 +2161,7 @@ export function registerAdminControlRoutes(
             : addMonthsUtc(startDt, resolvedMonths!)
           : null;
 
+      const platformCfg = await getPlatformSettings(pool);
       const [created] = await db
         .insert(investments)
         .values({
@@ -2173,6 +2189,13 @@ export function registerAdminControlRoutes(
                 fixedTermLocked: input.fixedTermLocked ?? true,
                 fixedTermAdminNotes: input.fixedTermAdminNotes ?? null,
                 fixedTermAgreedAt: new Date(),
+                earlyWithdrawalAllowed: input.earlyWithdrawalAllowed ?? (productRow ? Boolean(productRow.early_withdrawal_allowed) : true),
+                earlyPenaltyPercent:
+                  input.earlyPenaltyPercent !== undefined
+                    ? Number(input.earlyPenaltyPercent).toFixed(2)
+                    : productRow?.early_penalty_percent != null
+                      ? Number(productRow.early_penalty_percent).toFixed(2)
+                      : Number(platformCfg.earlyReleasePolicy?.defaultHoldingPenaltyPercent ?? 2.5).toFixed(2),
               }
             : {}),
         })

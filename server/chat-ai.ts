@@ -348,6 +348,21 @@ export function buildClientUiSnapshot(input: ClientSnapshotInput, asOfDate: Date
                 earlyReleaseReason: sanitizeTextForClientBot((inv as any).earlyReleaseReason, 220) || null,
                 earlyReleaseRequestedAt: toIsoDateOnly((inv as any).earlyReleaseRequestedAt),
                 earlyReleaseDecisionReason: sanitizeTextForClientBot((inv as any).earlyReleaseDecisionReason, 220) || null,
+                earlyWithdrawalAllowed: (inv as any).earlyWithdrawalAllowed !== false,
+                earlyPenaltyPercent:
+                  (inv as any).earlyPenaltyPercent != null
+                    ? `${Number((inv as any).earlyPenaltyPercent).toFixed(2)}%`
+                    : `${Number(platform.earlyReleasePolicy?.defaultHoldingPenaltyPercent ?? 2.5).toFixed(2)}%`,
+                earlyReleasePenaltyWaived: Boolean((inv as any).earlyReleasePenaltyWaived),
+                earlyReleasePenaltyAmount:
+                  (inv as any).earlyReleasePenaltyAmount != null
+                    ? hideBalances
+                      ? maskedValue
+                      : formatBalance(
+                          String((inv as any).earlyReleasePenaltyAmount),
+                          ((inv as any).earlyReleasePenaltyCurrency || hCurr) as BalanceCurrency,
+                        )
+                    : null,
               }
             : null,
         };
@@ -494,6 +509,14 @@ export function buildClientUiSnapshot(input: ClientSnapshotInput, asOfDate: Date
       autoApproveWires: Boolean(features.autoApproveWires),
       autoApproveBeneficiaries: Boolean(features.autoApproveBeneficiaries),
       autoApproveAccountRequests: Boolean(features.autoApproveAccountRequests),
+      earlyReleasePolicy: {
+        enabled: platform.earlyReleasePolicy?.enabled ?? true,
+        defaultHoldingPenaltyPercent: `${Number(platform.earlyReleasePolicy?.defaultHoldingPenaltyPercent ?? 2.5).toFixed(2)}%`,
+        defaultPositionPenaltyPercent: `${Number(platform.earlyReleasePolicy?.defaultPositionPenaltyPercent ?? 2.5).toFixed(2)}%`,
+        forfeitAccruedYieldOnEarlyExit: Boolean(platform.earlyReleasePolicy?.forfeitAccruedYieldOnEarlyExit),
+        minHoldDaysBeforeRequest: platform.earlyReleasePolicy?.minHoldDaysBeforeRequest ?? 0,
+        summary: sanitizeTextForClientBot(platform.earlyReleasePolicy?.clientPolicySummary, 240) || null,
+      },
       limits: {
         dailyWireLimit: features.dailyWireLimit,
         maxSingleWireAmount: features.maxSingleWireAmount,
@@ -883,7 +906,7 @@ export async function generateClientChatAiReply(input: {
     "- Empty state: When a client holds no equities/ETFs yet, /investments shows 'Start Investing with Veritas Custody' with starter picks (AAPL, MSFT, SPY, VOO) and live quotes.",
     "- Starting a NEW Investment (Stocks or ETFs Buy): When Fixed-Term Custody options (minimum 7 months up to 30 years) are active for the account's currency, the client picks their preferred Fixed-Term Custody duration, can tap the info icon (ⓘ) to inspect lock rules, reviews the projected maturity date (`Mat. YYYY-MM-DD`), checks the maturity confirmation box, and submits the buy order.",
     "- Current Holdings & Compact Banking Fixed-Term Format: Holdings with fixed terms display compact banking notation in the Fixed Term column—e.g. `2Y · 2028-12-12` (term length + maturity date) and a live countdown (`2Y`, `7M 2D`, or `Matured`). Tapping the `ⓘ` icon beside any holding opens a popover with Term length, Remaining time + days, Start Date, Maturity Date, Fixed APY (if set), Status (`Locked`, `Unlocked`, `Matured`), Custody notes, Early Release status, a `Request Early Release` button (if eligible), and a `Contact Support` button.",
-    "- Fixed-Term Rules & Early Release Requests: Clients CANNOT alter fixed terms or sell locked shares directly before maturity. If a client needs funds early on a locked holding and `portalPolicy.featureAccess.requestEarlyFixedTermExit` is true, guide them to `/investments`, click the `ⓘ` icon beside the holding (or open the Sell tab for that symbol), and click `Request Early Release` with a brief reason. While reviewed, the holding shows `Release Pending`. Once Veritas Support approves and unlocks the holding, they are notified and can sell normally; if declined, the decision note appears in the `ⓘ` popover and notification. Quote exact maturity date/countdown/earlyReleaseStatus from `snapshot.holdings` and offer `Connect to Support` (`offerSupport=true`).",
+    "- Fixed-Term Rules & Early Release Requests: Clients CANNOT alter fixed terms or sell locked shares directly before maturity. If a client needs funds early on a locked holding and `portalPolicy.featureAccess.requestEarlyFixedTermExit` is true and the holding's `earlyWithdrawalAllowed` is true, guide them to `/investments`, click the `ⓘ` icon beside the holding (or open the Sell tab for that symbol), review the applicable `earlyPenaltyPercent` exit fee and `portalPolicy.earlyReleasePolicy`, and click `Request Early Release`. While reviewed, the holding shows `Release Pending`. Once Veritas Support approves and unlocks the holding, any exit fee or waiver is applied/recorded and they can sell normally; if declined, the decision note appears in the `ⓘ` popover and notification. Quote exact maturity date/countdown/earlyPenaltyPercent/earlyReleaseStatus from `snapshot.holdings` and offer `Connect to Support` (`offerSupport=true`).",
     "5. TRANSFERS, WIRES, BENEFICIARIES & DEPOSITS (/transfers, /transfers?tab=deposit):",
     "- Tabs: Wire Transfer (Domestic USD ACH/Wire with 9-digit Mod-10 ABA routing + 4–17 digit US account number + physical ISO 20022 street address & ZIP; or International SWIFT/BIC wire with destination currency/country), Internal Transfer (own accounts with live FX conversion when currencies differ), Saved Beneficiaries (Individual or Business with Tax/Registration ID & Authorized Contact Person; status `pending_approval`, `approved`, or `rejected`), Institutional Transfers (`cash` or `in-kind`, `full` / `partial` / `full-portfolio` rollovers), and Initial Deposit (/transfers?tab=deposit for onboarding activation).",
     "- Amount fields automatically accept and format standard banking numbers (typing `1200` or `1,200` or `1,200.00` formats cleanly to `1,200.00`).",
