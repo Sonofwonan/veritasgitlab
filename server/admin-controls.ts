@@ -114,6 +114,10 @@ let memoryFallbackPayeeNextId = 9901;
 const memoryTransactionsFallback = new Map<number, any>();
 let memoryFallbackTransactionNextId = 9801;
 
+export function getMemoryCardsMap() {
+  return memoryCards;
+}
+
 export function getMemoryFallbackStores() {
   return {
     users: memoryUsersFallback,
@@ -363,6 +367,8 @@ export async function getCardsForUser(pool: Pool, userId: number): Promise<Clien
     const { rows } = await pool.query(
       `SELECT c.id, c.user_id AS "userId", c.account_id AS "accountId",
               c.card_kind AS "cardKind", c.label, c.last4, c.expiry, c.network, c.status,
+              COALESCE(c.fulfillment_status, 'ordered') AS "fulfillmentStatus",
+              (c.pin_hash IS NOT NULL) AS "pinSet",
               c.fraud_protection AS "fraudProtection", c.daily_limit::text AS "dailyLimit",
               c.online_payments AS "onlinePayments", c.international_spend AS "internationalSpend",
               c.admin_notes AS "adminNotes", c.shipping_status AS "shippingStatus",
@@ -377,6 +383,7 @@ export async function getCardsForUser(pool: Pool, userId: number): Promise<Clien
     );
     return rows.map((r: any) => ({
       ...r,
+      pinSet: Boolean(r.pinSet),
       createdAt: new Date(r.createdAt).toISOString(),
     }));
   } catch {
@@ -392,6 +399,8 @@ export async function getAllCards(pool: Pool): Promise<ClientCardRecord[]> {
     const { rows } = await pool.query(
       `SELECT c.id, c.user_id AS "userId", c.account_id AS "accountId",
               c.card_kind AS "cardKind", c.label, c.last4, c.expiry, c.network, c.status,
+              COALESCE(c.fulfillment_status, 'ordered') AS "fulfillmentStatus",
+              (c.pin_hash IS NOT NULL) AS "pinSet",
               c.fraud_protection AS "fraudProtection", c.daily_limit::text AS "dailyLimit",
               c.online_payments AS "onlinePayments", c.international_spend AS "internationalSpend",
               c.admin_notes AS "adminNotes", c.shipping_status AS "shippingStatus",
@@ -406,6 +415,7 @@ export async function getAllCards(pool: Pool): Promise<ClientCardRecord[]> {
     );
     return rows.map((r: any) => ({
       ...r,
+      pinSet: Boolean(r.pinSet),
       createdAt: new Date(r.createdAt).toISOString(),
     }));
   } catch {

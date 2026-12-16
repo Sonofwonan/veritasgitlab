@@ -35,6 +35,7 @@ import { Input } from "@/components/ui/input";
 import { InfoTip } from "@/components/ui/info-tip";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
 import { InstitutionalTransferModal } from "@/components/institutional-transfer-modal";
+import { RecurringTransfersPanel } from "@/components/recurring-transfers-panel";
 import { AddressLookupInput } from "@/components/address-lookup";
 import { TransactionDetailModal, type TransactionDetailItem } from "@/components/transaction-detail-modal";
 import { currencyToDefaultCountryIso } from "@shared/address-lookup";
@@ -1832,6 +1833,15 @@ export default function TransfersPage() {
                 )}
               </CardContent>
             </Card>
+
+            {features.canScheduleRecurringTransfers && (
+              <RecurringTransfersPanel
+                accounts={visibleAccounts}
+                user={user}
+                forceHideBalances={features.forceHideBalances}
+                blocked={access.blocked}
+              />
+            )}
           </div>
         )}
 

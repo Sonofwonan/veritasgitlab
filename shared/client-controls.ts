@@ -79,7 +79,12 @@ export const clientFeatureFlagsSchema = z.object({
   allowedCardKinds: z
     .array(cardKindSchema)
     .default(["virtual", "one_time", "business_platinum"]),
+  canRevealCardDetails: z.boolean().default(true),
   canExportStatements: z.boolean().default(true),
+  canViewDocumentVault: z.boolean().default(true),
+  canScheduleRecurringTransfers: z.boolean().default(true),
+  canPlaceLimitOrders: z.boolean().default(true),
+  canDisputeTransactions: z.boolean().default(true),
 
   // Profile, Security & Access
   canEditContactDetails: z.boolean().default(true),
@@ -147,7 +152,12 @@ export const DEFAULT_CLIENT_FEATURE_FLAGS: ClientFeatureFlags = {
   canLockOwnCardsOnly: false,
   maxCardDailyLimit: null,
   allowedCardKinds: ["virtual", "one_time", "business_platinum"],
+  canRevealCardDetails: true,
   canExportStatements: true,
+  canViewDocumentVault: true,
+  canScheduleRecurringTransfers: true,
+  canPlaceLimitOrders: true,
+  canDisputeTransactions: true,
   canEditContactDetails: true,
   canEditPreferences: true,
   canEditKyc: true,
@@ -251,6 +261,8 @@ export const platformSettingsSchema = z.object({
   defaultMfaChallengeTtlMinutes: z.coerce.number().int().min(1).max(1440).default(5),
   defaultMfaSetupTtlMinutes: z.coerce.number().int().min(2).max(10080).default(10),
   defaultMfaSessionTtlHours: z.coerce.number().int().min(1).max(720).default(8),
+  requireDualAdminForHighRiskActions: z.boolean().default(false),
+  highRiskWireThreshold: z.coerce.number().finite().positive().default(50000),
   earlyReleasePolicy: earlyReleasePolicySchema.default(DEFAULT_EARLY_RELEASE_POLICY),
 });
 
@@ -287,8 +299,13 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   defaultMfaChallengeTtlMinutes: 5,
   defaultMfaSetupTtlMinutes: 10,
   defaultMfaSessionTtlHours: 8,
+  requireDualAdminForHighRiskActions: false,
+  highRiskWireThreshold: 50000,
   earlyReleasePolicy: DEFAULT_EARLY_RELEASE_POLICY,
 };
+
+export const CARD_FULFILLMENT_STATUSES = ["ordered", "in_production", "shipped", "delivered", "activated"] as const;
+export type CardFulfillmentStatus = (typeof CARD_FULFILLMENT_STATUSES)[number];
 
 export type ClientCardRecord = {
   id: number;
@@ -304,6 +321,8 @@ export type ClientCardRecord = {
   dailyLimit: string;
   onlinePayments: boolean;
   internationalSpend: boolean;
+  fulfillmentStatus?: CardFulfillmentStatus;
+  pinSet?: boolean;
   adminNotes: string | null;
   shippingStatus?: "ordered" | "manufacturing" | "shipped" | "delivered";
   shippingCarrier?: string | null;
@@ -418,7 +437,12 @@ export function resolveEffectiveFeatures(
     canLockOwnCardsOnly: features.canLockOwnCardsOnly,
     maxCardDailyLimit: features.maxCardDailyLimit,
     allowedCardKinds: features.allowedCardKinds,
+    canRevealCardDetails: canAccessCards && features.canRevealCardDetails,
     canExportStatements: features.canExportStatements,
+    canViewDocumentVault: features.canViewDocumentVault,
+    canScheduleRecurringTransfers: features.canTransferInternal && features.canScheduleRecurringTransfers,
+    canPlaceLimitOrders: canTradeInvestments && features.canPlaceLimitOrders,
+    canDisputeTransactions: features.canViewTransactions && features.canDisputeTransactions,
     canEditContactDetails: features.canEditContactDetails,
     canEditPreferences: features.canEditPreferences,
     canEditKyc,

@@ -166,6 +166,25 @@ export function seedMemoryKycProfile(userId: number, initial: Partial<KycProfile
   return seeded;
 }
 
+export function verifyMemoryKycProfile(userId: number, staffName: string): KycProfileRecord {
+  const cur = memoryKycProfiles.get(userId) ?? blankKycProfile(userId);
+  const now = new Date();
+  const next: KycProfileRecord = {
+    ...cur,
+    status: "verified",
+    idVerified: true,
+    addressVerified: true,
+    sourceOfWealthVerified: true,
+    pepSanctionsCleared: true,
+    reviewedByStaffName: staffName,
+    reviewedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+    updatedAt: now.toISOString(),
+  };
+  memoryKycProfiles.set(userId, next);
+  return next;
+}
+
 export async function getEffectiveKycStatus(pool: Pool, userId: number): Promise<KycStatus> {
   if (!hasDatabaseConfig) {
     return getMemoryEffectiveKycStatus(userId);
