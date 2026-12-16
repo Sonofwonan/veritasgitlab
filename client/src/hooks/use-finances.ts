@@ -123,13 +123,15 @@ export function useBuyInvestment() {
 export function useSellInvestment() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (data: { accountId: number; symbol: string; shares: string; investmentId?: number }) => {
+    mutationFn: async (data: { accountId: number; symbol: string; shares: string; investmentId?: number; costBasisMethod?: "fifo" | "lifo" | "average" }) => {
       const res = await apiRequest(api.investments.sell.method, api.investments.sell.path, data);
       return api.investments.sell.responses[201].parse(await res.json());
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [api.investments.list.path] });
       queryClient.invalidateQueries({ queryKey: [api.accounts.list.path] });
+      queryClient.invalidateQueries({ queryKey: ["/api/investments/tax-lots"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/investments/analytics"] });
     },
   });
 }

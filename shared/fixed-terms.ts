@@ -34,7 +34,7 @@ export const FIXED_TERM_COMPOUNDING_LABELS: Record<FixedTermCompounding, string>
   simple: "Simple Coupon / Flat Rate",
 };
 
-export const FIXED_TERM_PAYOUT_FREQUENCIES = ["at_maturity", "annual", "quarterly"] as const;
+export const FIXED_TERM_PAYOUT_FREQUENCIES = ["at_maturity", "monthly", "quarterly", "annual"] as const;
 export type FixedTermPayoutFrequency = (typeof FIXED_TERM_PAYOUT_FREQUENCIES)[number];
 
 export const FIXED_TERM_RISK_RATINGS = ["Low", "Low-Moderate", "Moderate", "Institutional"] as const;
@@ -209,6 +209,9 @@ export type FixedTermPosition = {
   apyPercent: string;
   termMonths: number;
   compounding: FixedTermCompounding;
+  payoutFrequency?: FixedTermPayoutFrequency;
+  lastInterestPayoutAt?: string | null;
+  lastPayoutAmount?: string | null;
   payoutOverride: string | null;
   earlyWithdrawalAllowed: boolean;
   earlyPenaltyPercent: string;

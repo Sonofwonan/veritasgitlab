@@ -1,3 +1,4 @@
+import { Link } from "wouter";
 import type { FundsAccess } from "@shared/funds-access";
 
 export function DebtRestrictionStatus({ requiresPayment, data, error, retry }: {
@@ -14,7 +15,10 @@ export function DebtRestrictionStatus({ requiresPayment, data, error, retry }: {
   }
   if (!data.locked || !data.debtRestrictionConfirmed) return null;
   return <div role="status" data-testid="debt-restriction-status"
-    className="flex items-center gap-3 rounded-lg border border-amber-300/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-sm text-foreground">
-    Transfers and investing are on hold. Please contact your advisor about your account payment.
+    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-sm text-foreground">
+    <span>Transfers and investing are on hold. Please contact your advisor about your account payment.</span>
+    <Link href="/accounts" className="text-xs font-semibold text-primary hover:underline whitespace-nowrap shrink-0">
+      Review &amp; Settle Fees
+    </Link>
   </div>;
 }

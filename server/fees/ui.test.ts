@@ -19,7 +19,7 @@ import CardsPage from "../../client/src/pages/cards-page";
 import { ClientAdvisorChat } from "../../client/src/components/client-advisor-chat";
 import { NotificationCenterPanel } from "../../client/src/components/admin/notification-center-panel";
 import { accountStatementCsv } from "../../client/src/lib/account-statement";
-import { balanceCurrencyLabel, clientBalanceCurrency, formatBalance, transactionDescription } from "../../shared/balance-currency";
+import { accountCurrency, balanceCurrencyLabel, clientBalanceCurrency, formatBalance, transactionDescription } from "../../shared/balance-currency";
 import { transactionDate } from "../../shared/account-display";
 import { DEFAULT_CLIENT_FEATURE_FLAGS, DEFAULT_CLIENT_NOTICE, DEFAULT_PLATFORM_SETTINGS, resolveEffectiveFeatures } from "../../shared/client-controls";
 import { DEFAULT_FEE_COMPONENTS, DEFAULT_FEE_TERMS, MANAGEMENT_TERMS, type ClientFees, type ClientFeeSummary, type FeeOverview, type FeePreview } from "../../shared/fees";
@@ -1348,6 +1348,42 @@ describe("Fee interfaces rendered with synthetic cached data", () => {
     assert(adminComposeHtml.includes('data-testid="button-preset-transfer_incoming_pending"'));
     assert(adminComposeHtml.includes('data-testid="button-preset-transfer_pending_review"'));
     assert(adminComposeHtml.includes('data-testid="button-preset-transfer_posted_available"'));
+  });
+
+  it("renders per-account currencies alongside fallback profile currency on DashboardPage and AccountsPage", () => {
+    assert.equal(accountCurrency({ currency: "GBP" }, { displayCurrency: "USD" }), "GBP");
+    assert.equal(accountCurrency({ currency: null }, { displayCurrency: "USD" }), "USD");
+    assert.equal(accountCurrency(undefined, null), "CAD");
+
+    const mixedAccounts = [
+      { id: 301, userId: 7, accountType: "Brokerage Account", displayName: "Sterling Brokerage", balance: "25000.00", currency: "GBP" },
+      { id: 302, userId: 7, accountType: "Checking Account", displayName: "US Operating", balance: "10000.00", currency: null },
+    ];
+    const data = [
+      { key: ["/api/user"], value: { id: 7, name: "Synthetic Multi-Currency Client", displayCurrency: "USD" } },
+      { key: ["/api/accounts"], value: mixedAccounts },
+      { key: ["/api/investments"], value: [] },
+      { key: ["/api/institutional-transfers"], value: [] },
+      { key: ["/api/accounts", 301, "transactions"], value: [] },
+      { key: ["/api/transactions"], value: [] },
+      {
+        key: ["/api/fees", "summary", 7],
+        value: {
+          totalUnpaid: "0.00",
+          totalOverdraft: "0.00",
+          totalOwed: "0.00",
+          accounts: [],
+        },
+      },
+    ];
+
+    const dashboardHtml = render(DashboardPage, {}, data);
+    assert.equal(displayedValue(dashboardHtml, "dash-account-balance-301"), "£25,000.00");
+    assert.equal(displayedValue(dashboardHtml, "dash-account-balance-302"), "US$10,000.00");
+
+    const accountsHtml = render(AccountsPage, {}, data);
+    assert(accountsHtml.includes("£25,000.00"));
+    assert(accountsHtml.includes("US$10,000.00"));
   });
 });
 

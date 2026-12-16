@@ -73,6 +73,7 @@ function SecurityField({
   onChange,
   autoComplete,
   maxLength,
+  inputMode,
 }: {
   id: string;
   label: string;
@@ -81,6 +82,7 @@ function SecurityField({
   onChange: (value: string) => void;
   autoComplete?: string;
   maxLength?: number;
+  inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
 }) {
   return (
     <div className="grid gap-1.5">
@@ -94,6 +96,7 @@ function SecurityField({
         onChange={(event) => onChange(event.target.value)}
         autoComplete={autoComplete}
         maxLength={maxLength}
+        inputMode={inputMode}
         className="h-10 rounded-md border-slate-200 dark:border-border bg-white dark:bg-background"
       />
     </div>
@@ -919,7 +922,8 @@ export function SecuritySettings() {
                 id="security-setup-code"
                 label="Six-digit authenticator code"
                 autoComplete="one-time-code"
-                maxLength={6}
+                inputMode="numeric"
+                maxLength={24}
                 value={reauthFields.code}
                 onChange={(value) =>
                   setReauthFields((fields) => ({ ...fields, code: value.replace(/\D/g, "").slice(0, 6) }))

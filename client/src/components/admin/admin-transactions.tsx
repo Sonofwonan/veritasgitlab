@@ -57,10 +57,14 @@ const DECLINE_CHANNEL_OPTIONS: Array<{ value: NotificationChannel; label: string
   { value: "whatsapp", label: "WhatsApp" },
 ];
 
+import type { StaffRole } from "@shared/admin-settings";
+
 export type AdminStaff = {
   id: number;
   username: string;
   displayName: string;
+  role?: StaffRole;
+  twoFactorEnabled?: boolean;
 };
 
 type AdminTransactionsProps = {

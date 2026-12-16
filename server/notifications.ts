@@ -28,8 +28,19 @@ import { users, type User } from "@shared/schema";
 import { db, hasDatabaseConfig } from "./db";
 import { eq } from "drizzle-orm";
 import { audit, recordComplianceAudit } from "./security/store";
-import { getMemoryUsersForAdmin } from "./admin-controls";
+import { getClientBankingPreferences, getMemoryUsersForAdmin } from "./admin-controls";
 import { broadcastNotificationToClient } from "./chat";
+
+export type PushNotificationHook = (
+  userId: number,
+  payload: { title: string; body: string; category: string; url?: string },
+) => Promise<void>;
+
+let registeredPushNotifier: PushNotificationHook | null = null;
+
+export function setPushNotifier(fn: PushNotificationHook | null) {
+  registeredPushNotifier = fn;
+}
 
 const DEFAULT_TEMPLATES: Array<Omit<NotificationTemplateRecord, "updatedAt">> = [
   {
@@ -166,6 +177,13 @@ export const ADMIN_UPDATE_TEMPLATE_KEYS = new Set<string>([
   "kyc_action_required",
   "kyc_rejected",
   "kyc_expiring_soon",
+]);
+
+export const OPTIONAL_TRANSFER_ALERT_TEMPLATE_KEYS = new Set<string>([
+  "transfer_incoming_pending",
+  "transfer_pending_review",
+  "transfer_posted_available",
+  "standing_order_executed",
 ]);
 
 let memoryChannelConfig: NotificationChannelConfig = { ...DEFAULT_NOTIFICATION_CHANNEL_CONFIG };
@@ -571,6 +589,35 @@ export async function dispatchNotificationToClient(
     input.suppressInApp || (input.templateKey && ADMIN_UPDATE_TEMPLATE_KEYS.has(input.templateKey)),
   );
 
+  if (
+    input.category === "transfer" &&
+    input.templateKey &&
+    OPTIONAL_TRANSFER_ALERT_TEMPLATE_KEYS.has(input.templateKey) &&
+    !input.sentByStaffName
+  ) {
+    const prefs = await getClientBankingPreferences(pool, targetUser.id).catch(() => null);
+    if (prefs && prefs.transactionAlerts === false) {
+      return {
+        id: 0,
+        userId: targetUser.id,
+        userName: targetUser.name,
+        userEmail: targetUser.email,
+        userPhone: targetUser.phoneNumber ?? null,
+        userClientRef: targetUser.clientRef ?? null,
+        category: input.category,
+        priority: input.priority || "normal",
+        templateKey: input.templateKey ?? null,
+        subject: renderedSubject,
+        body: renderedBody,
+        channelsRequested: [],
+        deliveryResults: {},
+        sentByStaffName: sanitizeClientStaffName(input.sentByStaffName),
+        readAt: null,
+        createdAt: now,
+      };
+    }
+  }
+
   const deliveryResults: Partial<Record<NotificationChannel, ChannelDeliveryResult>> = {};
   const uniqueChannels = Array.from(new Set(input.channels)).filter((ch) => !(isAdminUpdateTemplate && ch === "in_app"));
 
@@ -639,6 +686,14 @@ export async function dispatchNotificationToClient(
         priority: record.priority,
         createdAt: record.createdAt,
       });
+      if (registeredPushNotifier) {
+        void registeredPushNotifier(targetUser.id, {
+          title: redactClientRefFromText(record.subject, targetUser.clientRef),
+          body: redactClientRefFromText(record.body, targetUser.clientRef).slice(0, 180),
+          category: record.category,
+          url: "/dashboard",
+        }).catch(() => {});
+      }
     }
     return record;
   }
@@ -682,6 +737,14 @@ export async function dispatchNotificationToClient(
       priority: createdRecord.priority,
       createdAt: createdRecord.createdAt,
     });
+    if (registeredPushNotifier) {
+      void registeredPushNotifier(targetUser.id, {
+        title: redactClientRefFromText(createdRecord.subject, targetUser.clientRef),
+        body: redactClientRefFromText(createdRecord.body, targetUser.clientRef).slice(0, 180),
+        category: createdRecord.category,
+        url: "/dashboard",
+      }).catch(() => {});
+    }
   }
 
   return createdRecord;

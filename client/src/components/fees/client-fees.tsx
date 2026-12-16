@@ -1,10 +1,15 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Clock3, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, CheckCircle2, Clock3, CreditCard, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { useClientFees, useClientFeeAction, useClientManagementAction } from "@/hooks/use-fees";
+import { useAccounts } from "@/hooks/use-finances";
+import { apiRequest } from "@/lib/queryClient";
 import { BILLING_TIME_ZONE, annualDate, centsToMoney, moneyToCents, type FeeAssessment, type FeeEnrollment, type ManagementContract } from "@shared/fees";
-import { balanceCurrencyLabel, balancePresentation, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountCurrency, balanceCurrencyLabel, balancePresentation, clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { accountLabel } from "@shared/account-display";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 function dateLabel(value: string | null | undefined) {
   if (!value) return "Not scheduled";
@@ -14,6 +19,8 @@ function dateLabel(value: string | null | undefined) {
 
 export function ClientFees({ accountId, cashBalance }: { accountId: number; cashBalance?: string }) {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const { data: accounts } = useAccounts();
   const currency = clientBalanceCurrency(user);
   const formatCAD = (value: string | number) => formatBalance(value,currency);
   const fees = useClientFees(accountId);
@@ -23,6 +30,31 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
   const [managementConsents, setManagementConsents] = useState<Record<number, boolean>>({});
   const [errorMessage, setErrorMessage] = useState("");
   const [notice, setNotice] = useState("");
+  const [payOpen, setPayOpen] = useState(false);
+  const [payAssessmentId, setPayAssessmentId] = useState<number | undefined>(undefined);
+  const [payAccountId, setPayAccountId] = useState<string>(String(accountId));
+  const [payError, setPayError] = useState("");
+
+  const payFeesMutation = useMutation({
+    mutationFn: async (vars: { accountId: number; assessmentId?: number }) => {
+      const res = await apiRequest("POST", "/api/fees/pay", vars);
+      return res.json();
+    },
+    onSuccess: async (data) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/fees"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/accounts"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/transactions"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/funds-access"] }),
+      ]);
+      setPayOpen(false);
+      setPayError("");
+      setNotice(`Settled ${data?.paidCount || 1} fee assessment(s) totaling ${formatCAD(data?.paidTotal || "0")}.`);
+    },
+    onError: (err: any) => {
+      setPayError(err?.message || "Unable to settle fee balance from the selected account.");
+    },
+  });
 
   const act = async (enrollmentId: number, kind: "accept" | "end", scheduleId?: number) => {
     setErrorMessage("");
@@ -161,10 +193,30 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
 
     <div className="border-t border-border pt-5">
       <div className="flex items-center gap-2"><Clock3 className="h-4 w-4 text-accent" /><h3 className="font-sans font-semibold text-2xl">Fee history</h3></div>
-      <div className="mt-3 border border-border bg-muted/20 p-4">
-        <p className="label-caps text-muted-foreground">Unpaid fees</p>
-        <p className="mt-1 font-sans font-semibold text-xl tabular-nums">{formatCAD(unpaidTotal)}</p>
-        <p className="mt-2 text-xs text-muted-foreground">These fees have not been deducted from your account. They are separate from any overdraft.</p>
+      <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border border-border bg-muted/20 p-4">
+        <div>
+          <p className="label-caps text-muted-foreground">Unpaid fees</p>
+          <p className="mt-1 font-sans font-semibold text-xl tabular-nums">{formatCAD(unpaidTotal)}</p>
+          <p className="mt-2 text-xs text-muted-foreground">These fees have not been deducted from your account. They are separate from any overdraft.</p>
+        </div>
+        {moneyToCents(unpaidTotal) > 0n && (
+          <Button
+            type="button"
+            size="sm"
+            data-testid="button-open-pay-fees"
+            className="bg-primary text-primary-foreground whitespace-nowrap shrink-0 gap-1.5"
+            onClick={() => {
+              const eligibleAcc = (accounts || []).find((a: any) => !a.isHiddenFromClient && !a.isFrozen && Number(a.balance) >= Number(unpaidTotal))
+                || (accounts || []).find((a: any) => !a.isHiddenFromClient && !a.isFrozen);
+              setPayAccountId(String(eligibleAcc?.id ?? accountId));
+              setPayAssessmentId(undefined);
+              setPayError("");
+              setPayOpen(true);
+            }}
+          >
+            <CreditCard className="h-3.5 w-3.5" /> Settle Unpaid Fees
+          </Button>
+        )}
       </div>
       {accountAssessments.length === 0 ? <div className="mt-3 border border-border bg-muted/20 p-5 text-sm text-muted-foreground">No fee charges for this account.</div> : <div className="mt-3 divide-y divide-border border-y border-border">
         {accountAssessments.map((assessment: FeeAssessment) => <div key={assessment.id} className="grid gap-2 py-4 sm:grid-cols-[1fr_auto] sm:items-center">
@@ -173,9 +225,78 @@ export function ClientFees({ accountId, cashBalance }: { accountId: number; cash
             <div className="mt-2 space-y-1">{assessment.components.map(component => <p key={component.name} className="flex justify-between gap-4 text-xs text-muted-foreground"><span>{component.name}</span><span className="font-sans tabular-nums">{formatCAD(component.amount)}</span></p>)}</div>
             {assessment.reason && <p className="mt-2 text-xs text-muted-foreground">Record note: {assessment.reason}</p>}
           </div>
-          <p className="font-sans text-base font-semibold tabular-nums sm:text-right">{formatCAD(assessment.total)}</p>
+          <div className="flex flex-col items-start sm:items-end gap-1.5">
+            <p className="font-sans text-base font-semibold tabular-nums sm:text-right">{formatCAD(assessment.total)}</p>
+            {assessment.status === "unpaid" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                onClick={() => {
+                  const eligibleAcc = (accounts || []).find((a: any) => !a.isHiddenFromClient && !a.isFrozen && Number(a.balance) >= Number(assessment.total))
+                    || (accounts || []).find((a: any) => !a.isHiddenFromClient && !a.isFrozen);
+                  setPayAccountId(String(eligibleAcc?.id ?? accountId));
+                  setPayAssessmentId(assessment.id);
+                  setPayError("");
+                  setPayOpen(true);
+                }}
+              >
+                Pay Assessment
+              </Button>
+            )}
+          </div>
         </div>)}
       </div>}
     </div>
+
+    <Dialog open={payOpen} onOpenChange={setPayOpen}>
+      <DialogContent className="sm:max-w-md bg-white dark:bg-card border-border text-foreground">
+        <DialogHeader>
+          <DialogTitle className="font-sans font-semibold text-lg">Settle Unpaid Service Fees</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">
+            {payAssessmentId
+              ? `Confirm payment for fee assessment #${payAssessmentId}.`
+              : `Settle all unpaid fee assessments (${formatCAD(unpaidTotal)}) from an eligible active cash account.`}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 py-1">
+          <div className="space-y-1.5">
+            <label htmlFor="fee-pay-account" className="text-xs font-medium text-muted-foreground block">
+              Funding Account
+            </label>
+            <select
+              id="fee-pay-account"
+              value={payAccountId}
+              onChange={(e) => { setPayAccountId(e.target.value); setPayError(""); }}
+              data-testid="select-fee-pay-account"
+              className="w-full h-10 rounded-md border border-border bg-background px-3 text-sm"
+            >
+              {(accounts || []).filter((a: any) => !a.isHiddenFromClient && !a.isFrozen).map((acc: any) => (
+                <option key={acc.id} value={acc.id}>
+                  {accountLabel(acc)} ({formatBalance(acc.balance, accountCurrency(acc, user))})
+                </option>
+              ))}
+            </select>
+          </div>
+          {payError && (
+            <p role="alert" className="rounded border border-rose-700/30 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-900 dark:text-rose-200">
+              {payError}
+            </p>
+          )}
+        </div>
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" onClick={() => setPayOpen(false)}>Cancel</Button>
+          <Button
+            type="button"
+            data-testid="button-confirm-pay-fees"
+            disabled={payFeesMutation.isPending || !payAccountId}
+            onClick={() => payFeesMutation.mutate({ accountId: Number(payAccountId), ...(payAssessmentId ? { assessmentId: payAssessmentId } : {}) })}
+          >
+            {payFeesMutation.isPending ? "Processing…" : "Confirm Payment"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </section>;
 }

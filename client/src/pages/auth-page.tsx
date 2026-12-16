@@ -459,7 +459,17 @@ export default function AuthPage() {
   const { login, sendExtraOtp, verifyExtraChallenge, verifyMfa, logout, user, isLoading, hasSessionError, retrySession } = useAuth();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
-  const [view, setView] = useState<"login" | "apply">("login");
+  const [view, setView] = useState<"login" | "apply" | "forgot">("login");
+  const [forgotStep, setForgotStep] = useState<1 | 2>(1);
+  const [forgotClientRef, setForgotClientRef] = useState("");
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotResetCode, setForgotResetCode] = useState("");
+  const [forgotTotpCode, setForgotTotpCode] = useState("");
+  const [forgotNewPassword, setForgotNewPassword] = useState("");
+  const [forgotRequiresTotp, setForgotRequiresTotp] = useState(false);
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
   const [showPw, setShowPw] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [extraChallenge, setExtraChallenge] = useState<ExtraVerificationChallenge | null>(null);
@@ -1024,9 +1034,19 @@ export default function AuthPage() {
                     </button>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                      <span className="text-muted-foreground">
-                        Need password reset, KYC, or lockout help?
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotStep(1);
+                          setForgotMsg(null);
+                          setForgotError(null);
+                          setView("forgot");
+                        }}
+                        data-testid="button-forgot-password"
+                        className="font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
+                      >
+                        Forgot password?
+                      </button>
                       <button
                         type="button"
                         onClick={() => openGuestSupportChat("password_reset")}
@@ -1051,6 +1071,173 @@ export default function AuthPage() {
                     </button>
                   </div>
                 </>
+              )}
+            </div>
+          ) : view === "forgot" ? (
+            <div className="space-y-6" data-testid="forgot-password-panel">
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setView("login")}
+                  className="label-caps text-muted-foreground hover:text-foreground flex items-center gap-1.5 mb-6 transition-colors"
+                >
+                  <ArrowLeft className="w-3 h-3" /> Back to login
+                </button>
+                <p className="label-caps text-[var(--site-accent-on-light)] mb-2">Account Recovery</p>
+                <h2 className="font-sans font-semibold tracking-tight text-2xl sm:text-3xl text-ink">
+                  Reset your password
+                </h2>
+                <p className="text-muted-foreground text-sm mt-2 leading-relaxed">
+                  Verify your Client Reference and registered email address to receive a one-time security code.
+                </p>
+              </div>
+
+              {forgotStep === 1 ? (
+                <form
+                  className="space-y-5"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setForgotBusy(true);
+                    setForgotError(null);
+                    try {
+                      const res = await fetch("/api/auth/forgot-password/request", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ clientRef: forgotClientRef, email: forgotEmail }),
+                      });
+                      const body = await res.json().catch(() => ({}));
+                      if (!res.ok) throw new Error(body.message || "Unable to send reset code.");
+                      setForgotRequiresTotp(Boolean(body.requiresTotp));
+                      setForgotMsg(body.message || "Verification code sent to your registered email.");
+                      setForgotStep(2);
+                    } catch (err: any) {
+                      setForgotError(err?.message || "Reset request failed.");
+                    } finally {
+                      setForgotBusy(false);
+                    }
+                  }}
+                >
+                  <div className="space-y-1.5">
+                    <label className="label-caps text-muted-foreground" htmlFor="forgot-client-ref">Client Reference</label>
+                    <input
+                      id="forgot-client-ref"
+                      value={forgotClientRef}
+                      onChange={(e) => setForgotClientRef(e.target.value)}
+                      placeholder="e.g. VW-440FR"
+                      className="vw-input text-foreground"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="label-caps text-muted-foreground" htmlFor="forgot-email">Registered Email</label>
+                    <input
+                      id="forgot-email"
+                      type="email"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="vw-input text-foreground"
+                      required
+                    />
+                  </div>
+                  {forgotError && <div role="alert" className="auth-error-copy border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">{forgotError}</div>}
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    data-testid="button-forgot-request"
+                    className="login-submit w-full flex items-center justify-center gap-2 py-3.5 text-sm"
+                  >
+                    {forgotBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Send verification code
+                  </button>
+                </form>
+              ) : (
+                <form
+                  className="space-y-5"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setForgotBusy(true);
+                    setForgotError(null);
+                    try {
+                      const res = await fetch("/api/auth/forgot-password/complete", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          clientRef: forgotClientRef,
+                          email: forgotEmail,
+                          resetCode: forgotResetCode,
+                          totpCode: forgotRequiresTotp ? forgotTotpCode : undefined,
+                          newPassword: forgotNewPassword,
+                        }),
+                      });
+                      const body = await res.json().catch(() => ({}));
+                      if (!res.ok) throw new Error(body.message || "Unable to reset password.");
+                      setPasswordChanged(true);
+                      setForgotStep(1);
+                      setForgotResetCode("");
+                      setForgotTotpCode("");
+                      setForgotNewPassword("");
+                      setView("login");
+                      toast({ title: "Password updated", description: "Sign in with your new password." });
+                    } catch (err: any) {
+                      setForgotError(err?.message || "Password reset failed.");
+                    } finally {
+                      setForgotBusy(false);
+                    }
+                  }}
+                >
+                  {forgotMsg && (
+                    <div role="status" className="border border-primary/20 bg-primary/5 px-4 py-3 text-xs leading-relaxed text-ink">
+                      {forgotMsg}
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <label className="label-caps text-muted-foreground" htmlFor="forgot-reset-code">6-Digit Email Code</label>
+                    <input
+                      id="forgot-reset-code"
+                      value={forgotResetCode}
+                      onChange={(e) => setForgotResetCode(e.target.value)}
+                      placeholder="6-digit code"
+                      className="vw-input text-foreground font-mono-nums"
+                      required
+                    />
+                  </div>
+                  {forgotRequiresTotp && (
+                    <div className="space-y-1.5">
+                      <label className="label-caps text-muted-foreground" htmlFor="forgot-totp-code">Authenticator or Recovery Code</label>
+                      <input
+                        id="forgot-totp-code"
+                        value={forgotTotpCode}
+                        onChange={(e) => setForgotTotpCode(e.target.value)}
+                        placeholder="6-digit authenticator code"
+                        className="vw-input text-foreground font-mono-nums"
+                        required
+                      />
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <label className="label-caps text-muted-foreground" htmlFor="forgot-new-password">New Password (min. 8 characters)</label>
+                    <input
+                      id="forgot-new-password"
+                      type="password"
+                      minLength={8}
+                      value={forgotNewPassword}
+                      onChange={(e) => setForgotNewPassword(e.target.value)}
+                      className="vw-input text-foreground"
+                      required
+                    />
+                  </div>
+                  {forgotError && <div role="alert" className="auth-error-copy border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">{forgotError}</div>}
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    data-testid="button-forgot-complete"
+                    className="login-submit w-full flex items-center justify-center gap-2 py-3.5 text-sm"
+                  >
+                    {forgotBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Reset Password &amp; Return to Login
+                  </button>
+                </form>
               )}
             </div>
           ) : (

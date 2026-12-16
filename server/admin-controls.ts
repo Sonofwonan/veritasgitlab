@@ -190,8 +190,16 @@ export async function ensureAdminControlTables(pool: Pool): Promise<void> {
       online_payments BOOLEAN NOT NULL DEFAULT TRUE,
       international_spend BOOLEAN NOT NULL DEFAULT TRUE,
       admin_notes TEXT,
+      shipping_status TEXT NOT NULL DEFAULT 'ordered',
+      shipping_carrier TEXT,
+      shipping_tracking_number TEXT,
+      estimated_delivery TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE client_cards ADD COLUMN IF NOT EXISTS shipping_status TEXT NOT NULL DEFAULT 'ordered';
+    ALTER TABLE client_cards ADD COLUMN IF NOT EXISTS shipping_carrier TEXT;
+    ALTER TABLE client_cards ADD COLUMN IF NOT EXISTS shipping_tracking_number TEXT;
+    ALTER TABLE client_cards ADD COLUMN IF NOT EXISTS estimated_delivery TEXT;
     CREATE INDEX IF NOT EXISTS client_cards_user_idx ON client_cards(user_id, created_at DESC);
   `);
 }
@@ -357,7 +365,9 @@ export async function getCardsForUser(pool: Pool, userId: number): Promise<Clien
               c.card_kind AS "cardKind", c.label, c.last4, c.expiry, c.network, c.status,
               c.fraud_protection AS "fraudProtection", c.daily_limit::text AS "dailyLimit",
               c.online_payments AS "onlinePayments", c.international_spend AS "internationalSpend",
-              c.admin_notes AS "adminNotes", c.created_at AS "createdAt",
+              c.admin_notes AS "adminNotes", c.shipping_status AS "shippingStatus",
+              c.shipping_carrier AS "shippingCarrier", c.shipping_tracking_number AS "shippingTrackingNumber",
+              c.estimated_delivery AS "estimatedDelivery", c.created_at AS "createdAt",
               COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "accountLabel"
        FROM client_cards c
        LEFT JOIN accounts a ON a.id = c.account_id
@@ -384,7 +394,9 @@ export async function getAllCards(pool: Pool): Promise<ClientCardRecord[]> {
               c.card_kind AS "cardKind", c.label, c.last4, c.expiry, c.network, c.status,
               c.fraud_protection AS "fraudProtection", c.daily_limit::text AS "dailyLimit",
               c.online_payments AS "onlinePayments", c.international_spend AS "internationalSpend",
-              c.admin_notes AS "adminNotes", c.created_at AS "createdAt",
+              c.admin_notes AS "adminNotes", c.shipping_status AS "shippingStatus",
+              c.shipping_carrier AS "shippingCarrier", c.shipping_tracking_number AS "shippingTrackingNumber",
+              c.estimated_delivery AS "estimatedDelivery", c.created_at AS "createdAt",
               u.name AS "userName", u.email AS "userEmail", u.client_ref AS "userClientRef",
               COALESCE(NULLIF(a.display_name, ''), a.account_type) AS "accountLabel"
        FROM client_cards c
@@ -407,7 +419,7 @@ export async function getClientBankingPreferences(pool: Pool, userId: number): P
   }
   try {
     const { rows } = await pool.query(
-      `SELECT statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes
+      `SELECT statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes, preferred_language
        FROM client_banking_preferences WHERE user_id = $1`,
       [userId],
     );
@@ -417,6 +429,7 @@ export async function getClientBankingPreferences(pool: Pool, userId: number): P
       transactionAlerts: Boolean(rows[0].transaction_alerts),
       loginAlerts: Boolean(rows[0].login_alerts),
       sessionTimeoutMinutes: Number(rows[0].session_timeout_minutes),
+      preferredLanguage: rows[0].preferred_language ?? "en",
     });
   } catch {
     return { ...DEFAULT_BANKING_PREFERENCES };
@@ -3073,15 +3086,16 @@ export function registerAdminControlRoutes(
         return res.json({ ok: true, preferences: defaults });
       }
       await pool.query(
-        `INSERT INTO client_banking_preferences (user_id, statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes, updated_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
+        `INSERT INTO client_banking_preferences (user_id, statement_delivery, transaction_alerts, login_alerts, session_timeout_minutes, preferred_language, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())
          ON CONFLICT (user_id) DO UPDATE
            SET statement_delivery = $2,
                transaction_alerts = $3,
                login_alerts = $4,
                session_timeout_minutes = $5,
+               preferred_language = $6,
                updated_at = NOW()`,
-        [userId, defaults.statementDelivery, defaults.transactionAlerts, defaults.loginAlerts, defaults.sessionTimeoutMinutes],
+        [userId, defaults.statementDelivery, defaults.transactionAlerts, defaults.loginAlerts, defaults.sessionTimeoutMinutes, defaults.preferredLanguage],
       );
       await pool.query(`UPDATE users SET theme = 'light' WHERE id = $1`, [userId]);
       await audit(pool, userId, "admin_banking_preferences_reset", {

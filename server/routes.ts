@@ -55,7 +55,13 @@ import { registerRecoveryRequests } from "./security/recovery-requests";
 import { registerClientSettings } from "./client-settings";
 import { destroySession, finishLogin, regenerateSession, saveSession } from "./security/session";
 import { institutionalDestinationSchema } from "@shared/institutional-destination";
-import { setupAdminAuth } from "./admin-auth";
+import { requireAdminRole, setupAdminAuth } from "./admin-auth";
+import {
+  consumeSellTaxLots,
+  ensureWealthAutomationTables,
+  recordBuyTaxLot,
+  registerWealthAutomationRoutes,
+} from "./wealth-automation";
 import {
   recordTransactionAudit,
   registerAdminLedgerRoutes,
@@ -611,6 +617,15 @@ export async function registerRoutes(
     requireFundsAccess,
     requireNoLiquidation,
   });
+  await ensureWealthAutomationTables(pool);
+  registerWealthAutomationRoutes(app, pool, {
+    requireAdmin,
+    requireAdminRole,
+    requireAuth,
+    requireActivatedClient,
+    requireFundsAccess,
+    requireNoLiquidation,
+  });
   app.post(api.auth.register.path, (_req, res) => {
     res.status(410).json({
       message: "Direct registration is disabled. Submit an application and wait for approval.",
@@ -700,6 +715,7 @@ export async function registerRoutes(
         return clean.length > 4 ? `***${clean.slice(-4)}` : clean;
       };
 
+      const policy = await resolveEffective2faPolicy(user.id);
       req.session.pendingExtraVerification = {
         userId: user.id,
         version: state.version,
@@ -717,6 +733,8 @@ export async function registerRoutes(
         availableMethods,
         maskedEmail: maskEmail(user.email),
         maskedPhone: maskPhone(user.phoneNumber),
+        serverTime: new Date().toISOString(),
+        totpToleranceSeconds: policy.totpToleranceSeconds,
         deliveryCapabilities: {
           emailReady,
           smsReady,
@@ -735,7 +753,11 @@ export async function registerRoutes(
         expiresAt: Date.now() + challengeTtlMinutes * 60 * 1000, attempts: 0,
       };
       await saveSession(req);
-      return void res.status(202).json({ mfaRequired: true });
+      return void res.status(202).json({
+        mfaRequired: true,
+        serverTime: new Date().toISOString(),
+        totpToleranceSeconds: policy.totpToleranceSeconds,
+      });
     }
     await finishLogin(req, user, state.version, false);
     res.json(await safeUser(user));
@@ -1140,15 +1162,61 @@ export async function registerRoutes(
 
   app.delete(`${api.accounts.get.path}`, requireAuth, requireFundsAccess, requireNoLiquidation, async (req, res) => {
     try {
-      const userId = (req.user as User).id;
+      const user = req.user as User;
+      const userId = user.id;
       const controls = await getEffectiveClientControls(pool, userId);
       if (!controls.effective.canCloseOwnAccounts) {
         return res.status(403).json({
           message: "Self-service account closure is disabled for your profile. Please contact Veritas Support.",
         });
       }
-      const id = Number(req.params.id);
-      await storage.deleteAccount(id, userId);
+      const id = z.coerce.number().int().positive().safeParse(req.params.id);
+      if (!id.success) {
+        return res.status(400).json({ message: "Invalid account identifier." });
+      }
+      const account = await storage.getAccount(id.data);
+      if (!account || account.userId !== userId || (account as any).isHiddenFromClient) {
+        return res.status(404).json({ message: "Account not found." });
+      }
+      if ((account as any).isFrozen) {
+        return res.status(403).json({ message: "Frozen accounts cannot be closed. Contact Veritas Support." });
+      }
+      if (moneyToCents(String(account.balance || "0")) !== 0n) {
+        return res.status(400).json({
+          message: "Account balance must be exactly 0.00 before closing. Transfer remaining funds first.",
+        });
+      }
+      const accountInvestments = await storage.getInvestments(id.data);
+      if (accountInvestments.some((inv) => Number(inv.shares || 0) > 0.0001)) {
+        return res.status(400).json({
+          message: "Liquidate or transfer all investment holdings before closing this account.",
+        });
+      }
+      const fixedPositions = await listClientFixedTermPositions(pool, userId);
+      if (
+        fixedPositions.some(
+          (pos) =>
+            pos.accountId === id.data &&
+            ["active", "matured", "early_exit_requested"].includes(pos.status),
+        )
+      ) {
+        return res.status(400).json({
+          message: "Redeem or release active fixed-term custody positions before closing this account.",
+        });
+      }
+      await storage.deleteAccount(id.data, userId);
+      await audit(pool, userId, "account_closed_by_client", {
+        req,
+        category: "admin_control",
+        actorType: "client",
+        actorLabel: user.clientRef || user.name,
+        targetClientRef: user.clientRef ?? null,
+        metadata: {
+          accountId: id.data,
+          accountType: account.accountType,
+          accountNumber: account.accountNumber,
+        },
+      });
       res.status(204).send();
     } catch (err) {
       res.status(500).json({ message: "Failed to delete account" });
@@ -1570,6 +1638,15 @@ export async function registerRoutes(
         return res.set("Cache-Control", "no-store").status(503).json(MARKET_UNAVAILABLE);
       }
       const investment = await storage.buyAsset(accountId, normalizedSymbol, amount, executionPrice, fixedTermLock);
+      const purchasedShares = Number(amount) / executionPrice;
+      await recordBuyTaxLot(pool, {
+        userId,
+        accountId,
+        symbol: normalizedSymbol,
+        shares: purchasedShares,
+        costPerShare: executionPrice,
+        currency: targetCurrency,
+      }).catch(() => {});
       await audit(pool, userId, "investment_order_executed", {
         req,
         category: "money_movement",
@@ -1646,7 +1723,18 @@ export async function registerRoutes(
           message: `Sale proceeds exceed your permitted per-trade limit of ${controls.effective.maxTradeAmount.toLocaleString()}.`,
         });
       }
+      const rawBasisMethod = (req.body as any)?.costBasisMethod;
+      const costBasisMethod: "fifo" | "lifo" | "average" =
+        rawBasisMethod === "lifo" || rawBasisMethod === "average" ? rawBasisMethod : "fifo";
       const investment = await storage.sellAsset(accountId, normalizedSymbol, shares, price, { investmentId });
+      await consumeSellTaxLots(pool, {
+        userId,
+        accountId,
+        symbol: normalizedSymbol,
+        shares: Number(shares),
+        proceedsPerShare: price,
+        method: costBasisMethod,
+      }).catch(() => {});
       await audit(pool, userId, "investment_order_executed", {
         req,
         category: "money_movement",

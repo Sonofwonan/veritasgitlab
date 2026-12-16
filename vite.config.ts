@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { VitePWA } from "vite-plugin-pwa";
 import path from "path";
 
 function resolveBuildShareOrigin(): string {
@@ -15,6 +16,21 @@ function resolveBuildShareOrigin(): string {
 export default defineConfig({
   plugins: [
     react(),
+    VitePWA({
+      registerType: "autoUpdate",
+      manifest: false,
+      strategies: "generateSW",
+      workbox: {
+        importScripts: ["/push-sw.js"],
+        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2}"],
+        navigateFallbackDenylist: [/^\/api\//, /^\/site\.webmanifest$/],
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+      },
+      devOptions: {
+        enabled: true,
+        type: "module",
+      },
+    }),
     {
       name: "veritas-static-og-origin",
       apply: "build",

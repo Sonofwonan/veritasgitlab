@@ -9,10 +9,13 @@ import {
   Check,
   ChevronRight,
   Clock,
+  Download,
   FileCheck2,
   FileText,
+  FolderLock,
   Globe,
   Headphones,
+  Languages,
   Laptop,
   LockKeyhole,
   LogOut,
@@ -21,20 +24,31 @@ import {
   MessageSquare,
   Moon,
   PencilLine,
+  Plus,
   Shield,
   SlidersHorizontal,
   Sun,
+  Trash2,
   UserRound,
+  Users,
 } from "lucide-react";
 import {
   bankingPreferencesPath,
   contactDetailsPath,
   contactDetailsSchema,
   DEFAULT_BANKING_PREFERENCES,
+  SUPPORTED_LANGUAGES,
   type Address,
   type BankingPreferences,
   type ContactDetails,
+  type SupportedLanguage,
 } from "@shared/client-settings";
+import type {
+  AuthorizedViewerRecord,
+  BeneficiaryRecord,
+  ClientDocumentRecord,
+  TaxLotRecord,
+} from "@shared/wealth-automation";
 import { clientBalanceCurrency } from "@shared/balance-currency";
 import { securityPaths } from "@shared/security";
 import { ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
@@ -52,6 +66,7 @@ import { CLIENT_FONT_SIZES, type ClientFontSize } from "@shared/client-controls"
 import { useAuth } from "@/hooks/use-auth";
 import { useClientUnreadCounts } from "@/hooks/use-chat";
 import { useClientControls } from "@/hooks/use-client-controls";
+import { useToast } from "@/hooks/use-toast";
 import { LayoutShell } from "@/components/layout-shell";
 import { SecuritySettings } from "@/components/security-settings";
 import { ClientKycPanel } from "@/components/client-kyc-panel";
@@ -62,6 +77,9 @@ import { destinationCountryName } from "@shared/countries";
 import { resolveCountryIsoCode } from "@shared/address-lookup";
 import { apiRequest } from "@/lib/queryClient";
 import { applyThemeMode, normalizeThemeMode, type ThemeMode } from "@/lib/theme";
+import { downloadMonthlyStatementPdf, downloadTaxSummaryPdf } from "@/lib/pdf-documents";
+import { LANGUAGE_LABELS, useLanguage } from "@/lib/i18n";
+import { PWAInstallButton, useWebPush } from "@/lib/pwa";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,7 +93,7 @@ type UserPreferences = {
   theme: ThemeMode;
 };
 
-type SettingsTab = "contact" | "kyc" | "security" | "chat" | "notifications" | "preferences" | "support";
+type SettingsTab = "contact" | "kyc" | "security" | "custody" | "chat" | "notifications" | "preferences" | "support";
 
 function parseSettingsTab(opts: {
   canViewKycTab: boolean;
@@ -88,6 +106,7 @@ function parseSettingsTab(opts: {
   const raw = new URLSearchParams(window.location.search).get("tab");
   if (raw === "kyc" && opts.canViewKycTab) return "kyc";
   if (raw === "security") return "security";
+  if (raw === "custody") return "custody";
   if (raw === "chat" && opts.canViewChatTab) return "chat";
   if (raw === "notifications" && opts.canViewNotificationsTab) return "notifications";
   if (raw === "preferences" && opts.canEditPreferences) return "preferences";
@@ -95,7 +114,7 @@ function parseSettingsTab(opts: {
   return "contact";
 }
 
-type ContactPayload = ContactDetails & { currentPassword: string; code?: string };
+type ContactPayload = ContactDetails & { currentPassword: string; code?: string; contactOtp?: string };
 const blankAddress = (country = ""): Address => ({ line1: "", line2: "", city: "", region: "", postalCode: "", country });
 const emptyContact = (): ContactDetails => ({ email: "", phoneNumber: "", residentialAddress: null, mailingAddress: null });
 
@@ -280,6 +299,9 @@ export default function SettingsPage({
 }: { profile?: boolean; defaultTab?: SettingsTab } = {}) {
   const { user, logout } = useAuth();
   const { platform, features } = useClientControls();
+  const { toast } = useToast();
+  const { language, setLanguage, t } = useLanguage();
+  const webPush = useWebPush();
   const [location] = useLocation();
   const searchString = useSearch();
   const queryClient = useQueryClient();
@@ -309,6 +331,7 @@ export default function SettingsPage({
     const allowed =
       activeTab === "contact" ||
       activeTab === "security" ||
+      activeTab === "custody" ||
       (activeTab === "kyc" && features.canViewKycTab) ||
       (activeTab === "chat" && canViewChatTab) ||
       (activeTab === "notifications" && canViewNotificationsTab) ||
@@ -348,6 +371,7 @@ export default function SettingsPage({
     const allowed =
       next === "contact" ||
       next === "security" ||
+      next === "custody" ||
       (next === "kyc" && features.canViewKycTab) ||
       (next === "chat" && canViewChatTab) ||
       (next === "notifications" && canViewNotificationsTab) ||
@@ -367,9 +391,30 @@ export default function SettingsPage({
   const [phoneCountry, setPhoneCountry] = useState("Canada");
   const [currentPassword, setCurrentPassword] = useState("");
   const [code, setCode] = useState("");
+  const [contactOtp, setContactOtp] = useState("");
+  const [otpSending, setOtpSending] = useState(false);
   const [contactError, setContactError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [contactSaved, setContactSaved] = useState(false);
+
+  // Documents & Estate State
+  const nowDt = new Date();
+  const [stmtYear, setStmtYear] = useState<number>(nowDt.getUTCFullYear());
+  const [stmtMonth, setStmtMonth] = useState<number>(nowDt.getUTCMonth() + 1);
+  const [stmtAccountId, setStmtAccountId] = useState<string>("all");
+  const [stmtBusy, setStmtBusy] = useState<boolean>(false);
+  const [benName, setBenName] = useState("");
+  const [benRel, setBenRel] = useState("");
+  const [benDesig, setBenDesig] = useState<"primary" | "contingent">("primary");
+  const [benAlloc, setBenAlloc] = useState("100");
+  const [viewerName, setViewerName] = useState("");
+  const [viewerEmail, setViewerEmail] = useState("");
+  const [viewerRel, setViewerRel] = useState("");
+  const [viewerScope, setViewerScope] = useState<"read_only_statements" | "full_read_only" | "tax_advisor">("read_only_statements");
+  const [docTitle, setDocTitle] = useState("");
+  const [docCat, setDocCat] = useState<"statement" | "tax_letter" | "wire_receipt" | "advisory" | "compliance">("advisory");
+  const [docSummary, setDocSummary] = useState("");
+
   const [clientFontSize, setClientFontSize] = useState<ClientFontSize>(() => {
     if (typeof window === "undefined") return "comfortable";
     const stored = window.localStorage.getItem("vw-client-font-size") as ClientFontSize | null;
@@ -400,6 +445,27 @@ export default function SettingsPage({
     queryFn: async () => (await apiRequest("GET", bankingPreferencesPath)).json(),
   });
 
+  const accountsQuery = useQuery<any[]>({
+    queryKey: ["/api/accounts"],
+    queryFn: async () => (await apiRequest("GET", "/api/accounts")).json(),
+    enabled: Boolean(user),
+  });
+  const beneficiariesQuery = useQuery<BeneficiaryRecord[]>({
+    queryKey: ["/api/beneficiaries"],
+    queryFn: async () => (await apiRequest("GET", "/api/beneficiaries")).json(),
+    enabled: Boolean(user),
+  });
+  const viewersQuery = useQuery<AuthorizedViewerRecord[]>({
+    queryKey: ["/api/authorized-viewers"],
+    queryFn: async () => (await apiRequest("GET", "/api/authorized-viewers")).json(),
+    enabled: Boolean(user),
+  });
+  const documentsQuery = useQuery<ClientDocumentRecord[]>({
+    queryKey: ["/api/documents"],
+    queryFn: async () => (await apiRequest("GET", "/api/documents")).json(),
+    enabled: Boolean(user),
+  });
+
   useEffect(() => {
     if (user && !userPrefsInitialized.current) {
       userPrefsInitialized.current = true;
@@ -415,8 +481,11 @@ export default function SettingsPage({
     if (bankingPrefsQuery.data && !bankingPrefsInitialized.current) {
       bankingPrefsInitialized.current = true;
       setBankingPrefs(bankingPrefsQuery.data);
+      if (bankingPrefsQuery.data.preferredLanguage) {
+        setLanguage(bankingPrefsQuery.data.preferredLanguage);
+      }
     }
-  }, [bankingPrefsQuery.data]);
+  }, [bankingPrefsQuery.data, setLanguage]);
 
   const saveContact = useMutation({
     gcTime: 0,
@@ -432,6 +501,7 @@ export default function SettingsPage({
       setEditing(false);
       setCurrentPassword("");
       setCode("");
+      setContactOtp("");
       setContactError("");
       setFieldErrors({});
       setContactSaved(true);
@@ -441,6 +511,54 @@ export default function SettingsPage({
       setContactError(errorMessage(error, "Your contact details could not be saved. Please try again."));
       saveContact.reset();
     },
+  });
+
+  const createBeneficiaryMutation = useMutation({
+    mutationFn: async (payload: { fullName: string; relationship: string; designation: "primary" | "contingent"; allocationPercent: number }) =>
+      (await apiRequest("POST", "/api/beneficiaries", payload)).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/beneficiaries"] });
+      setBenName(""); setBenRel(""); setBenAlloc("100");
+      toast({ title: "Beneficiary added" });
+    },
+    onError: (err: any) => toast({ title: "Could not add beneficiary", description: err?.message, variant: "destructive" }),
+  });
+
+  const deleteBeneficiaryMutation = useMutation({
+    mutationFn: async (id: number) => (await apiRequest("DELETE", `/api/beneficiaries/${id}`)).json(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/beneficiaries"] }),
+  });
+
+  const createViewerMutation = useMutation({
+    mutationFn: async (payload: { fullName: string; email: string; relationship: string; accessScope: string }) =>
+      (await apiRequest("POST", "/api/authorized-viewers", payload)).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/authorized-viewers"] });
+      setViewerName(""); setViewerEmail(""); setViewerRel("");
+      toast({ title: "Authorized viewer added" });
+    },
+    onError: (err: any) => toast({ title: "Could not add authorized viewer", description: err?.message, variant: "destructive" }),
+  });
+
+  const deleteViewerMutation = useMutation({
+    mutationFn: async (id: number) => (await apiRequest("DELETE", `/api/authorized-viewers/${id}`)).json(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/authorized-viewers"] }),
+  });
+
+  const createDocMutation = useMutation({
+    mutationFn: async (payload: { title: string; category: string; summary?: string }) =>
+      (await apiRequest("POST", "/api/documents", payload)).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/documents"] });
+      setDocTitle(""); setDocSummary("");
+      toast({ title: "Document saved to vault" });
+    },
+    onError: (err: any) => toast({ title: "Could not save document", description: err?.message, variant: "destructive" }),
+  });
+
+  const deleteDocMutation = useMutation({
+    mutationFn: async (id: number) => (await apiRequest("DELETE", `/api/documents/${id}`)).json(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/documents"] }),
   });
 
   const saveNotificationsMutation = useMutation({
@@ -480,6 +598,9 @@ export default function SettingsPage({
     },
     onSuccess: async (_data, vars) => {
       applyThemeMode(vars.theme);
+      if (vars.banking.preferredLanguage) {
+        setLanguage(vars.banking.preferredLanguage);
+      }
       queryClient.setQueryData([bankingPreferencesPath], vars.banking);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["/api/user"] }),
@@ -502,10 +623,27 @@ export default function SettingsPage({
     setPhoneCountry(contact.residentialAddress?.country?.trim() || "Canada");
     setCurrentPassword("");
     setCode("");
+    setContactOtp("");
     setContactError("");
     setFieldErrors({});
     setContactSaved(false);
     setEditing(true);
+  };
+
+  const sendContactOtp = async () => {
+    setOtpSending(true);
+    try {
+      const res = await apiRequest("POST", "/api/client/contact-details/send-otp", { newEmail: draft.email });
+      const data = await res.json();
+      toast({
+        title: data.sent ? "Confirmation code sent" : "Confirmation code generated",
+        description: data.detail || `Dispatched to ${data.targetEmail}`,
+      });
+    } catch (err: any) {
+      toast({ title: "Could not send code", description: err?.message, variant: "destructive" });
+    } finally {
+      setOtpSending(false);
+    }
   };
 
   const submitContact = (event: React.FormEvent<HTMLFormElement>) => {
@@ -578,6 +716,7 @@ export default function SettingsPage({
       phoneCountry,
       currentPassword,
       ...(user?.twoFactorEnabled ? { code: normalizedAuthCode } : {}),
+      ...(contactOtp.trim() ? { contactOtp: contactOtp.trim() } : {}),
     });
   };
 
@@ -689,6 +828,7 @@ export default function SettingsPage({
               { value: "contact", label: "Profile & Contact", icon: UserRound, badge: 0 },
               ...(features.canViewKycTab ? [{ value: "kyc", label: "KYC Verification", icon: FileCheck2, badge: 0 }] : []),
               { value: "security", label: "Security & Sessions", icon: Shield, badge: 0 },
+              { value: "custody", label: "Documents & Estate", icon: FolderLock, badge: 0 },
               ...(canViewChatTab ? [{ value: "chat", label: "Live Chat", icon: MessageSquare, badge: unreadChat }] : []),
               ...(canViewNotificationsTab
                 ? [{ value: "notifications", label: "Alerts & Inbox", icon: Bell, badge: unreadNotifications }]
@@ -817,7 +957,22 @@ export default function SettingsPage({
                             setContactSaved(false);
                           }}
                         />
-                        {fieldErrors.email && <p className="mt-1.5 text-xs text-destructive">{fieldErrors.email}</p>}
+                        <div className="mt-1.5 flex items-center justify-between gap-2">
+                          {fieldErrors.email ? (
+                            <p className="text-xs text-destructive">{fieldErrors.email}</p>
+                          ) : <span />}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={otpSending || !draft.email.includes("@")}
+                            onClick={sendContactOtp}
+                            data-testid="button-send-contact-otp"
+                            className="h-auto p-0 text-xs text-[var(--site-brand)] hover:bg-transparent hover:underline underline-offset-4"
+                          >
+                            {otpSending ? "Sending code..." : "Send Email Confirmation Code"}
+                          </Button>
+                        </div>
                       </div>
                       <div className="grid gap-1.5">
                         <Label htmlFor="contact-phone-country" className="text-xs font-medium text-slate-600 dark:text-muted-foreground">
@@ -943,6 +1098,13 @@ export default function SettingsPage({
                           onChange={setCode}
                         />
                       )}
+                      <ContactInput
+                        id="contact-email-otp"
+                        label="Email confirmation code (optional)"
+                        autoComplete="one-time-code"
+                        value={contactOtp}
+                        onChange={setContactOtp}
+                      />
                     </div>
                     <p className="text-xs text-slate-500 dark:text-muted-foreground">
                       Confirm identity with your password
@@ -1035,6 +1197,344 @@ export default function SettingsPage({
           {/* ── 3. Security & Sessions ──────────────────────────────────── */}
           <TabsContent value="security" className="m-0">
             <SecuritySettings />
+          </TabsContent>
+
+          {/* ── 3b. Documents, Statements, Beneficiaries & Vault ────────── */}
+          <TabsContent value="custody" className="m-0 space-y-5" data-testid="settings-panel-custody">
+            {/* Monthly Statements & Year-End Tax Letters */}
+            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                  <FileText className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                    {t("settings.statements", "Monthly Statements & Tax Letters")}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                    Download branded PDF account statements, Form 1099 / T5 consolidated tax letters, or queue a mailed copy.
+                  </p>
+                </div>
+              </div>
+              <div className="p-5 sm:px-6 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Year</Label>
+                    <select
+                      value={stmtYear}
+                      onChange={(e) => setStmtYear(Number(e.target.value))}
+                      className="h-9 w-full rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-xs"
+                    >
+                      {[0, 1, 2, 3].map((offset) => {
+                        const y = nowDt.getUTCFullYear() - offset;
+                        return <option key={y} value={y}>{y}</option>;
+                      })}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Month</Label>
+                    <select
+                      value={stmtMonth}
+                      onChange={(e) => setStmtMonth(Number(e.target.value))}
+                      className="h-9 w-full rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-xs"
+                    >
+                      {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                        <option key={m} value={m}>{new Date(Date.UTC(2025, m - 1, 1)).toLocaleDateString("en-US", { month: "long" })}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Account Scope</Label>
+                    <select
+                      value={stmtAccountId}
+                      onChange={(e) => setStmtAccountId(e.target.value)}
+                      className="h-9 w-full rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-xs"
+                    >
+                      <option value="all">All Visible Accounts</option>
+                      {(accountsQuery.data || []).filter((a) => !a.isHiddenFromClient).map((a) => (
+                        <option key={a.id} value={String(a.id)}>{a.displayName || a.accountType} ({a.accountNumber})</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={stmtBusy || !features.canExportStatements}
+                    data-testid="button-download-monthly-pdf"
+                    onClick={async () => {
+                      setStmtBusy(true);
+                      try {
+                        const qs = new URLSearchParams({
+                          year: String(stmtYear),
+                          month: String(stmtMonth),
+                          ...(stmtAccountId !== "all" ? { accountId: stmtAccountId } : {}),
+                        });
+                        const res = await apiRequest("GET", `/api/statements/monthly-data?${qs.toString()}`);
+                        const data = await res.json();
+                        downloadMonthlyStatementPdf({
+                          statementPeriod: data.periodLabel,
+                          generatedAt: new Date().toISOString(),
+                          client: { name: data.clientName, email: data.clientEmail || user?.email || "" },
+                          accounts: (data.accounts || []).map((a: any) => ({
+                            id: a.id,
+                            accountNumber: a.accountNumber,
+                            accountType: a.label,
+                            displayName: a.label,
+                            currency: a.currency,
+                            balance: a.balance,
+                          })),
+                          transactions: data.transactions || [],
+                        });
+                        toast({ title: "Statement PDF ready" });
+                      } catch (err: any) {
+                        toast({ title: "Statement failed", description: err?.message, variant: "destructive" });
+                      } finally {
+                        setStmtBusy(false);
+                      }
+                    }}
+                    className="gap-1.5 text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Monthly Statement PDF
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={stmtBusy || !features.canExportStatements}
+                    data-testid="button-download-tax-pdf"
+                    onClick={async () => {
+                      setStmtBusy(true);
+                      try {
+                        const [taxRes, lotsRes] = await Promise.all([
+                          apiRequest("GET", `/api/statements/tax-summary?year=${stmtYear}`),
+                          apiRequest("GET", "/api/investments/tax-lots"),
+                        ]);
+                        const summary = await taxRes.json();
+                        const lots = (await lotsRes.json()) as TaxLotRecord[];
+                        const realizedLots: Array<{ symbol: string; soldShares: number; realizedPnl: number; method: string; soldAt: string; currency: string }> = [];
+                        for (const lot of lots) {
+                          for (const ev of lot.realizedEvents || []) {
+                            if (new Date(ev.soldAt).getUTCFullYear() === stmtYear) {
+                              realizedLots.push({
+                                symbol: lot.symbol,
+                                soldShares: Number(ev.soldShares),
+                                realizedPnl: Number(ev.realizedPnl),
+                                method: ev.method,
+                                soldAt: ev.soldAt,
+                                currency: lot.currency,
+                              });
+                            }
+                          }
+                        }
+                        downloadTaxSummaryPdf({
+                          taxYear: stmtYear,
+                          generatedAt: new Date().toISOString(),
+                          client: { name: summary.clientName, email: summary.clientEmail || user?.email || "" },
+                          totalInterestAndYield: Number(summary.fixedTermInterestIncome || 0),
+                          totalDividends: Number(summary.dividendIncome || 0),
+                          totalRealizedCapitalGain: Number(summary.realizedCapitalGains || 0),
+                          totalFeesPaid: Number(summary.advisoryAndMaintenanceFeesPaid || 0),
+                          currency: summary.displayCurrency || currency,
+                          realizedLots,
+                          dividends: [],
+                        });
+                        toast({ title: "Tax summary PDF ready" });
+                      } catch (err: any) {
+                        toast({ title: "Tax letter failed", description: err?.message, variant: "destructive" });
+                      } finally {
+                        setStmtBusy(false);
+                      }
+                    }}
+                    className="gap-1.5 text-xs"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Tax Summary PDF ({stmtYear})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={stmtBusy}
+                    onClick={async () => {
+                      setStmtBusy(true);
+                      try {
+                        await apiRequest("POST", "/api/statements/request-paper", {
+                          accountId: stmtAccountId !== "all" ? Number(stmtAccountId) : null,
+                          periodLabel: `${stmtYear}-${String(stmtMonth).padStart(2, "0")}`,
+                        });
+                        toast({ title: "Paper copy queued", description: "Added to Private Client postal fulfillment queue." });
+                      } catch (err: any) {
+                        toast({ title: "Request failed", description: err?.message, variant: "destructive" });
+                      } finally {
+                        setStmtBusy(false);
+                      }
+                    }}
+                    className="gap-1.5 text-xs"
+                  >
+                    <Mail className="h-3.5 w-3.5" /> Request Paper Mail Copy
+                  </Button>
+                </div>
+              </div>
+            </section>
+
+            {/* Beneficiaries (TOD / POD) */}
+            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+              <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                    {t("settings.beneficiaries", "Transfer-on-Death Beneficiaries (TOD / POD)")}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                    Designate primary or contingent estate beneficiaries and percentage allocations.
+                  </p>
+                </div>
+              </div>
+              <div className="p-5 sm:px-6 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <Input placeholder="Full legal name" value={benName} onChange={(e) => setBenName(e.target.value)} className="h-9 text-xs" data-testid="input-ben-name" />
+                  <Input placeholder="Relationship (e.g. Spouse)" value={benRel} onChange={(e) => setBenRel(e.target.value)} className="h-9 text-xs" data-testid="input-ben-rel" />
+                  <select value={benDesig} onChange={(e) => setBenDesig(e.target.value as "primary" | "contingent")} className="h-9 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-xs">
+                    <option value="primary">Primary</option>
+                    <option value="contingent">Contingent</option>
+                  </select>
+                  <div className="flex gap-2">
+                    <Input type="number" min={1} max={100} placeholder="%" value={benAlloc} onChange={(e) => setBenAlloc(e.target.value)} className="h-9 w-20 text-xs tabular-nums" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!benName.trim() || !benRel.trim() || createBeneficiaryMutation.isPending}
+                      onClick={() => createBeneficiaryMutation.mutate({ fullName: benName.trim(), relationship: benRel.trim(), designation: benDesig, allocationPercent: Number(benAlloc) || 100 })}
+                      data-testid="button-add-beneficiary"
+                      className="h-9 gap-1 text-xs bg-[var(--site-brand)] text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add
+                    </Button>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-border/50">
+                  {(beneficiariesQuery.data?.length ?? 0) === 0 ? (
+                    <p className="text-xs text-slate-500 py-2">No estate beneficiaries on file.</p>
+                  ) : beneficiariesQuery.data!.map((b) => (
+                    <div key={b.id} className="flex items-center justify-between py-2.5 text-xs">
+                      <div>
+                        <span className="font-semibold text-slate-900 dark:text-foreground">{b.fullName}</span>
+                        <span className="ml-2 text-slate-500">({b.relationship} · {b.designation} · {b.allocationPercent}%)</span>
+                        <span className="ml-2 uppercase text-[10px] font-medium px-1.5 py-0.5 rounded border border-slate-200">{b.verificationStatus}</span>
+                      </div>
+                      <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-slate-400 hover:text-destructive" onClick={() => deleteBeneficiaryMutation.mutate(b.id)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Authorized Read-Only Viewers */}
+            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+              <div className="border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                  {t("settings.authorizedViewers", "Authorized Viewers & Advisors")}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                  Grant read-only statement or tax reporting visibility to family members or CPAs.
+                </p>
+              </div>
+              <div className="p-5 sm:px-6 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <Input placeholder="Full name" value={viewerName} onChange={(e) => setViewerName(e.target.value)} className="h-9 text-xs" />
+                  <Input type="email" placeholder="Email address" value={viewerEmail} onChange={(e) => setViewerEmail(e.target.value)} className="h-9 text-xs" />
+                  <Input placeholder="Relationship (e.g. CPA)" value={viewerRel} onChange={(e) => setViewerRel(e.target.value)} className="h-9 text-xs" />
+                  <div className="flex gap-2">
+                    <select value={viewerScope} onChange={(e) => setViewerScope(e.target.value as any)} className="h-9 flex-1 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-2 text-xs">
+                      <option value="read_only_statements">Statements Only</option>
+                      <option value="tax_advisor">Tax Advisor</option>
+                      <option value="full_read_only">Full Read-Only</option>
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!viewerName.trim() || !viewerEmail.includes("@") || !viewerRel.trim() || createViewerMutation.isPending}
+                      onClick={() => createViewerMutation.mutate({ fullName: viewerName.trim(), email: viewerEmail.trim(), relationship: viewerRel.trim(), accessScope: viewerScope })}
+                      className="h-9 text-xs bg-[var(--site-brand)] text-white"
+                    >
+                      Grant
+                    </Button>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-border/50">
+                  {(viewersQuery.data?.length ?? 0) === 0 ? (
+                    <p className="text-xs text-slate-500 py-2">No authorized viewers configured.</p>
+                  ) : viewersQuery.data!.map((v) => (
+                    <div key={v.id} className="flex items-center justify-between py-2.5 text-xs">
+                      <div>
+                        <span className="font-semibold text-slate-900 dark:text-foreground">{v.fullName}</span>
+                        <span className="ml-2 text-slate-500">{v.email} · {v.relationship} · {v.accessScope.replace(/_/g, " ")}</span>
+                      </div>
+                      <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-slate-400 hover:text-destructive" onClick={() => deleteViewerMutation.mutate(v.id)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Encrypted Document Vault */}
+            <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+              <div className="border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                  {t("settings.documentVault", "Encrypted Document Vault")}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                  Archive certified custody letters, tax records, and institutional advisory files.
+                </p>
+              </div>
+              <div className="p-5 sm:px-6 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Input placeholder="Document title" value={docTitle} onChange={(e) => setDocTitle(e.target.value)} className="h-9 text-xs" />
+                  <select value={docCat} onChange={(e) => setDocCat(e.target.value as any)} className="h-9 rounded-md border border-slate-200 dark:border-border bg-white dark:bg-background px-3 text-xs">
+                    <option value="advisory">Advisory Note</option>
+                    <option value="statement">Statement</option>
+                    <option value="tax_letter">Tax Letter</option>
+                    <option value="wire_receipt">Wire Receipt</option>
+                    <option value="compliance">Compliance Filing</option>
+                  </select>
+                  <div className="flex gap-2">
+                    <Input placeholder="Summary note (optional)" value={docSummary} onChange={(e) => setDocSummary(e.target.value)} className="h-9 text-xs" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={docTitle.trim().length < 2 || createDocMutation.isPending}
+                      onClick={() => createDocMutation.mutate({ title: docTitle.trim(), category: docCat, summary: docSummary.trim() || undefined })}
+                      className="h-9 text-xs bg-[var(--site-brand)] text-white"
+                    >
+                      Save
+                    </Button>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-border/50">
+                  {(documentsQuery.data?.length ?? 0) === 0 ? (
+                    <p className="text-xs text-slate-500 py-2">No documents archived in your vault yet.</p>
+                  ) : documentsQuery.data!.map((d) => (
+                    <div key={d.id} className="flex items-center justify-between py-2.5 text-xs">
+                      <div>
+                        <span className="font-semibold text-slate-900 dark:text-foreground">{d.title}</span>
+                        <span className="ml-2 uppercase text-[10px] text-slate-500">{d.category.replace(/_/g, " ")}</span>
+                        {d.summary && <p className="text-[11px] text-slate-500 mt-0.5">{d.summary}</p>}
+                      </div>
+                      <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-slate-400 hover:text-destructive" onClick={() => deleteDocMutation.mutate(d.id)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
           </TabsContent>
 
           {/* ── 4. Dedicated Live Chat ─────────────────────────────────── */}
@@ -1423,6 +1923,94 @@ export default function SettingsPage({
                   >
                     {savePortalMutation.isPending ? "Saving…" : "Save display & session settings"}
                   </Button>
+                </div>
+              </section>
+
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                    <Languages className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                      {t("settings.language", "Portal Language")}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                      {t("settings.languageDesc", "Choose your preferred display language across your banking portal.")}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid gap-2.5 p-5 sm:grid-cols-4 sm:px-6">
+                  {SUPPORTED_LANGUAGES.map((lang: SupportedLanguage) => {
+                    const active = (bankingPrefs.preferredLanguage || language) === lang;
+                    return (
+                      <button
+                        key={lang}
+                        type="button"
+                        data-testid={`language-option-${lang}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setLanguage(lang);
+                          setBankingPrefs((v) => ({ ...v, preferredLanguage: lang }));
+                          setPortalSaved(false);
+                          setPortalError("");
+                        }}
+                        className={cn(
+                          "flex items-center justify-between rounded-md border px-3.5 py-2.5 text-xs font-semibold transition-colors",
+                          active
+                            ? "border-[var(--site-brand)] dark:border-primary bg-[var(--site-soft-tint)] dark:bg-primary/10 text-slate-900 dark:text-foreground"
+                            : "border-slate-200 dark:border-border hover:border-slate-300",
+                        )}
+                      >
+                        <span>{LANGUAGE_LABELS[lang]}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-[var(--site-brand)]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card shadow-xs overflow-hidden">
+                <div className="flex items-start gap-3 border-b border-slate-100 dark:border-border px-5 py-4 sm:px-6">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                    <Bell className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                      {t("settings.pushNotifications", "Browser Push Alerts & Installable App")}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-muted-foreground">
+                      Receive real-time wire approvals and security alerts on your device.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 p-5 sm:px-6">
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-slate-800 dark:text-foreground">
+                      {!webPush.supported
+                        ? "Web Push notifications are unavailable in this browser."
+                        : webPush.isSubscribed
+                          ? "Browser Push notifications are enabled on this device."
+                          : "Enable encrypted Web Push alerts for immediate security notices."}
+                    </p>
+                    {webPush.error && <p className="text-xs text-destructive">{webPush.error}</p>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {webPush.supported && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={webPush.isSubscribed ? "outline" : "default"}
+                        disabled={webPush.busy}
+                        onClick={() => (webPush.isSubscribed ? webPush.unsubscribe() : webPush.subscribe())}
+                        data-testid="button-toggle-web-push"
+                        className="text-xs"
+                      >
+                        {webPush.busy ? "Updating..." : webPush.isSubscribed ? "Disable Push Alerts" : "Enable Push Alerts"}
+                      </Button>
+                    )}
+                    <PWAInstallButton />
+                  </div>
                 </div>
               </section>
 

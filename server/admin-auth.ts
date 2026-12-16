@@ -1,6 +1,8 @@
 import type { Express, NextFunction, Request, Response, RequestHandler } from "express";
 import type { Pool } from "pg";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import QRCode from "qrcode";
+import { generateURI } from "otplib";
 import { z } from "zod";
 import {
   adminPasswordChangeSchema,
@@ -8,16 +10,33 @@ import {
   adminProfileUpdateSchema,
   DEFAULT_ADMIN_PREFERENCES,
   normalizeAdminPreferences,
+  STAFF_ROLES,
   type AdminPreferences,
+  type StaffRole,
 } from "@shared/admin-settings";
 import { hasDatabaseConfig } from "./db";
-import { comparePasswords, digest, hashPassword, SecurityError } from "./security/crypto";
+import {
+  comparePasswords,
+  decryptSecret,
+  diagnoseTotpSkew,
+  digest,
+  encryptSecret,
+  generateSecret,
+  hashPassword,
+  newRecoveryCodes,
+  normalizeTotpCodeCandidate,
+  recoveryDigest,
+  SecurityError,
+  verifyTotp,
+} from "./security/crypto";
 import { rateLimit, recordComplianceAudit } from "./security/store";
 
 export interface AdminStaffIdentity {
   id: number;
   username: string;
   displayName: string;
+  role: StaffRole;
+  twoFactorEnabled: boolean;
 }
 
 declare global {
@@ -34,8 +53,14 @@ type MemoryStaff = {
   username: string;
   displayName: string;
   passwordHash: string;
+  role: StaffRole;
   active: boolean;
   preferencesJson?: string | null;
+  twoFactorEnabled: boolean;
+  twoFactorSecretEnc?: string | null;
+  twoFactorTempSecretEnc?: string | null;
+  twoFactorTempExpiresAt?: Date | null;
+  twoFactorRecoveryHashes?: string[];
   createdByStaffId: number | null;
   createdAt: Date;
 };
@@ -50,6 +75,11 @@ type MemorySession = {
 };
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const STAFF_MFA_AAD_OFFSET = 10_000_000;
+
+function normalizeStaffRole(raw: unknown): StaffRole {
+  return STAFF_ROLES.includes(raw as StaffRole) ? (raw as StaffRole) : "super_admin";
+}
 
 function sessionRefFromDigest(tokenDigest: string): string {
   return digest(`admin-session-ref:${tokenDigest}`).slice(0, 16);
@@ -103,11 +133,26 @@ export function getConfiguredAdminPassword(): string | null {
   return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
 }
 
+export function requireAdminRole(...allowedRoles: StaffRole[]): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.adminStaff) {
+      return next(); // Configured ADMIN_PASSWORD legacy key retains full super_admin permissions
+    }
+    if (!allowedRoles.includes(req.adminStaff.role)) {
+      return void res.status(403).json({
+        message: `Access denied for role "${req.adminStaff.role}". Requires: ${allowedRoles.join(" or ")}.`,
+      });
+    }
+    next();
+  };
+}
+
 const staffCreateSchema = z.object({
   username: z.string().trim().min(3, "Username must be at least 3 characters").max(50)
     .regex(/^[a-zA-Z0-9._-]+$/, "Username may contain only letters, numbers, dots, underscores, and hyphens"),
   displayName: z.string().trim().min(2, "Display name must be at least 2 characters").max(100),
   password: z.string().min(10, "Password must be at least 10 characters").max(200),
+  role: z.enum(STAFF_ROLES).optional().default("super_admin"),
 }).strict();
 
 export async function initializeAdminTables(pool: Pool) {
@@ -118,12 +163,25 @@ export async function initializeAdminTables(pool: Pool) {
       username TEXT NOT NULL UNIQUE,
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'super_admin',
       active BOOLEAN NOT NULL DEFAULT TRUE,
       preferences_json TEXT,
+      two_factor_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      two_factor_secret_enc TEXT,
+      two_factor_temp_secret_enc TEXT,
+      two_factor_temp_expires_at TIMESTAMPTZ,
+      two_factor_recovery_hashes JSONB NOT NULL DEFAULT '[]'::jsonb,
       created_by_staff_id INTEGER REFERENCES staff_admins(id),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    ALTER TABLE staff_admins ADD COLUMN IF NOT EXISTS preferences_json TEXT;
+    ALTER TABLE staff_admins
+      ADD COLUMN IF NOT EXISTS preferences_json TEXT,
+      ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'super_admin',
+      ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS two_factor_secret_enc TEXT,
+      ADD COLUMN IF NOT EXISTS two_factor_temp_secret_enc TEXT,
+      ADD COLUMN IF NOT EXISTS two_factor_temp_expires_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS two_factor_recovery_hashes JSONB NOT NULL DEFAULT '[]'::jsonb;
     CREATE TABLE IF NOT EXISTS admin_sessions (
       token_digest TEXT PRIMARY KEY,
       staff_id INTEGER NOT NULL REFERENCES staff_admins(id) ON DELETE CASCADE,
@@ -216,20 +274,32 @@ async function findStaffByUsername(pool: Pool, username: string): Promise<Memory
   }
   const { rows } = await pool.query(
     `SELECT id, username, display_name AS "displayName", password_hash AS "passwordHash",
-       active, preferences_json AS "preferencesJson",
+       role, active, preferences_json AS "preferencesJson",
+       two_factor_enabled AS "twoFactorEnabled",
+       two_factor_secret_enc AS "twoFactorSecretEnc",
+       two_factor_temp_secret_enc AS "twoFactorTempSecretEnc",
+       two_factor_temp_expires_at AS "twoFactorTempExpiresAt",
+       two_factor_recovery_hashes AS "twoFactorRecoveryHashes",
        created_by_staff_id AS "createdByStaffId", created_at AS "createdAt"
      FROM staff_admins WHERE username = $1`,
     [norm],
   );
-  return rows[0] ?? null;
+  if (!rows[0]) return null;
+  return {
+    ...rows[0],
+    role: normalizeStaffRole(rows[0].role),
+    twoFactorEnabled: Boolean(rows[0].twoFactorEnabled),
+    twoFactorRecoveryHashes: Array.isArray(rows[0].twoFactorRecoveryHashes) ? rows[0].twoFactorRecoveryHashes : [],
+  };
 }
 
 async function createStaffRecord(
   pool: Pool,
-  input: { username: string; displayName: string; password: string; createdByStaffId: number | null },
+  input: { username: string; displayName: string; password: string; role?: StaffRole; createdByStaffId: number | null },
 ): Promise<AdminStaffIdentity> {
   const username = normalizeUsername(input.username);
   const passwordHash = await hashPassword(input.password);
+  const role = normalizeStaffRole(input.role);
   if (!hasDatabaseConfig) {
     if (memoryStaff.some(s => s.username === username)) {
       throw new Error("STAFF_EXISTS");
@@ -239,20 +309,29 @@ async function createStaffRecord(
       username,
       displayName: input.displayName.trim(),
       passwordHash,
+      role,
       active: true,
+      twoFactorEnabled: false,
+      twoFactorRecoveryHashes: [],
       createdByStaffId: input.createdByStaffId,
       createdAt: new Date(),
     };
     memoryStaff.push(staff);
-    return { id: staff.id, username: staff.username, displayName: staff.displayName };
+    return { id: staff.id, username: staff.username, displayName: staff.displayName, role: staff.role, twoFactorEnabled: false };
   }
   const { rows } = await pool.query(
-    `INSERT INTO staff_admins (username, display_name, password_hash, created_by_staff_id)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id, username, display_name AS "displayName"`,
-    [username, input.displayName.trim(), passwordHash, input.createdByStaffId],
+    `INSERT INTO staff_admins (username, display_name, password_hash, role, created_by_staff_id)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id, username, display_name AS "displayName", role, two_factor_enabled AS "twoFactorEnabled"`,
+    [username, input.displayName.trim(), passwordHash, role, input.createdByStaffId],
   );
-  return rows[0];
+  return {
+    id: rows[0].id,
+    username: rows[0].username,
+    displayName: rows[0].displayName,
+    role: normalizeStaffRole(rows[0].role),
+    twoFactorEnabled: Boolean(rows[0].twoFactorEnabled),
+  };
 }
 
 async function issueSessionToken(pool: Pool, staffId: number, req?: Request): Promise<string> {
@@ -271,9 +350,7 @@ async function issueSessionToken(pool: Pool, staffId: number, req?: Request): Pr
     });
     return token;
   }
-  await pool.query(
-    `DELETE FROM admin_sessions WHERE expires_at < NOW()`,
-  );
+  await pool.query(`DELETE FROM admin_sessions WHERE expires_at < NOW()`);
   await pool.query(
     `INSERT INTO admin_sessions (token_digest, staff_id, expires_at, user_agent, ip_address)
      VALUES ($1, $2, $3, $4, $5)`,
@@ -294,12 +371,19 @@ async function resolveSessionToken(pool: Pool, token: string): Promise<{ staff: 
     const staff = memoryStaff.find(s => s.id === sess.staffId && s.active);
     if (!staff) return null;
     return {
-      staff: { id: staff.id, username: staff.username, displayName: staff.displayName },
+      staff: {
+        id: staff.id,
+        username: staff.username,
+        displayName: staff.displayName,
+        role: normalizeStaffRole(staff.role),
+        twoFactorEnabled: Boolean(staff.twoFactorEnabled),
+      },
       tokenDigest,
     };
   }
   const { rows } = await pool.query(
-    `SELECT s.id, s.username, s.display_name AS "displayName", sess.expires_at AS "expiresAt"
+    `SELECT s.id, s.username, s.display_name AS "displayName", s.role,
+       s.two_factor_enabled AS "twoFactorEnabled", sess.expires_at AS "expiresAt"
      FROM admin_sessions sess
      JOIN staff_admins s ON s.id = sess.staff_id
      WHERE sess.token_digest = $1 AND sess.expires_at > NOW() AND s.active = TRUE`,
@@ -307,7 +391,13 @@ async function resolveSessionToken(pool: Pool, token: string): Promise<{ staff: 
   );
   if (!rows[0]) return null;
   return {
-    staff: { id: rows[0].id, username: rows[0].username, displayName: rows[0].displayName },
+    staff: {
+      id: rows[0].id,
+      username: rows[0].username,
+      displayName: rows[0].displayName,
+      role: normalizeStaffRole(rows[0].role),
+      twoFactorEnabled: Boolean(rows[0].twoFactorEnabled),
+    },
     tokenDigest,
   };
 }
@@ -329,11 +419,28 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
       const { bearer, headerKey } = extractAdminCredential(req);
       const tokenCandidate = bearer || headerKey;
 
+      const checkAuditorWriteBlock = (staff: AdminStaffIdentity | null) => {
+        if (
+          staff &&
+          staff.role === "read_only_auditor" &&
+          req.method !== "GET" &&
+          req.method !== "HEAD" &&
+          !req.path.startsWith("/api/admin/logout") &&
+          !req.path.startsWith("/api/admin/me")
+        ) {
+          return res.status(403).json({
+            message: "Read-only auditor role cannot execute write, approval, or mutation operations.",
+          });
+        }
+        return null;
+      };
+
       if (tokenCandidate) {
         const resolved = await resolveSessionToken(pool, tokenCandidate);
         if (resolved) {
           req.adminStaff = resolved.staff;
           req.adminTokenDigest = resolved.tokenDigest;
+          if (checkAuditorWriteBlock(resolved.staff)) return;
           return next();
         }
       }
@@ -396,12 +503,12 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           message: "Bootstrap is disabled when ADMIN_PASSWORD is configured. Sign in with your Admin Key to create staff accounts.",
         });
       }
-      const parsed = staffCreateSchema.parse(req.body);
+      const parsed = staffCreateSchema.parse({ ...(req.body || {}), role: "super_admin" });
       if (!hasDatabaseConfig) {
         if (memoryStaff.length > 0) {
           return void res.status(409).json({ message: "Initial administrator has already been configured." });
         }
-        const staff = await createStaffRecord(pool, { ...parsed, createdByStaffId: null });
+        const staff = await createStaffRecord(pool, { ...parsed, role: "super_admin", createdByStaffId: null });
         const token = await issueSessionToken(pool, staff.id, req);
         await recordComplianceAudit({
           req,
@@ -426,13 +533,17 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         }
         const passwordHash = await hashPassword(parsed.password);
         const { rows } = await client.query(
-          `INSERT INTO staff_admins (username, display_name, password_hash, created_by_staff_id)
-           VALUES ($1, $2, $3, NULL)
-           RETURNING id, username, display_name AS "displayName"`,
+          `INSERT INTO staff_admins (username, display_name, password_hash, role, created_by_staff_id)
+           VALUES ($1, $2, $3, 'super_admin', NULL)
+           RETURNING id, username, display_name AS "displayName", role, two_factor_enabled AS "twoFactorEnabled"`,
           [normalizeUsername(parsed.username), parsed.displayName.trim(), passwordHash],
         );
         await client.query("COMMIT");
-        const staff: AdminStaffIdentity = rows[0];
+        const staff: AdminStaffIdentity = {
+          ...rows[0],
+          role: normalizeStaffRole(rows[0].role),
+          twoFactorEnabled: Boolean(rows[0].twoFactorEnabled),
+        };
         const token = await issueSessionToken(pool, staff.id, req);
         await recordComplianceAudit({
           req,
@@ -461,11 +572,15 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
     }
   });
 
-  // Sign in (individual staff username + password, or configured ADMIN_PASSWORD for legacy callers)
+  // Sign in (individual staff username + password [+ TOTP if 2FA enabled], or configured ADMIN_PASSWORD for legacy callers)
   app.post("/api/admin/verify", async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store");
-      const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
+      const { username, password, totpCode } = (req.body ?? {}) as {
+        username?: string;
+        password?: string;
+        totpCode?: string;
+      };
       const { ipAddress } = requestSessionMeta(req);
       const clientBucket = ipAddress || "unknown";
       try {
@@ -526,6 +641,72 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           });
           return void res.status(401).json({ message: "Invalid staff credentials" });
         }
+
+        if (staff.twoFactorEnabled) {
+          const rawCandidate = typeof totpCode === "string" ? totpCode.trim() : "";
+          if (!rawCandidate) {
+            return void res.status(202).json({
+              ok: false,
+              mfaRequired: true,
+              serverTime: new Date().toISOString(),
+              totpToleranceSeconds: 60,
+              message: "Enter the 6-digit authenticator code or recovery code for this staff account.",
+            });
+          }
+          const normalizedTotp = normalizeTotpCodeCandidate(rawCandidate);
+          let mfaVerified = false;
+          if (/^\d{6}$/.test(normalizedTotp) && staff.twoFactorSecretEnc) {
+            const secret = decryptSecret(staff.twoFactorSecretEnc, STAFF_MFA_AAD_OFFSET + staff.id);
+            const nowEpoch = Math.floor(Date.now() / 1000);
+            const step = await verifyTotp(secret, normalizedTotp, -1, nowEpoch, 60);
+            if (step !== null) {
+              mfaVerified = true;
+            } else {
+              const skew = await diagnoseTotpSkew(secret, normalizedTotp, nowEpoch);
+              if (skew.matched) {
+                const absSeconds = Math.abs(skew.offsetSeconds);
+                const duration = absSeconds >= 120
+                  ? `about ${Math.round(absSeconds / 60)} minutes`
+                  : `about ${absSeconds} seconds`;
+                const direction = skew.offsetSeconds > 0 ? "ahead of" : "behind";
+                return void res.status(401).json({
+                  message: `Authenticator clock is ${duration} ${direction} server time. Sync device clock to Automatic and retry.`,
+                });
+              }
+            }
+          } else if (rawCandidate.replace(/-/g, "").length >= 16) {
+            const recHash = recoveryDigest(STAFF_MFA_AAD_OFFSET + staff.id, rawCandidate);
+            const hashes = Array.isArray(staff.twoFactorRecoveryHashes) ? staff.twoFactorRecoveryHashes : [];
+            const idx = hashes.indexOf(recHash);
+            if (idx !== -1) {
+              mfaVerified = true;
+              const remaining = hashes.filter((_, i) => i !== idx);
+              if (!hasDatabaseConfig) {
+                staff.twoFactorRecoveryHashes = remaining;
+              } else {
+                await pool.query(
+                  `UPDATE staff_admins SET two_factor_recovery_hashes = $2::jsonb WHERE id = $1`,
+                  [staff.id, JSON.stringify(remaining)],
+                );
+              }
+            }
+          }
+
+          if (!mfaVerified) {
+            await recordComplianceAudit({
+              req,
+              category: "mfa",
+              action: "admin_mfa_failed",
+              outcome: "failed",
+              severity: "critical",
+              actorType: "admin",
+              actorId: String(staff.id),
+              actorLabel: `${staff.displayName} (@${staff.username})`,
+            });
+            return void res.status(401).json({ message: "Invalid staff two-factor authentication or recovery code." });
+          }
+        }
+
         const token = await issueSessionToken(pool, staff.id, req);
         await recordComplianceAudit({
           req,
@@ -536,12 +717,18 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
           actorType: "admin",
           actorId: String(staff.id),
           actorLabel: `${staff.displayName} (@${staff.username})`,
-          metadata: { mode: "staff" },
+          metadata: { mode: "staff", role: staff.role, mfaVerified: Boolean(staff.twoFactorEnabled) },
         });
         return void res.json({
           ok: true,
           token,
-          staff: { id: staff.id, username: staff.username, displayName: staff.displayName },
+          staff: {
+            id: staff.id,
+            username: staff.username,
+            displayName: staff.displayName,
+            role: staff.role,
+            twoFactorEnabled: staff.twoFactorEnabled,
+          },
           preferences: parseStaffPreferences(staff.preferencesJson),
           legacyKeyMode: false,
         });
@@ -583,7 +770,10 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         metadata: { mode: "legacy_key" },
       });
       return void res.json({ ok: true, staff: null, legacyKeyMode: true });
-    } catch (error) {
+    } catch (error: any) {
+      if (error instanceof SecurityError) {
+        return void res.status(error.status).json({ message: error.message });
+      }
       console.error("[admin-auth] Login error:", error);
       res.status(500).json({ message: "Sign in failed" });
     }
@@ -596,27 +786,33 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         staff: null,
         preferences: DEFAULT_ADMIN_PREFERENCES,
         legacyKeyMode: true,
+        recoveryCodesRemaining: 0,
       });
     }
     let preferences = { ...DEFAULT_ADMIN_PREFERENCES };
     let createdAt: string | null = null;
+    let recoveryCodesRemaining = 0;
     if (!hasDatabaseConfig) {
       const mem = memoryStaff.find(s => s.id === req.adminStaff?.id);
       preferences = parseStaffPreferences(mem?.preferencesJson);
       createdAt = mem?.createdAt ? mem.createdAt.toISOString() : null;
+      recoveryCodesRemaining = mem?.twoFactorRecoveryHashes?.length ?? 0;
     } else {
       const { rows } = await pool.query(
-        `SELECT preferences_json AS "preferencesJson", created_at AS "createdAt"
+        `SELECT preferences_json AS "preferencesJson", created_at AS "createdAt",
+                two_factor_recovery_hashes AS "recoveryHashes"
          FROM staff_admins WHERE id = $1`,
         [req.adminStaff.id],
       );
       preferences = parseStaffPreferences(rows[0]?.preferencesJson);
       createdAt = rows[0]?.createdAt ? new Date(rows[0].createdAt).toISOString() : null;
+      recoveryCodesRemaining = Array.isArray(rows[0]?.recoveryHashes) ? rows[0].recoveryHashes.length : 0;
     }
     res.json({
       staff: req.adminStaff,
       createdAt,
       preferences,
+      recoveryCodesRemaining,
       legacyKeyMode: false,
     });
   });
@@ -632,14 +828,26 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         const mem = memoryStaff.find(s => s.id === staffId);
         if (!mem) return void res.status(404).json({ message: "Staff administrator not found" });
         mem.displayName = parsed.displayName;
-        updated = { id: mem.id, username: mem.username, displayName: mem.displayName };
+        updated = {
+          id: mem.id,
+          username: mem.username,
+          displayName: mem.displayName,
+          role: mem.role,
+          twoFactorEnabled: mem.twoFactorEnabled,
+        };
       } else {
         const { rows } = await pool.query(
           `UPDATE staff_admins SET display_name = $2 WHERE id = $1
-           RETURNING id, username, display_name AS "displayName"`,
+           RETURNING id, username, display_name AS "displayName", role, two_factor_enabled AS "twoFactorEnabled"`,
           [staffId, parsed.displayName],
         );
-        updated = rows[0] ?? null;
+        if (rows[0]) {
+          updated = {
+            ...rows[0],
+            role: normalizeStaffRole(rows[0].role),
+            twoFactorEnabled: Boolean(rows[0].twoFactorEnabled),
+          };
+        }
       }
 
       if (!updated) return void res.status(404).json({ message: "Staff administrator not found" });
@@ -719,6 +927,199 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         return void res.status(400).json({ message: error.issues[0]?.message || "Invalid password request" });
       }
       res.status(500).json({ message: "Failed to change administrator password" });
+    }
+  });
+
+  // ─── Staff Administrator TOTP 2FA Routes ──────────────────────────────────────
+  app.post("/api/admin/me/two-factor/setup", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const { currentPassword } = z.object({ currentPassword: z.string().min(1).max(200) }).strict().parse(req.body);
+      const staffId = req.adminStaff!.id;
+      await rateLimit(`admin-2fa-setup:${staffId}`, 15);
+
+      const staffRow = await findStaffByUsername(pool, req.adminStaff!.username);
+      if (!staffRow) return void res.status(404).json({ message: "Staff administrator not found" });
+      if (staffRow.twoFactorEnabled) return void res.status(409).json({ message: "Two-factor authentication is already enabled." });
+      const validPw = await comparePasswords(currentPassword, staffRow.passwordHash);
+      if (!validPw) return void res.status(401).json({ message: "Current password is incorrect." });
+
+      const secret = generateSecret();
+      const encrypted = encryptSecret(secret, STAFF_MFA_AAD_OFFSET + staffId);
+      const uri = generateURI({
+        secret,
+        issuer: "Veritas Wealth Admin",
+        label: `@${staffRow.username}`,
+      });
+      const qrCodeDataUrl = await QRCode.toDataURL(uri);
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+      if (!hasDatabaseConfig) {
+        const mem = memoryStaff.find(s => s.id === staffId);
+        if (mem) {
+          mem.twoFactorTempSecretEnc = encrypted;
+          mem.twoFactorTempExpiresAt = expiresAt;
+        }
+      } else {
+        await pool.query(
+          `UPDATE staff_admins
+           SET two_factor_temp_secret_enc = $2, two_factor_temp_expires_at = $3
+           WHERE id = $1`,
+          [staffId, encrypted, expiresAt],
+        );
+      }
+
+      await recordComplianceAudit({
+        req,
+        category: "mfa",
+        action: "admin_2fa_setup_started",
+        actorType: "admin",
+        actorId: String(staffId),
+        actorLabel: `${req.adminStaff!.displayName} (@${req.adminStaff!.username})`,
+      });
+      res.json({
+        secret,
+        qrCodeDataUrl,
+        expiresAt: expiresAt.toISOString(),
+        serverTime: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      if (error instanceof SecurityError) return void res.status(error.status).json({ message: error.message });
+      if (error instanceof z.ZodError) return void res.status(400).json({ message: error.issues[0]?.message || "Current password required" });
+      res.status(500).json({ message: "Failed to initiate staff 2FA setup" });
+    }
+  });
+
+  app.post("/api/admin/me/two-factor/confirm", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const { code: rawCode } = z.object({
+        code: z.string().trim().max(32).refine((val) => /^\d{6}$/.test(normalizeTotpCodeCandidate(val)), "Enter the 6-digit authenticator code."),
+      }).strict().parse(req.body);
+      const code = normalizeTotpCodeCandidate(rawCode);
+      const staffId = req.adminStaff!.id;
+      const staffRow = await findStaffByUsername(pool, req.adminStaff!.username);
+      if (!staffRow) return void res.status(404).json({ message: "Staff administrator not found" });
+      if (staffRow.twoFactorEnabled || !staffRow.twoFactorTempSecretEnc || !staffRow.twoFactorTempExpiresAt ||
+          new Date(staffRow.twoFactorTempExpiresAt).getTime() <= Date.now()) {
+        return void res.status(400).json({ message: "2FA setup session has expired. Start enrollment again." });
+      }
+
+      const secret = decryptSecret(staffRow.twoFactorTempSecretEnc, STAFF_MFA_AAD_OFFSET + staffId);
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const step = await verifyTotp(secret, code, -1, nowEpoch, 60);
+      if (step === null) {
+        const skew = await diagnoseTotpSkew(secret, code, nowEpoch);
+        if (skew.matched) {
+          const absSeconds = Math.abs(skew.offsetSeconds);
+          const duration = absSeconds >= 120 ? `about ${Math.round(absSeconds / 60)} minutes` : `about ${absSeconds} seconds`;
+          const direction = skew.offsetSeconds > 0 ? "ahead of" : "behind";
+          return void res.status(400).json({
+            message: `That code matches your key, but your authenticator clock is ${duration} ${direction} server time.`,
+          });
+        }
+        return void res.status(400).json({ message: "The verification code did not match. Enter the latest 6-digit code." });
+      }
+
+      const recoveryCodes = newRecoveryCodes();
+      const recoveryHashes = recoveryCodes.map(c => recoveryDigest(STAFF_MFA_AAD_OFFSET + staffId, c));
+
+      if (!hasDatabaseConfig) {
+        const mem = memoryStaff.find(s => s.id === staffId);
+        if (mem) {
+          mem.twoFactorEnabled = true;
+          mem.twoFactorSecretEnc = staffRow.twoFactorTempSecretEnc;
+          mem.twoFactorTempSecretEnc = null;
+          mem.twoFactorTempExpiresAt = null;
+          mem.twoFactorRecoveryHashes = recoveryHashes;
+        }
+      } else {
+        await pool.query(
+          `UPDATE staff_admins
+           SET two_factor_enabled = TRUE,
+               two_factor_secret_enc = two_factor_temp_secret_enc,
+               two_factor_temp_secret_enc = NULL,
+               two_factor_temp_expires_at = NULL,
+               two_factor_recovery_hashes = $2::jsonb
+           WHERE id = $1`,
+          [staffId, JSON.stringify(recoveryHashes)],
+        );
+      }
+
+      await recordComplianceAudit({
+        req,
+        category: "mfa",
+        action: "admin_2fa_enabled",
+        severity: "warning",
+        actorType: "admin",
+        actorId: String(staffId),
+        actorLabel: `${req.adminStaff!.displayName} (@${req.adminStaff!.username})`,
+      });
+      res.json({ ok: true, twoFactorEnabled: true, recoveryCodes });
+    } catch (error: any) {
+      if (error instanceof SecurityError) return void res.status(error.status).json({ message: error.message });
+      if (error instanceof z.ZodError) return void res.status(400).json({ message: error.issues[0]?.message || "Invalid code" });
+      res.status(500).json({ message: "Failed to confirm staff 2FA enrollment" });
+    }
+  });
+
+  app.post("/api/admin/me/two-factor/disable", requireIdentifiedStaff, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const { currentPassword, totpCode } = z.object({
+        currentPassword: z.string().min(1).max(200),
+        totpCode: z.string().trim().min(6).max(32),
+      }).strict().parse(req.body);
+      const staffId = req.adminStaff!.id;
+      const staffRow = await findStaffByUsername(pool, req.adminStaff!.username);
+      if (!staffRow || !staffRow.twoFactorEnabled || !staffRow.twoFactorSecretEnc) {
+        return void res.status(400).json({ message: "Two-factor authentication is not enabled." });
+      }
+      if (!await comparePasswords(currentPassword, staffRow.passwordHash)) {
+        return void res.status(401).json({ message: "Current password is incorrect." });
+      }
+      const normCode = normalizeTotpCodeCandidate(totpCode);
+      const secret = decryptSecret(staffRow.twoFactorSecretEnc, STAFF_MFA_AAD_OFFSET + staffId);
+      const step = /^\d{6}$/.test(normCode) ? await verifyTotp(secret, normCode, -1, Math.floor(Date.now() / 1000), 60) : null;
+      const isRecovery = !step && (staffRow.twoFactorRecoveryHashes ?? []).includes(recoveryDigest(STAFF_MFA_AAD_OFFSET + staffId, totpCode));
+      if (step === null && !isRecovery) {
+        return void res.status(401).json({ message: "Invalid authenticator or recovery code." });
+      }
+
+      if (!hasDatabaseConfig) {
+        const mem = memoryStaff.find(s => s.id === staffId);
+        if (mem) {
+          mem.twoFactorEnabled = false;
+          mem.twoFactorSecretEnc = null;
+          mem.twoFactorRecoveryHashes = [];
+        }
+      } else {
+        await pool.query(
+          `UPDATE staff_admins
+           SET two_factor_enabled = FALSE,
+               two_factor_secret_enc = NULL,
+               two_factor_temp_secret_enc = NULL,
+               two_factor_temp_expires_at = NULL,
+               two_factor_recovery_hashes = '[]'::jsonb
+           WHERE id = $1`,
+          [staffId],
+        );
+      }
+
+      await recordComplianceAudit({
+        req,
+        category: "mfa",
+        action: "admin_2fa_disabled",
+        severity: "warning",
+        actorType: "admin",
+        actorId: String(staffId),
+        actorLabel: `${req.adminStaff!.displayName} (@${req.adminStaff!.username})`,
+      });
+      res.json({ ok: true, twoFactorEnabled: false });
+    } catch (error: any) {
+      if (error instanceof SecurityError) return void res.status(error.status).json({ message: error.message });
+      if (error instanceof z.ZodError) return void res.status(400).json({ message: error.issues[0]?.message || "Password and 2FA code required" });
+      res.status(500).json({ message: "Failed to disable staff 2FA" });
     }
   });
 
@@ -904,21 +1305,32 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
       res.setHeader("Cache-Control", "no-store");
       if (!hasDatabaseConfig) {
         return void res.json(
-          memoryStaff.map(({ passwordHash: _p, ...rest }) => rest),
+          memoryStaff.map(({
+            passwordHash: _p,
+            twoFactorSecretEnc: _s,
+            twoFactorTempSecretEnc: _ts,
+            twoFactorRecoveryHashes: _rh,
+            ...rest
+          }) => rest),
         );
       }
       const { rows } = await pool.query(
-        `SELECT id, username, display_name AS "displayName", active,
+        `SELECT id, username, display_name AS "displayName", role, active,
+           two_factor_enabled AS "twoFactorEnabled",
            created_by_staff_id AS "createdByStaffId", created_at AS "createdAt"
          FROM staff_admins ORDER BY id ASC`,
       );
-      res.json(rows);
+      res.json(rows.map((r: any) => ({
+        ...r,
+        role: normalizeStaffRole(r.role),
+        twoFactorEnabled: Boolean(r.twoFactorEnabled),
+      })));
     } catch {
       res.status(500).json({ message: "Failed to load staff administrators" });
     }
   });
 
-  app.post("/api/admin/staff", requireAdmin, async (req, res) => {
+  app.post("/api/admin/staff", requireAdmin, requireAdminRole("super_admin"), async (req, res) => {
     try {
       // Require either an identified staff admin OR configured ADMIN_PASSWORD (never anonymous)
       if (!req.adminStaff && !getConfiguredAdminPassword()) {
@@ -933,6 +1345,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         username: parsed.username,
         displayName: parsed.displayName,
         password: parsed.password,
+        role: parsed.role,
         createdByStaffId: req.adminStaff?.id ?? null,
       });
       await recordComplianceAudit({
@@ -943,7 +1356,7 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         actorType: "admin",
         actorId: req.adminStaff ? String(req.adminStaff.id) : null,
         actorLabel: req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Admin Key",
-        metadata: { createdStaffId: created.id, createdUsername: created.username },
+        metadata: { createdStaffId: created.id, createdUsername: created.username, role: created.role },
       });
       res.status(201).json(created);
     } catch (error: any) {
@@ -957,42 +1370,56 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
     }
   });
 
-  app.patch("/api/admin/staff/:id", requireAdmin, async (req, res) => {
+  app.patch("/api/admin/staff/:id", requireAdmin, requireAdminRole("super_admin"), async (req, res) => {
     try {
       if (!req.adminStaff && !getConfiguredAdminPassword()) {
         return void res.status(403).json({ message: "Administrator authorization required" });
       }
       const id = z.coerce.number().int().positive().parse(req.params.id);
-      const { active } = z.object({ active: z.boolean() }).strict().parse(req.body);
-      if (req.adminStaff && id === req.adminStaff.id && !active) {
+      const parsed = z.object({
+        active: z.boolean().optional(),
+        role: z.enum(STAFF_ROLES).optional(),
+      }).strict().refine(v => v.active !== undefined || v.role !== undefined, "Provide active or role to update").parse(req.body);
+
+      if (req.adminStaff && id === req.adminStaff.id && parsed.active === false) {
         return void res.status(400).json({ message: "You cannot deactivate your own active administrator account." });
       }
       if (!hasDatabaseConfig) {
         const staff = memoryStaff.find(s => s.id === id);
         if (!staff) return void res.status(404).json({ message: "Staff administrator not found" });
-        staff.active = active;
-        return void res.json({ id: staff.id, username: staff.username, displayName: staff.displayName, active: staff.active });
+        if (parsed.active !== undefined) staff.active = parsed.active;
+        if (parsed.role !== undefined) staff.role = parsed.role;
+        return void res.json({
+          id: staff.id,
+          username: staff.username,
+          displayName: staff.displayName,
+          active: staff.active,
+          role: staff.role,
+        });
       }
       const { rows } = await pool.query(
-        `UPDATE staff_admins SET active = $2 WHERE id = $1
-         RETURNING id, username, display_name AS "displayName", active`,
-        [id, active],
+        `UPDATE staff_admins
+         SET active = COALESCE($2, active),
+             role = COALESCE($3, role)
+         WHERE id = $1
+         RETURNING id, username, display_name AS "displayName", active, role`,
+        [id, parsed.active ?? null, parsed.role ?? null],
       );
       if (!rows[0]) return void res.status(404).json({ message: "Staff administrator not found" });
-      if (!active) {
+      if (parsed.active === false) {
         await pool.query(`DELETE FROM admin_sessions WHERE staff_id = $1`, [id]);
       }
       await recordComplianceAudit({
         req,
         category: "admin_action",
-        action: active ? "admin_staff_reactivated" : "admin_staff_deactivated",
+        action: parsed.active === false ? "admin_staff_deactivated" : "admin_staff_updated",
         severity: "warning",
         actorType: "admin",
         actorId: req.adminStaff ? String(req.adminStaff.id) : null,
         actorLabel: req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Admin Key",
-        metadata: { targetStaffId: id, targetUsername: rows[0].username, active },
+        metadata: { targetStaffId: id, targetUsername: rows[0].username, active: rows[0].active, role: rows[0].role },
       });
-      res.json(rows[0]);
+      res.json({ ...rows[0], role: normalizeStaffRole(rows[0].role) });
     } catch (error: any) {
       if (error instanceof z.ZodError) {
         return void res.status(400).json({ message: error.issues[0]?.message || "Invalid request" });
@@ -1001,7 +1428,94 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
     }
   });
 
-  app.delete("/api/admin/staff/:id", requireAdmin, async (req, res) => {
+  app.post("/api/admin/staff/:id/reset-password", requireAdmin, requireAdminRole("super_admin"), async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const { newPassword } = z.object({
+        newPassword: z.string().min(10, "Password must be at least 10 characters").max(200),
+      }).strict().parse(req.body);
+      const nextHash = await hashPassword(newPassword);
+
+      if (!hasDatabaseConfig) {
+        const staff = memoryStaff.find(s => s.id === id);
+        if (!staff) return void res.status(404).json({ message: "Staff administrator not found" });
+        staff.passwordHash = nextHash;
+        for (const [k, s] of memorySessions.entries()) {
+          if (s.staffId === id) memorySessions.delete(k);
+        }
+      } else {
+        const { rows } = await pool.query(
+          `UPDATE staff_admins SET password_hash = $2 WHERE id = $1 RETURNING id, username`,
+          [id, nextHash],
+        );
+        if (!rows[0]) return void res.status(404).json({ message: "Staff administrator not found" });
+        await pool.query(`DELETE FROM admin_sessions WHERE staff_id = $1`, [id]);
+      }
+
+      await recordComplianceAudit({
+        req,
+        category: "admin_action",
+        action: "admin_staff_password_reset",
+        severity: "warning",
+        actorType: "admin",
+        actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+        actorLabel: req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Admin Key",
+        metadata: { targetStaffId: id },
+      });
+      res.json({ ok: true });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return void res.status(400).json({ message: error.issues[0]?.message || "Invalid password reset request" });
+      }
+      res.status(500).json({ message: "Failed to reset staff password" });
+    }
+  });
+
+  app.post("/api/admin/staff/:id/reset-2fa", requireAdmin, requireAdminRole("super_admin"), async (req, res) => {
+    try {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      if (!hasDatabaseConfig) {
+        const staff = memoryStaff.find(s => s.id === id);
+        if (!staff) return void res.status(404).json({ message: "Staff administrator not found" });
+        staff.twoFactorEnabled = false;
+        staff.twoFactorSecretEnc = null;
+        staff.twoFactorTempSecretEnc = null;
+        staff.twoFactorTempExpiresAt = null;
+        staff.twoFactorRecoveryHashes = [];
+      } else {
+        const { rows } = await pool.query(
+          `UPDATE staff_admins
+           SET two_factor_enabled = FALSE,
+               two_factor_secret_enc = NULL,
+               two_factor_temp_secret_enc = NULL,
+               two_factor_temp_expires_at = NULL,
+               two_factor_recovery_hashes = '[]'::jsonb
+           WHERE id = $1
+           RETURNING id, username`,
+          [id],
+        );
+        if (!rows[0]) return void res.status(404).json({ message: "Staff administrator not found" });
+      }
+      await recordComplianceAudit({
+        req,
+        category: "mfa",
+        action: "admin_staff_2fa_reset",
+        severity: "warning",
+        actorType: "admin",
+        actorId: req.adminStaff ? String(req.adminStaff.id) : null,
+        actorLabel: req.adminStaff ? `${req.adminStaff.displayName} (@${req.adminStaff.username})` : "Admin Key",
+        metadata: { targetStaffId: id },
+      });
+      res.json({ ok: true });
+    } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return void res.status(400).json({ message: error.issues[0]?.message || "Invalid staff ID" });
+      }
+      res.status(500).json({ message: "Failed to reset staff 2FA" });
+    }
+  });
+
+  app.delete("/api/admin/staff/:id", requireAdmin, requireAdminRole("super_admin"), async (req, res) => {
     try {
       if (!req.adminStaff && !getConfiguredAdminPassword()) {
         return void res.status(403).json({ message: "Administrator authorization required" });

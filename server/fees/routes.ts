@@ -135,6 +135,14 @@ export async function registerFeeRoutes(
     await requireFeeStatementsAccess(req.user.id);
     return service.managementState(positiveId.parse(req.params.id), "ended", req.user.id);
   }));
+  app.post("/api/fees/pay", feeClient, endpoint(async (req) => {
+    await requireFeeStatementsAccess(req.user.id);
+    const { accountId, assessmentId } = z.object({
+      accountId: positiveId,
+      assessmentId: positiveId.optional(),
+    }).strict().parse(req.body);
+    return service.payUnpaidFees(req.user.id, accountId, assessmentId);
+  }));
 
   if (options?.enableAutoEnforcement && hasDatabaseConfig) {
     try {

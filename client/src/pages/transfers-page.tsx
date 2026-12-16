@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import {
   ArrowLeftRight,
   Building2,
+  CalendarClock,
   CheckCircle2,
   Clock,
   FileCheck2,
@@ -11,8 +12,11 @@ import {
   Landmark,
   Loader2,
   Lock,
+  Pause,
+  Play,
   Plus,
   Send,
+  ShieldCheck,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -32,6 +36,7 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { FundsAccessNotice } from "@/components/fees/funds-access-notice";
 import { InstitutionalTransferModal } from "@/components/institutional-transfer-modal";
 import { AddressLookupInput } from "@/components/address-lookup";
+import { TransactionDetailModal, type TransactionDetailItem } from "@/components/transaction-detail-modal";
 import { currencyToDefaultCountryIso } from "@shared/address-lookup";
 import { useAuth } from "@/hooks/use-auth";
 import {
@@ -47,6 +52,7 @@ import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { useActiveLiquidation } from "@/hooks/use-liquidation-status";
 import { useToast } from "@/hooks/use-toast";
+import { apiRequest } from "@/lib/queryClient";
 import { accountLabel, maskAccountNumber, transactionDate } from "@shared/account-display";
 import {
   BALANCE_CURRENCIES,
@@ -60,8 +66,9 @@ import {
 import { destinationCountryName } from "@shared/institutional-destination";
 import { formatOnboardingLabel, ONBOARDING_COUNTRIES } from "@shared/onboarding-options";
 import { formatBankingAmountOnBlur, getBeneficiaryFieldHints, validateBeneficiaryDetails, validateEntityName, validatePositiveAmount } from "@shared/banking-validation";
+import type { StandingFrequency, StandingOrderRecord } from "@shared/wealth-automation";
 
-type TransferTab = "wire" | "deposit" | "internal" | "institutional";
+type TransferTab = "wire" | "deposit" | "internal" | "standing" | "institutional";
 
 const FUNDING_METHODS = [
   "Domestic Bank Wire",
@@ -83,6 +90,7 @@ function parseTabFromLocation(
   const tab = params.get("tab");
   if (tab === "wire" && features.canWireExternal) return "wire";
   if (tab === "internal" && features.canTransferInternal) return "internal";
+  if (tab === "standing" && features.canTransferInternal) return "standing";
   if (tab === "institutional" && features.canInstitutionalTransfer) return "institutional";
   if (features.canWireExternal) return "wire";
   if (features.canTransferInternal) return "internal";
@@ -117,6 +125,7 @@ export default function TransfersPage() {
   const { features } = useClientControls();
   const [location, setLocation] = useLocation();
   const { toast } = useToast();
+  const qc = useQueryClient();
   const access = useFundsAccess();
   const displayCurrency = clientBalanceCurrency(user);
 
@@ -200,6 +209,102 @@ export default function TransfersPage() {
   const [internalToId, setInternalToId] = useState<string>("");
   const [internalAmount, setInternalAmount] = useState<string>("");
 
+  // Standing Order & Payee Micro-Deposit & Transaction Modal state
+  const [standingFromId, setStandingFromId] = useState<string>("");
+  const [standingToId, setStandingToId] = useState<string>("");
+  const [standingAmount, setStandingAmount] = useState<string>("");
+  const [standingFreq, setStandingFreq] = useState<StandingFrequency>("monthly");
+  const [standingStartDate, setStandingStartDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [standingMemo, setStandingMemo] = useState<string>("");
+  const [verifyOpenPayeeId, setVerifyOpenPayeeId] = useState<number | null>(null);
+  const [microAmt1, setMicroAmt1] = useState("");
+  const [microAmt2, setMicroAmt2] = useState("");
+  const [selectedTxn, setSelectedTxn] = useState<TransactionDetailItem | null>(null);
+
+  const { data: standingOrders = [], isLoading: loadingStanding } = useQuery<StandingOrderRecord[]>({
+    queryKey: ["/api/standing-orders"],
+    queryFn: async () => (await apiRequest("GET", "/api/standing-orders")).json(),
+    enabled: Boolean(user && !needsInitialDeposit && features.canTransferInternal),
+  });
+
+  const { data: payeeVerifications = [] } = useQuery<Array<{
+    payeeId: number;
+    status: "pending" | "verified" | "locked";
+    attempts: number;
+  }>>({
+    queryKey: ["/api/payees/verifications"],
+    queryFn: async () => (await apiRequest("GET", "/api/payees/verifications")).json(),
+    enabled: Boolean(user && !needsInitialDeposit),
+  });
+
+  const verificationByPayeeId = useMemo(() => {
+    const m = new Map<number, { status: "pending" | "verified" | "locked"; attempts: number }>();
+    for (const v of payeeVerifications) m.set(v.payeeId, v);
+    return m;
+  }, [payeeVerifications]);
+
+  const createStandingOrder = useMutation({
+    mutationFn: async (payload: {
+      fromAccountId: number;
+      toAccountId: number;
+      amount: string;
+      frequency: StandingFrequency;
+      startDate?: string;
+      memo?: string;
+    }) => (await apiRequest("POST", "/api/standing-orders", payload)).json(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/api/standing-orders"] });
+      setStandingAmount("");
+      setStandingMemo("");
+      toast({ title: "Standing order scheduled", description: "Recurring transfer rule is now active." });
+    },
+    onError: (err: any) => toast({ title: "Could not schedule standing order", description: err.message, variant: "destructive" }),
+  });
+
+  const toggleStandingOrder = useMutation({
+    mutationFn: async ({ id, status }: { id: number; status: "active" | "paused" | "cancelled" }) =>
+      (await apiRequest("PATCH", `/api/standing-orders/${id}`, { status })).json(),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["/api/standing-orders"] }),
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteStandingOrder = useMutation({
+    mutationFn: async (id: number) => (await apiRequest("DELETE", `/api/standing-orders/${id}`)).json(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/api/standing-orders"] });
+      toast({ title: "Standing order removed" });
+    },
+    onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  const initiatePayeeVerify = useMutation({
+    mutationFn: async (payeeId: number) => (await apiRequest("POST", `/api/payees/${payeeId}/verify-initiate`, {})).json(),
+    onSuccess: (data: any, payeeId) => {
+      qc.invalidateQueries({ queryKey: ["/api/payees/verifications"] });
+      qc.invalidateQueries({ queryKey: ["/api/notifications"] });
+      setVerifyOpenPayeeId(payeeId);
+      toast({
+        title: "Micro-deposits initiated",
+        description: data?.hint || "Check your alert inbox for the two test cent amounts to confirm ownership.",
+      });
+    },
+    onError: (err: any) => toast({ title: "Verification failed", description: err.message, variant: "destructive" }),
+  });
+
+  const confirmPayeeVerify = useMutation({
+    mutationFn: async ({ payeeId, amount1, amount2 }: { payeeId: number; amount1: number; amount2: number }) =>
+      (await apiRequest("POST", `/api/payees/${payeeId}/verify-confirm`, { amount1, amount2 })).json(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/api/payees/verifications"] });
+      qc.invalidateQueries({ queryKey: ["/api/payees"] });
+      setVerifyOpenPayeeId(null);
+      setMicroAmt1("");
+      setMicroAmt2("");
+      toast({ title: "Beneficiary verified", description: "Micro-deposit ownership confirmed." });
+    },
+    onError: (err: any) => toast({ title: "Verification failed", description: err.message, variant: "destructive" }),
+  });
+
   useEffect(() => {
     if (!features.canWireDomestic && features.canWireInternational && wireType === "domestic") {
       setWireType("international");
@@ -214,10 +319,14 @@ export default function TransfersPage() {
     if (!wireSourceId || !visibleAccounts.some(a => String(a.id) === wireSourceId)) setWireSourceId(primaryId);
     if (!depositAccountId || !visibleAccounts.some(a => String(a.id) === depositAccountId)) setDepositAccountId(primaryId);
     if (!internalFromId || !visibleAccounts.some(a => String(a.id) === internalFromId)) setInternalFromId(primaryId);
+    if (!standingFromId || !visibleAccounts.some(a => String(a.id) === standingFromId)) setStandingFromId(primaryId);
     if ((!internalToId || !visibleAccounts.some(a => String(a.id) === internalToId)) && visibleAccounts.length > 1) {
       setInternalToId(String(visibleAccounts[1].id));
     }
-  }, [visibleAccounts, wireSourceId, depositAccountId, internalFromId, internalToId]);
+    if ((!standingToId || !visibleAccounts.some(a => String(a.id) === standingToId)) && visibleAccounts.length > 1) {
+      setStandingToId(String(visibleAccounts[1].id));
+    }
+  }, [visibleAccounts, wireSourceId, depositAccountId, internalFromId, internalToId, standingFromId, standingToId]);
 
   const selectedWireSource = useMemo(
     () => visibleAccounts.find((a: any) => String(a.id) === wireSourceId) || null,
@@ -693,11 +802,13 @@ export default function TransfersPage() {
         { id: "deposit" as const, label: "Initial Deposit", icon: Landmark },
         ...(features.canWireExternal ? [{ id: "wire" as const, label: "Wire & International", icon: Globe2 }] : []),
         ...(features.canTransferInternal ? [{ id: "internal" as const, label: "Internal Transfer", icon: ArrowLeftRight }] : []),
+        ...(features.canTransferInternal ? [{ id: "standing" as const, label: "Standing Orders", icon: CalendarClock }] : []),
         ...(features.canInstitutionalTransfer ? [{ id: "institutional" as const, label: "Institutional", icon: Building2 }] : []),
       ]
     : [
         ...(features.canWireExternal ? [{ id: "wire" as const, label: "Wire & International", icon: Globe2 }] : []),
         ...(features.canTransferInternal ? [{ id: "internal" as const, label: "Internal Transfer", icon: ArrowLeftRight }] : []),
+        ...(features.canTransferInternal ? [{ id: "standing" as const, label: "Standing Orders", icon: CalendarClock }] : []),
         ...(features.canInstitutionalTransfer ? [{ id: "institutional" as const, label: "Institutional", icon: Building2 }] : []),
       ]);
 
@@ -1073,43 +1184,132 @@ export default function TransfersPage() {
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100 dark:divide-border/60">
-                      {payees.map((p: any) => (
-                        <div key={p.id} className="px-5 py-3.5 flex items-start justify-between gap-3" data-testid={`beneficiary-row-${p.id}`}>
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                              <span className="text-sm font-semibold text-slate-900 dark:text-foreground">{p.name}</span>
-                              <span className="text-[11px] font-medium capitalize text-slate-500 dark:text-muted-foreground">
-                                {p.type === "business" ? "Business" : "Individual"}
-                              </span>
-                              {p.status !== "approved" && <StatusLabel status={p.status} />}
-                            </div>
-                            <p className="text-xs text-slate-500 dark:text-muted-foreground">
-                              {p.bankName || "—"}
-                              {p.country && p.country !== "Domestic" ? ` · ${p.country} (${p.currency || displayCurrency})` : " · Domestic"}
-                            </p>
-                            <p className="text-xs font-mono text-slate-500 dark:text-muted-foreground">
-                              Acct {maskAccountNumber(p.accountNumber || "")} {p.routingNumber ? `· ${p.routingNumber}` : ""}
-                            </p>
-                            {(p.addressLine1 || p.city || p.postalCode) && (
+                      {payees.map((p: any) => {
+                        const verif = verificationByPayeeId.get(p.id);
+                        const isMicroVerified = verif?.status === "verified";
+                        const isMicroLocked = verif?.status === "locked";
+                        const isMicroPending = verif?.status === "pending";
+                        const isFormOpen = verifyOpenPayeeId === p.id;
+                        return (
+                        <div key={p.id} className="px-5 py-3.5 space-y-2.5" data-testid={`beneficiary-row-${p.id}`}>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                                <span className="text-sm font-semibold text-slate-900 dark:text-foreground">{p.name}</span>
+                                <span className="text-[11px] font-medium capitalize text-slate-500 dark:text-muted-foreground">
+                                  {p.type === "business" ? "Business" : "Individual"}
+                                </span>
+                                {p.status !== "approved" && <StatusLabel status={p.status} />}
+                                {isMicroVerified && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                    <ShieldCheck className="w-3 h-3" /> Micro-Verified
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-xs text-slate-500 dark:text-muted-foreground">
-                                {[p.addressLine1, p.addressLine2, p.city, p.stateProvince, p.postalCode].filter(Boolean).join(", ")}
+                                {p.bankName || "—"}
+                                {p.country && p.country !== "Domestic" ? ` · ${p.country} (${p.currency || displayCurrency})` : " · Domestic"}
                               </p>
-                            )}
+                              <p className="text-xs font-mono text-slate-500 dark:text-muted-foreground">
+                                Acct {maskAccountNumber(p.accountNumber || "")} {p.routingNumber ? `· ${p.routingNumber}` : ""}
+                              </p>
+                              {(p.addressLine1 || p.city || p.postalCode) && (
+                                <p className="text-xs text-slate-500 dark:text-muted-foreground">
+                                  {[p.addressLine1, p.addressLine2, p.city, p.stateProvince, p.postalCode].filter(Boolean).join(", ")}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {!isMicroVerified && !isMicroLocked && p.status !== "rejected" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-[11px]"
+                                  disabled={initiatePayeeVerify.isPending}
+                                  onClick={() => {
+                                    if (isMicroPending) {
+                                      setVerifyOpenPayeeId(isFormOpen ? null : p.id);
+                                    } else {
+                                      initiatePayeeVerify.mutate(p.id);
+                                    }
+                                  }}
+                                  data-testid={`button-verify-payee-${p.id}`}
+                                >
+                                  {isMicroPending ? (isFormOpen ? "Hide Code" : "Enter Amounts") : "Verify Micro-Deposits"}
+                                </Button>
+                              )}
+                              {features.canDeleteBeneficiaries && (
+                                <button
+                                  type="button"
+                                  onClick={() => deletePayee.mutate(p.id)}
+                                  disabled={deletePayee.isPending}
+                                  aria-label={`Remove beneficiary ${p.name}`}
+                                  className="text-slate-400 hover:text-destructive p-1.5 transition-colors shrink-0"
+                                  data-testid={`button-delete-beneficiary-${p.id}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          {features.canDeleteBeneficiaries && (
-                            <button
-                              type="button"
-                              onClick={() => deletePayee.mutate(p.id)}
-                              disabled={deletePayee.isPending}
-                              aria-label={`Remove beneficiary ${p.name}`}
-                              className="text-slate-400 hover:text-destructive p-1.5 transition-colors shrink-0"
-                              data-testid={`button-delete-beneficiary-${p.id}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                          {isMicroLocked && (
+                            <p className="text-[11px] text-rose-700 dark:text-rose-400">
+                              Micro-deposit verification locked after maximum attempts. Contact support.
+                            </p>
+                          )}
+                          {isFormOpen && !isMicroVerified && !isMicroLocked && (
+                            <div className="rounded-md border border-slate-200 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3 space-y-2">
+                              <p className="text-[11px] text-slate-600 dark:text-muted-foreground">
+                                Enter the two test deposit amounts (in dollars, e.g. 0.14 and 0.37) from your alert inbox:
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  max="0.99"
+                                  placeholder="0.14"
+                                  value={microAmt1}
+                                  onChange={(e) => setMicroAmt1(e.target.value)}
+                                  className="h-8 w-24 text-xs font-mono"
+                                  data-testid={`input-micro-amt1-${p.id}`}
+                                />
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  max="0.99"
+                                  placeholder="0.37"
+                                  value={microAmt2}
+                                  onChange={(e) => setMicroAmt2(e.target.value)}
+                                  className="h-8 w-24 text-xs font-mono"
+                                  data-testid={`input-micro-amt2-${p.id}`}
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="h-8 text-xs"
+                                  disabled={confirmPayeeVerify.isPending}
+                                  onClick={() => {
+                                    const a1 = Number(microAmt1);
+                                    const a2 = Number(microAmt2);
+                                    if (!(a1 > 0 && a1 < 1 && a2 > 0 && a2 < 1)) {
+                                      toast({ title: "Enter two valid amounts between 0.01 and 0.99", variant: "destructive" });
+                                      return;
+                                    }
+                                    confirmPayeeVerify.mutate({ payeeId: p.id, amount1: a1, amount2: a2 });
+                                  }}
+                                  data-testid={`button-confirm-payee-${p.id}`}
+                                >
+                                  Confirm
+                                </Button>
+                              </div>
+                            </div>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </CardContent>
@@ -1121,7 +1321,7 @@ export default function TransfersPage() {
               <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3.5">
                 <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground flex items-center gap-2">
                   Wire Activity
-                  <InfoTip label="Wire activity details" content="Submitted domestic and international wire requests." />
+                  <InfoTip label="Wire activity details" content="Click any wire entry to inspect its settlement timeline, download a PDF receipt, cancel a pending wire, or raise a dispute." />
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-0">
@@ -1135,7 +1335,12 @@ export default function TransfersPage() {
                       const srcAcc = accountById.get(t.fromAccountId);
                       const rowCurr = accountCurrency(srcAcc, user);
                       return (
-                      <div key={t.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2" data-testid={`wire-history-row-${t.id}`}>
+                      <div
+                        key={t.id}
+                        onClick={() => setSelectedTxn(t)}
+                        className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors"
+                        data-testid={`wire-history-row-${t.id}`}
+                      >
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                             <span className="font-mono text-xs text-slate-500 dark:text-muted-foreground">WT-{t.id}</span>
@@ -1598,7 +1803,11 @@ export default function TransfersPage() {
                           ? `${fromAcc ? accountLabel(fromAcc) : `Account #${t.fromAccountId}`} (FX Debit)`
                           : `${fromAcc ? accountLabel(fromAcc) : `Account #${t.fromAccountId}`} → ${toAcc ? accountLabel(toAcc) : `Account #${t.toAccountId}`}`;
                       return (
-                        <div key={t.id} className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div
+                          key={t.id}
+                          onClick={() => setSelectedTxn(t)}
+                          className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-muted/30 transition-colors"
+                        >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                               <span className="font-mono text-xs text-slate-500 dark:text-muted-foreground">TXN-{t.id}</span>
@@ -1619,6 +1828,238 @@ export default function TransfersPage() {
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {/* ── TAB 3B: STANDING ORDERS (Recurring Transfers) ─────────────────── */}
+        {!needsInitialDeposit && activeTab === "standing" && (
+          <div className="space-y-5" data-testid="standing-orders-panel">
+            <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
+              <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
+                <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground flex items-center gap-2">
+                  <CalendarClock className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
+                  Schedule Standing Order
+                  <InfoTip
+                    label="Standing orders"
+                    content="Automate recurring weekly, biweekly, or monthly cash movements between your active accounts."
+                  />
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-5 sm:p-6">
+                {visibleAccounts.length < 2 ? (
+                  <p className="text-sm text-slate-500 dark:text-muted-foreground py-4">
+                    At least two active accounts are required to schedule standing orders.
+                  </p>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!standingFromId || !standingToId || standingFromId === standingToId) {
+                        toast({ title: "Select two distinct accounts", variant: "destructive" });
+                        return;
+                      }
+                      const amtCheck = validatePositiveAmount(standingAmount, { label: "Standing order amount" });
+                      if (!amtCheck.valid) {
+                        toast({ title: "Invalid amount", description: amtCheck.message, variant: "destructive" });
+                        return;
+                      }
+                      createStandingOrder.mutate({
+                        fromAccountId: Number(standingFromId),
+                        toAccountId: Number(standingToId),
+                        amount: amtCheck.canonical,
+                        frequency: standingFreq,
+                        startDate: standingStartDate || undefined,
+                        memo: standingMemo.trim() || undefined,
+                      });
+                    }}
+                    className="space-y-4"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div className="space-y-1.5">
+                        <label htmlFor="standing-from" className={labelClass}>From Account</label>
+                        <select
+                          id="standing-from"
+                          value={standingFromId}
+                          onChange={(e) => setStandingFromId(e.target.value)}
+                          className={fieldClass}
+                          data-testid="select-standing-from"
+                        >
+                          {visibleAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {accountLabel(acc)} ({displayAmount(acc.balance, accountCurrency(acc, user))})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label htmlFor="standing-to" className={labelClass}>To Account</label>
+                        <select
+                          id="standing-to"
+                          value={standingToId}
+                          onChange={(e) => setStandingToId(e.target.value)}
+                          className={fieldClass}
+                          data-testid="select-standing-to"
+                        >
+                          {visibleAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {accountLabel(acc)} ({displayAmount(acc.balance, accountCurrency(acc, user))})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label htmlFor="standing-freq" className={labelClass}>Frequency</label>
+                        <select
+                          id="standing-freq"
+                          value={standingFreq}
+                          onChange={(e) => setStandingFreq(e.target.value as StandingFrequency)}
+                          className={fieldClass}
+                          data-testid="select-standing-frequency"
+                        >
+                          <option value="weekly">Weekly</option>
+                          <option value="biweekly">Every 2 Weeks (Biweekly)</option>
+                          <option value="monthly">Monthly</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label htmlFor="standing-amount" className={labelClass}>Amount</label>
+                        <Input
+                          id="standing-amount"
+                          type="text"
+                          inputMode="decimal"
+                          value={standingAmount}
+                          onChange={(e) => setStandingAmount(e.target.value)}
+                          onBlur={() => setStandingAmount((prev) => formatBankingAmountOnBlur(prev))}
+                          placeholder="0.00"
+                          className="h-10 rounded-md border-slate-200 dark:border-border font-sans tabular-nums"
+                          data-testid="input-standing-amount"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label htmlFor="standing-start" className={labelClass}>First Execution Date</label>
+                        <Input
+                          id="standing-start"
+                          type="date"
+                          value={standingStartDate}
+                          onChange={(e) => setStandingStartDate(e.target.value)}
+                          className="h-10 rounded-md border-slate-200 dark:border-border font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label htmlFor="standing-memo" className={labelClass}>Memo (optional)</label>
+                        <Input
+                          id="standing-memo"
+                          maxLength={160}
+                          value={standingMemo}
+                          onChange={(e) => setStandingMemo(e.target.value)}
+                          placeholder="Monthly savings contribution"
+                          className="h-10 rounded-md border-slate-200 dark:border-border"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        disabled={access.blocked || createStandingOrder.isPending}
+                        className="bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md"
+                        data-testid="button-create-standing-order"
+                      >
+                        {createStandingOrder.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                        Schedule Standing Order
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden">
+              <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3.5">
+                <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                  Active &amp; Scheduled Instructions ({standingOrders.length})
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-0">
+                {loadingStanding ? (
+                  <p className="text-xs text-slate-500 p-5">Loading standing orders…</p>
+                ) : standingOrders.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">No recurring standing orders configured.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-border/60">
+                    {standingOrders.map((so) => (
+                      <div
+                        key={so.id}
+                        className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                        data-testid={`standing-order-row-${so.id}`}
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                              {so.fromAccountLabel} → {so.toAccountLabel}
+                            </span>
+                            <span className="text-[11px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-muted text-slate-700 dark:text-foreground">
+                              {so.frequency}
+                            </span>
+                            <span className={`text-xs font-semibold capitalize ${
+                              so.status === "active"
+                                ? "text-emerald-700 dark:text-emerald-400"
+                                : so.status === "paused"
+                                  ? "text-amber-700 dark:text-amber-300"
+                                  : "text-slate-500"
+                            }`}>
+                              {so.status}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-muted-foreground tabular-nums">
+                            Next run: {new Date(so.nextRunAt).toLocaleDateString("en-CA")} · Executed {so.runCount} time(s)
+                            {so.memo ? ` · ${so.memo}` : ""}
+                          </p>
+                          {so.lastError && (
+                            <p className="text-xs text-rose-700 dark:text-rose-400">Last run note: {so.lastError}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-sans text-sm font-semibold tabular-nums text-slate-900 dark:text-foreground mr-2">
+                            {displayAmount(so.amount, (so.currency || displayCurrency) as BalanceCurrency)}
+                          </span>
+                          {so.status !== "cancelled" && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs gap-1"
+                              disabled={toggleStandingOrder.isPending}
+                              onClick={() =>
+                                toggleStandingOrder.mutate({
+                                  id: so.id,
+                                  status: so.status === "active" ? "paused" : "active",
+                                })
+                              }
+                            >
+                              {so.status === "active" ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                              {so.status === "active" ? "Pause" : "Resume"}
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 text-xs text-rose-700 dark:text-rose-400"
+                            disabled={deleteStandingOrder.isPending}
+                            onClick={() => deleteStandingOrder.mutate(so.id)}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </CardContent>
@@ -2079,6 +2520,31 @@ export default function TransfersPage() {
         accounts={visibleAccounts}
         userId={user?.id || 0}
       />
+
+      {(() => {
+        const srcAcc = selectedTxn?.fromAccountId ? accountById.get(selectedTxn.fromAccountId) : undefined;
+        const destAcc = selectedTxn?.toAccountId ? accountById.get(selectedTxn.toAccountId) : undefined;
+        const curr = accountCurrency(srcAcc ?? destAcc, user);
+        const acctLabelText = srcAcc && destAcc
+          ? `${accountLabel(srcAcc)} → ${accountLabel(destAcc)}`
+          : srcAcc
+            ? accountLabel(srcAcc)
+            : destAcc
+              ? accountLabel(destAcc)
+              : "Portfolio Account";
+        return (
+          <TransactionDetailModal
+            transaction={selectedTxn}
+            open={Boolean(selectedTxn)}
+            onOpenChange={(open) => { if (!open) setSelectedTxn(null); }}
+            holderName={user?.name || "Private Client"}
+            accountLabelText={acctLabelText}
+            currency={curr}
+            displayAmount={selectedTxn ? displayAmount(selectedTxn.amount, curr) : ""}
+            hideBalances={features.forceHideBalances}
+          />
+        );
+      })()}
     </LayoutShell>
   );
 }

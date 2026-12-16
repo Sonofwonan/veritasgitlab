@@ -87,10 +87,13 @@ import {
   ADMIN_THEME_IDS,
   DEFAULT_ADMIN_PREFERENCES,
   normalizeAdminPreferences,
+  STAFF_ROLES,
+  STAFF_ROLE_LABELS,
   type AdminFontSize,
   type AdminPreferences,
   type AdminSelectorStyle,
   type AdminThemeId,
+  type StaffRole,
 } from "@shared/admin-settings";
 import {
   ADMIN_THEMES,
@@ -106,6 +109,7 @@ import { AdminTransactions, type AdminStaff } from "@/components/admin/admin-tra
 import { ClientDetailView, type ResetLinkResult } from "@/components/admin/client-detail-view";
 import { PlatformControlsPanel } from "@/components/admin/platform-controls";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
+import { AdminOperationsHub } from "@/components/admin/admin-operations-hub";
 import { HoldingsAndCardsPanel } from "@/components/admin/holdings-cards-panel";
 import { AdminFixedTermsPanel } from "@/components/admin/admin-fixed-terms";
 import { AdminEarlyReleasePanel } from "@/components/admin/admin-early-release";
@@ -161,6 +165,7 @@ type AdminSection =
   | "fees"
   | "historical-balances"
   | "security"
+  | "operations"
   | "notifications"
   | "platform"
   | "admin-settings";
@@ -197,6 +202,9 @@ function AdminLogin({
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaServerTime, setMfaServerTime] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -257,9 +265,18 @@ function AdminLogin({
       const res = await fetch("/api/admin/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({
+          username,
+          password,
+          ...(totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
+        }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 202 || data?.mfaRequired) {
+        setMfaRequired(true);
+        setMfaServerTime(typeof data?.serverTime === "string" ? data.serverTime : null);
+        return;
+      }
       if (!res.ok) {
         setError(data?.message || "Invalid staff credentials.");
         return;
@@ -442,6 +459,28 @@ function AdminLogin({
                     </button>
                   </div>
                 </div>
+
+                {mfaRequired && effectiveMode === "staff" && (
+                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2">
+                    <label htmlFor="admin-login-totp" className="text-xs font-medium text-emerald-200 block">
+                      Authenticator Code or Recovery Code
+                    </label>
+                    <Input
+                      id="admin-login-totp"
+                      value={totpCode}
+                      onChange={e => setTotpCode(e.target.value)}
+                      placeholder="6-digit code or XXXX-XXXX-XXXX-XXXX"
+                      className="bg-[#080D15] border-[#1E293B] text-white font-mono placeholder:text-slate-500"
+                      data-testid="input-admin-totp"
+                      autoFocus
+                    />
+                    {mfaServerTime && (
+                      <p className="text-[11px] text-slate-400">
+                        Server UTC: {new Date(mfaServerTime).toUTCString()}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {error && (
                   <p className="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">{error}</p>
@@ -697,7 +736,15 @@ function AdminDashboard({
 
   // Staff Access Dialog State
   const [staffDialogOpen, setStaffDialogOpen] = useState(false);
-  const [newStaffForm, setNewStaffForm] = useState({ username: "", displayName: "", password: "" });
+  const [newStaffForm, setNewStaffForm] = useState<{
+    username: string;
+    displayName: string;
+    password: string;
+    role: StaffRole;
+  }>({ username: "", displayName: "", password: "", role: "super_admin" });
+  const [resetPwStaffId, setResetPwStaffId] = useState<number | null>(null);
+  const [resetPwValue, setResetPwValue] = useState("");
+  const isSuperAdmin = !currentStaff || !currentStaff.role || currentStaff.role === "super_admin";
 
   const adminGet = useCallback(
     (path: string) =>
@@ -891,9 +938,9 @@ function AdminDashboard({
     onSuccess: (created) => {
       toast({
         title: "Staff administrator added",
-        description: `${created.displayName} (@${created.username}) can now sign in to create or approve postings.`,
+        description: `${created.displayName} (@${created.username}) can now sign in with role ${STAFF_ROLE_LABELS[created.role as StaffRole]?.label ?? created.role}.`,
       });
-      setNewStaffForm({ username: "", displayName: "", password: "" });
+      setNewStaffForm({ username: "", displayName: "", password: "", role: "super_admin" });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/auth/status"] });
     },
@@ -919,6 +966,55 @@ function AdminDashboard({
     onError: (err: any) => {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     },
+  });
+
+  const updateStaffRoleMutation = useMutation({
+    mutationFn: async ({ id, role }: { id: number; role: StaffRole }) => {
+      const res = await adminFetch(`/api/admin/staff/${id}`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to update staff role");
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
+      toast({ title: "Staff role updated" });
+    },
+    onError: (err: any) => toast({ title: "Role update failed", description: err.message, variant: "destructive" }),
+  });
+
+  const resetStaffPasswordMutation = useMutation({
+    mutationFn: async ({ id, newPassword }: { id: number; newPassword: string }) => {
+      const res = await adminFetch(`/api/admin/staff/${id}/reset-password`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({ newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to reset password");
+      return data;
+    },
+    onSuccess: () => {
+      setResetPwStaffId(null);
+      setResetPwValue("");
+      toast({ title: "Staff password reset", description: "Active sessions for that staff member were signed out." });
+    },
+    onError: (err: any) => toast({ title: "Password reset failed", description: err.message, variant: "destructive" }),
+  });
+
+  const resetStaff2faMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await adminFetch(`/api/admin/staff/${id}/reset-2fa`, adminKey, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to reset staff 2FA");
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
+      toast({ title: "Staff 2FA reset", description: "That staff member can re-enroll authenticator 2FA in Admin Settings." });
+    },
+    onError: (err: any) => toast({ title: "2FA reset failed", description: err.message, variant: "destructive" }),
   });
 
   const handleSignOut = async () => {
@@ -1729,6 +1825,7 @@ function AdminDashboard({
     {
       title: "Security & Platform",
       items: [
+        { id: "operations", label: "Operations & Vault Hub", icon: ShieldCheck, testId: "tab-admin-operations", accent: "sky" },
         { id: "security", label: "Security, Recovery & Audit", icon: LifeBuoy, accent: "rose" },
         { id: "platform", label: "Platform & UI Controls", icon: Sliders, testId: "tab-admin-platform", accent: "indigo" },
         { id: "admin-settings", label: "Admin Settings", icon: Settings, testId: "tab-admin-settings", accent: "emerald" },
@@ -1750,6 +1847,7 @@ function AdminDashboard({
     "early-release": "Early Release Controls, Exit Penalties & Queue",
     fees: "Service & Management Fees",
     "historical-balances": "Historical Balances",
+    operations: "Compliance, Automation & Fulfillment Hub",
     security: "Security, Compliance Audit & 2FA Recovery",
     notifications: "Alerts, Live Client Chat & Notifications",
     platform: "Platform & Client UI Controls",
@@ -1887,7 +1985,9 @@ function AdminDashboard({
           {currentStaff ? (
             <div className="min-w-0">
               <p className="font-medium text-white truncate">{currentStaff.displayName}</p>
-              <p className="font-mono text-[11px] text-emerald-400 truncate">@{currentStaff.username}</p>
+              <p className="font-mono text-[11px] text-emerald-400 truncate">
+                @{currentStaff.username} · {STAFF_ROLE_LABELS[currentStaff.role ?? "super_admin"].label}
+              </p>
             </div>
           ) : (
             <div className="flex items-center gap-1.5 text-amber-300 min-w-0">
@@ -5028,6 +5128,11 @@ function AdminDashboard({
             />
           )}
 
+          {/* ── VIEW 9B: COMPLIANCE, AUTOMATION & FULFILLMENT HUB ── */}
+          {activeSection === "operations" && (
+            <AdminOperationsHub adminKey={adminKey} allUsers={allUsers} currentStaff={currentStaff} />
+          )}
+
           {/* ── VIEW 10: PLATFORM & CLIENT UI CONTROLS ── */}
           {activeSection === "platform" && (
             <PlatformControlsPanel
@@ -5065,19 +5170,19 @@ function AdminDashboard({
 
       {/* Staff Access Dialog */}
       <ShadDialog open={staffDialogOpen} onOpenChange={setStaffDialogOpen}>
-        <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white max-w-lg">
+        <ShadDialogContent className="bg-[#0E1623] border-[#1E293B] text-white max-w-2xl max-h-[90dvh] overflow-y-auto">
           <ShadDialogHeader>
             <ShadDialogTitle className="flex items-center gap-2 text-white">
               <UserCheck className="w-4 h-4 text-emerald-400" />
-              Staff Administrators (Dual Control)
+              Staff Administrators, RBAC &amp; Security
             </ShadDialogTitle>
           </ShadDialogHeader>
           <div className="space-y-5 py-2">
             <p className="text-xs text-slate-400 leading-relaxed">
-              Every direct deposit, transfer posting, or reversal created by a staff administrator requires approval from a different active staff administrator before client balances change.
+              Manage staff roles (Super Admin, Operations Maker, Compliance Approver, Read-Only Auditor), password resets, and authenticator 2FA resets. Direct postings require approval from a different active staff administrator.
             </p>
 
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
               {staffLoading ? (
                 <div className="flex items-center justify-center py-6 text-slate-400 text-xs">
                   <RefreshCw className="w-4 h-4 animate-spin mr-2" /> Loading staff…
@@ -5085,135 +5190,231 @@ function AdminDashboard({
               ) : (Array.isArray(staffList) ? staffList : []).length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 text-center">No staff accounts created yet.</p>
               ) : (
-                staffList.map((s: any) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-[#1E293B] bg-[#080D15] px-3 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-white truncate">{s.displayName}</span>
-                        <span className="text-xs font-mono text-slate-400">@{s.username}</span>
-                        {currentStaff?.id === s.id && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">You</span>
+                staffList.map((s: any) => {
+                  const sRole = (s.role || "super_admin") as StaffRole;
+                  return (
+                    <div
+                      key={s.id}
+                      className="rounded-lg border border-[#1E293B] bg-[#080D15] px-3 py-2.5 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-white truncate">{s.displayName}</span>
+                            <span className="text-xs font-mono text-slate-400">@{s.username}</span>
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                              {STAFF_ROLE_LABELS[sRole]?.label ?? sRole}
+                            </span>
+                            <span
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${
+                                s.twoFactorEnabled
+                                  ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                                  : "bg-slate-800 text-slate-400 border-slate-700"
+                              }`}
+                            >
+                              {s.twoFactorEnabled ? "2FA On" : "2FA Off"}
+                            </span>
+                            {currentStaff?.id === s.id && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">You</span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {s.active ? "Active" : "Deactivated"} · Added {new Date(s.createdAt).toLocaleDateString()}
+                          </p>
+                        </div>
+
+                        {isSuperAdmin && (!currentStaff || currentStaff.id !== s.id) && (
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <select
+                              value={sRole}
+                              onChange={(e) =>
+                                updateStaffRoleMutation.mutate({ id: s.id, role: e.target.value as StaffRole })
+                              }
+                              aria-label={`Role for ${s.username}`}
+                              className="h-7 rounded border border-[#1E293B] bg-[#0E1623] px-2 text-[11px] text-slate-200"
+                            >
+                              {STAFF_ROLES.map((r) => (
+                                <option key={r} value={r}>
+                                  {STAFF_ROLE_LABELS[r].label}
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setResetPwStaffId(resetPwStaffId === s.id ? null : s.id);
+                                setResetPwValue("");
+                              }}
+                              className="h-7 text-[11px] border-[#1E293B] text-slate-300 hover:bg-slate-800"
+                            >
+                              Reset PW
+                            </Button>
+                            {s.twoFactorEnabled && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={resetStaff2faMutation.isPending}
+                                onClick={() => resetStaff2faMutation.mutate(s.id)}
+                                className="h-7 text-[11px] border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                              >
+                                Reset 2FA
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={toggleStaffActiveMutation.isPending}
+                              onClick={() => toggleStaffActiveMutation.mutate({ id: s.id, active: !s.active })}
+                              className="h-7 text-[11px] border-[#1E293B] text-slate-300 hover:bg-slate-800"
+                            >
+                              {s.active ? "Deactivate" : "Reactivate"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={deleteRecordMutation.isPending}
+                              onClick={() =>
+                                setDeleteTarget({
+                                  kind: "staff",
+                                  id: s.id,
+                                  title: `Delete staff administrator @${s.username}?`,
+                                  description: `Permanently delete staff account ${s.displayName} (@${s.username}) and terminate their active admin sessions. Historical posting text logs are preserved.`,
+                                })
+                              }
+                              className="h-7 px-2 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
+                              data-testid={`button-delete-staff-${s.id}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-500">
-                        {s.active ? "Active" : "Deactivated"} · Added {new Date(s.createdAt).toLocaleDateString()}
-                      </p>
+
+                      {resetPwStaffId === s.id && (
+                        <div className="flex items-center gap-2 pt-1.5 border-t border-[#1E293B]">
+                          <Input
+                            type="password"
+                            value={resetPwValue}
+                            onChange={(e) => setResetPwValue(e.target.value)}
+                            placeholder="New password (min 10 characters)"
+                            className="h-8 bg-[#0E1623] border-[#1E293B] text-xs text-white flex-1"
+                          />
+                          <Button
+                            size="sm"
+                            disabled={resetPwValue.length < 10 || resetStaffPasswordMutation.isPending}
+                            onClick={() =>
+                              resetStaffPasswordMutation.mutate({ id: s.id, newPassword: resetPwValue })
+                            }
+                            className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                          >
+                            {resetStaffPasswordMutation.isPending ? "Saving…" : "Set Password"}
+                          </Button>
+                        </div>
+                      )}
                     </div>
-                    {(!currentStaff || currentStaff.id !== s.id) && (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={toggleStaffActiveMutation.isPending}
-                          onClick={() => toggleStaffActiveMutation.mutate({ id: s.id, active: !s.active })}
-                          className="h-7 text-xs border-[#1E293B] text-slate-300 hover:bg-slate-800"
-                        >
-                          {s.active ? "Deactivate" : "Reactivate"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={deleteRecordMutation.isPending}
-                          onClick={() =>
-                            setDeleteTarget({
-                              kind: "staff",
-                              id: s.id,
-                              title: `Delete staff administrator @${s.username}?`,
-                              description: `Permanently delete staff account ${s.displayName} (@${s.username}) and terminate their active admin sessions. Historical posting text logs are preserved.`,
-                            })
-                          }
-                          className="h-7 px-2 text-xs border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
-                          data-testid={`button-delete-staff-${s.id}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
-            <div className="border-t border-[#1E293B] pt-4 space-y-3">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">Create Staff Administrator</p>
-              {(() => {
-                const staffNameCheck = newStaffForm.displayName.trim()
-                  ? validatePersonName(newStaffForm.displayName, { requireFullName: true, label: "Full name" })
-                  : null;
-                const staffUserOk = !newStaffForm.username.trim() || /^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newStaffForm.username.trim());
-                return (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label htmlFor="new-staff-display-name" className="sr-only">Full name</label>
-                        <Input
-                          id="new-staff-display-name"
-                          name="displayName"
-                          value={newStaffForm.displayName}
-                          onChange={e => setNewStaffForm(f => ({ ...f, displayName: e.target.value }))}
-                          placeholder="Full name (e.g. Alex Chen)"
-                          className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
-                          data-testid="input-new-staff-name"
-                        />
-                        {staffNameCheck && !staffNameCheck.valid && (
-                          <p className="text-[11px] text-rose-400 mt-1">{staffNameCheck.message}</p>
-                        )}
+            {isSuperAdmin && (
+              <div className="border-t border-[#1E293B] pt-4 space-y-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">Create Staff Administrator</p>
+                {(() => {
+                  const staffNameCheck = newStaffForm.displayName.trim()
+                    ? validatePersonName(newStaffForm.displayName, { requireFullName: true, label: "Full name" })
+                    : null;
+                  const staffUserOk = !newStaffForm.username.trim() || /^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newStaffForm.username.trim());
+                  return (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label htmlFor="new-staff-display-name" className="sr-only">Full name</label>
+                          <Input
+                            id="new-staff-display-name"
+                            name="displayName"
+                            value={newStaffForm.displayName}
+                            onChange={e => setNewStaffForm(f => ({ ...f, displayName: e.target.value }))}
+                            placeholder="Full name (e.g. Alex Chen)"
+                            className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                            data-testid="input-new-staff-name"
+                          />
+                          {staffNameCheck && !staffNameCheck.valid && (
+                            <p className="text-[11px] text-rose-400 mt-1">{staffNameCheck.message}</p>
+                          )}
+                        </div>
+                        <div>
+                          <label htmlFor="new-staff-username" className="sr-only">Username</label>
+                          <Input
+                            id="new-staff-username"
+                            name="username"
+                            value={newStaffForm.username}
+                            onChange={e => setNewStaffForm(f => ({ ...f, username: e.target.value }))}
+                            placeholder="Username (e.g. alex.chen)"
+                            className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                            data-testid="input-new-staff-username"
+                          />
+                          {!staffUserOk && (
+                            <p className="text-[11px] text-rose-400 mt-1">3-32 letters, digits, dots, underscores, or hyphens.</p>
+                          )}
+                        </div>
                       </div>
-                      <div>
-                        <label htmlFor="new-staff-username" className="sr-only">Username</label>
-                        <Input
-                          id="new-staff-username"
-                          name="username"
-                          value={newStaffForm.username}
-                          onChange={e => setNewStaffForm(f => ({ ...f, username: e.target.value }))}
-                          placeholder="Username (e.g. alex.chen)"
-                          className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
-                          data-testid="input-new-staff-username"
-                        />
-                        {!staffUserOk && (
-                          <p className="text-[11px] text-rose-400 mt-1">3-32 letters, digits, dots, underscores, or hyphens.</p>
-                        )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label htmlFor="new-staff-password" className="sr-only">Initial password</label>
+                          <Input
+                            id="new-staff-password"
+                            name="password"
+                            type="password"
+                            value={newStaffForm.password}
+                            onChange={e => setNewStaffForm(f => ({ ...f, password: e.target.value }))}
+                            placeholder="Initial password (min 10 characters)"
+                            className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
+                            data-testid="input-new-staff-password"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="new-staff-role" className="sr-only">Staff Role</label>
+                          <select
+                            id="new-staff-role"
+                            value={newStaffForm.role}
+                            onChange={(e) => setNewStaffForm(f => ({ ...f, role: e.target.value as StaffRole }))}
+                            className="w-full h-9 rounded-md border border-[#1E293B] bg-[#080D15] px-2.5 text-sm text-white"
+                            data-testid="select-new-staff-role"
+                          >
+                            {STAFF_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {STAFF_ROLE_LABELS[r].label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
-                    </div>
-                    <div>
-                      <label htmlFor="new-staff-password" className="sr-only">Initial password</label>
-                      <Input
-                        id="new-staff-password"
-                        name="password"
-                        type="password"
-                        value={newStaffForm.password}
-                        onChange={e => setNewStaffForm(f => ({ ...f, password: e.target.value }))}
-                        placeholder="Initial password (min 10 characters)"
-                        className="bg-[#080D15] border-[#1E293B] text-white placeholder:text-slate-500 text-sm"
-                        data-testid="input-new-staff-password"
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      disabled={
-                        createStaffMutation.isPending ||
-                        !validatePersonName(newStaffForm.displayName, { requireFullName: true }).valid ||
-                        !/^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newStaffForm.username.trim()) ||
-                        newStaffForm.password.length < 10
-                      }
-                      onClick={() => createStaffMutation.mutate()}
-                      className="w-full bg-emerald-600 hover:bg-emerald-500 text-white"
-                      data-testid="button-create-staff"
-                    >
-                      {createStaffMutation.isPending ? (
-                        <RefreshCw className="w-3.5 h-3.5 mr-2 animate-spin" />
-                      ) : (
-                        <UserPlus className="w-3.5 h-3.5 mr-2" />
-                      )}
-                      Create Staff Administrator
-                    </Button>
-                  </>
-                );
-              })()}
-            </div>
+                      <Button
+                        type="button"
+                        disabled={
+                          createStaffMutation.isPending ||
+                          !validatePersonName(newStaffForm.displayName, { requireFullName: true }).valid ||
+                          !/^[a-z0-9][a-z0-9._-]{2,31}$/i.test(newStaffForm.username.trim()) ||
+                          newStaffForm.password.length < 10
+                        }
+                        onClick={() => createStaffMutation.mutate()}
+                        className="w-full bg-emerald-600 hover:bg-emerald-500 text-white"
+                        data-testid="button-create-staff"
+                      >
+                        {createStaffMutation.isPending ? (
+                          <RefreshCw className="w-3.5 h-3.5 mr-2 animate-spin" />
+                        ) : (
+                          <UserPlus className="w-3.5 h-3.5 mr-2" />
+                        )}
+                        Create Staff Administrator
+                      </Button>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
           </div>
         </ShadDialogContent>
       </ShadDialog>

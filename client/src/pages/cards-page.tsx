@@ -7,17 +7,38 @@ import { useClientControls } from "@/hooks/use-client-controls";
 import { LayoutShell } from "@/components/layout-shell";
 import { MetallicCard } from "@/components/metallic-card";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { accountLabel } from "@shared/account-display";
-import { clientBalanceCurrency, formatBalance } from "@shared/balance-currency";
+import { clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { cn } from "@/lib/utils";
 import type { CardKind, ClientCardRecord } from "@shared/client-controls";
+import type { CardActivityRecord } from "@shared/wealth-automation";
 import { validateEntityName } from "@shared/banking-validation";
-import { CreditCard, Shield, Lock, Unlock, Globe, ShoppingBag, Plus } from "lucide-react";
+import {
+  CreditCard,
+  Eye,
+  Globe,
+  KeyRound,
+  Lock,
+  PackageCheck,
+  Plus,
+  Receipt,
+  Shield,
+  ShoppingBag,
+  Unlock,
+} from "lucide-react";
 
 const CARD_KIND_LABELS: Record<CardKind, string> = {
   physical: "Physical Metal Card",
@@ -25,6 +46,13 @@ const CARD_KIND_LABELS: Record<CardKind, string> = {
   one_time: "Virtual One-Time Card",
   business_platinum: "Business Platinum",
 };
+
+const SHIPPING_STEPS = [
+  { key: "ordered", label: "Ordered" },
+  { key: "manufacturing", label: "Embossing" },
+  { key: "shipped", label: "In Transit" },
+  { key: "delivered", label: "Delivered" },
+] as const;
 
 export default function CardsPage() {
   const { user } = useAuth();
@@ -44,6 +72,23 @@ export default function CardsPage() {
   const [newCardKind, setNewCardKind] = useState<CardKind>(allowedKinds[0]);
   const [newCardAccountId, setNewCardAccountId] = useState<string>("");
 
+  // Card lifecycle dialog states
+  const [activityCard, setActivityCard] = useState<ClientCardRecord | null>(null);
+  const [revealCard, setRevealCard] = useState<ClientCardRecord | null>(null);
+  const [revealPassword, setRevealPassword] = useState("");
+  const [revealCode, setRevealCode] = useState("");
+  const [revealedSecret, setRevealedSecret] = useState<{
+    cardNumber: string;
+    cvv: string;
+    expiry: string;
+    network: string;
+    label: string;
+  } | null>(null);
+
+  const [pinCard, setPinCard] = useState<ClientCardRecord | null>(null);
+  const [pinPassword, setPinPassword] = useState("");
+  const [pinValue, setPinValue] = useState("");
+
   useEffect(() => {
     if (!allowedKinds.includes(newCardKind)) {
       setNewCardKind(allowedKinds[0]);
@@ -60,6 +105,12 @@ export default function CardsPage() {
     queryKey: ["/api/cards"],
     enabled: Boolean(user) && features.canAccessCards,
     retry: false,
+  });
+
+  const { data: cardActivity = [], isLoading: loadingActivity } = useQuery<CardActivityRecord[]>({
+    queryKey: ["/api/cards", activityCard?.id, "activity"],
+    queryFn: async () => (await apiRequest("GET", `/api/cards/${activityCard!.id}/activity`)).json(),
+    enabled: Boolean(activityCard),
   });
 
   const createCardMutation = useMutation({
@@ -93,6 +144,33 @@ export default function CardsPage() {
     },
     onError: (err: any) => {
       toast({ title: "Unable to update card", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const revealMutation = useMutation({
+    mutationFn: async ({ id, password, code }: { id: number; password: string; code?: string }) =>
+      (await apiRequest("POST", `/api/cards/${id}/reveal`, { password, code: code || undefined })).json(),
+    onSuccess: (data) => {
+      setRevealedSecret(data);
+      setRevealPassword("");
+      setRevealCode("");
+    },
+    onError: (err: any) => {
+      toast({ title: "Verification failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const pinMutation = useMutation({
+    mutationFn: async ({ id, password, pin }: { id: number; password: string; pin: string }) =>
+      (await apiRequest("POST", `/api/cards/${id}/pin`, { password, pin })).json(),
+    onSuccess: () => {
+      toast({ title: "Card PIN updated", description: "Your new 4-digit PIN is active immediately." });
+      setPinCard(null);
+      setPinPassword("");
+      setPinValue("");
+    },
+    onError: (err: any) => {
+      toast({ title: "Could not update PIN", description: err.message, variant: "destructive" });
     },
   });
 
@@ -163,6 +241,9 @@ export default function CardsPage() {
                 {cards.map((card) => {
                   const locked = card.status === "locked";
                   const adminLocked = card.status === "frozen" || card.status === "cancelled";
+                  const shippingIdx = card.shippingStatus
+                    ? SHIPPING_STEPS.findIndex((s) => s.key === card.shippingStatus)
+                    : -1;
                   return (
                     <Card key={card.id} className="border-slate-200/90 dark:border-border bg-white dark:bg-card overflow-hidden">
                       <CardContent className="p-5 space-y-5">
@@ -207,6 +288,88 @@ export default function CardsPage() {
                                 {features.forceHideBalances ? "••••••" : formatBalance(Number(card.dailyLimit || 0), currency)}
                               </span>
                             </div>
+
+                            {/* Card Lifecycle Actions */}
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-8 text-xs gap-1.5"
+                                onClick={() => setActivityCard(card)}
+                                data-testid={`button-card-activity-${card.id}`}
+                              >
+                                <Receipt className="w-3.5 h-3.5" /> Activity
+                              </Button>
+                              {card.status !== "cancelled" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 text-xs gap-1.5"
+                                  onClick={() => {
+                                    setRevealedSecret(null);
+                                    setRevealPassword("");
+                                    setRevealCode("");
+                                    setRevealCard(card);
+                                  }}
+                                  data-testid={`button-card-reveal-${card.id}`}
+                                >
+                                  <Eye className="w-3.5 h-3.5" /> Reveal Card
+                                </Button>
+                              )}
+                              {features.canManageOwnCards && !adminLocked && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 text-xs gap-1.5"
+                                  onClick={() => {
+                                    setPinPassword("");
+                                    setPinValue("");
+                                    setPinCard(card);
+                                  }}
+                                  data-testid={`button-card-pin-${card.id}`}
+                                >
+                                  <KeyRound className="w-3.5 h-3.5" /> Set PIN
+                                </Button>
+                              )}
+                            </div>
+
+                            {(card.cardKind === "physical" || card.shippingStatus) && (
+                              <div className="rounded-md border border-slate-200/80 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                                    <PackageCheck className="w-3.5 h-3.5 text-primary" />
+                                    Physical Card Delivery
+                                  </span>
+                                  {card.shippingCarrier && (
+                                    <span className="font-mono text-muted-foreground">
+                                      {card.shippingCarrier}
+                                      {card.shippingTrackingNumber ? ` · ${card.shippingTrackingNumber}` : ""}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-4 gap-1.5">
+                                  {SHIPPING_STEPS.map((st, idx) => {
+                                    const active = shippingIdx >= idx;
+                                    return (
+                                      <div key={st.key} className="space-y-1">
+                                        <div className={cn("h-1 rounded-full", active ? "bg-emerald-600" : "bg-slate-200 dark:bg-border")} />
+                                        <p className={cn("text-[10px] font-medium text-center", active ? "text-foreground" : "text-muted-foreground")}>
+                                          {st.label}
+                                        </p>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                                {card.estimatedDelivery && (
+                                  <p className="text-[11px] text-muted-foreground">
+                                    Est. delivery: {card.estimatedDelivery}
+                                  </p>
+                                )}
+                              </div>
+                            )}
 
                             {features.canManageOwnCards && !adminLocked && (
                               features.canLockOwnCardsOnly ? (
@@ -380,6 +543,179 @@ export default function CardsPage() {
           )}
         </div>
       </div>
+
+      {/* Card Activity Dialog */}
+      <Dialog open={Boolean(activityCard)} onOpenChange={(o) => !o && setActivityCard(null)}>
+        <DialogContent className="sm:max-w-lg bg-white dark:bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Card Activity · {activityCard?.label} (••{activityCard?.last4})
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Settled and pending merchant authorizations linked to this card.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-80 overflow-y-auto divide-y divide-border/60">
+            {loadingActivity ? (
+              <p className="py-6 text-xs text-muted-foreground text-center">Loading authorizations…</p>
+            ) : cardActivity.length === 0 ? (
+              <p className="py-6 text-xs text-muted-foreground text-center">No card spend recorded yet.</p>
+            ) : (
+              cardActivity.map((act) => (
+                <div key={act.id} className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground truncate">{act.merchant}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {act.category} · {new Date(act.createdAt).toLocaleDateString("en-CA")} ·{" "}
+                      <span className="capitalize">{act.status}</span>
+                    </p>
+                  </div>
+                  <p className="font-sans text-sm font-semibold tabular-nums whitespace-nowrap">
+                    {features.forceHideBalances ? "••••" : formatBalance(act.amount, (act.currency || currency) as BalanceCurrency)}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" onClick={() => setActivityCard(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Step-Up Reveal Credentials Dialog */}
+      <Dialog
+        open={Boolean(revealCard)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setRevealCard(null);
+            setRevealedSecret(null);
+            setRevealPassword("");
+            setRevealCode("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md bg-white dark:bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Reveal Full Card Credentials</DialogTitle>
+            <DialogDescription className="text-xs">
+              Verify your identity to view the full card number and security code for {revealCard?.label}.
+            </DialogDescription>
+          </DialogHeader>
+          {revealedSecret ? (
+            <div className="space-y-3 rounded-md border border-emerald-300/60 dark:border-emerald-800/60 bg-slate-950 text-white p-4">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span>{revealedSecret.label}</span>
+                <span>{revealedSecret.network}</span>
+              </div>
+              <p className="font-mono text-lg tracking-wider font-semibold tabular-nums" data-testid="revealed-card-pan">
+                {revealedSecret.cardNumber}
+              </p>
+              <div className="flex items-center gap-6 text-xs">
+                <div>
+                  <span className="text-slate-400 block">Expires</span>
+                  <span className="font-mono font-semibold">{revealedSecret.expiry}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">CVV / CVC</span>
+                  <span className="font-mono font-semibold" data-testid="revealed-card-cvv">{revealedSecret.cvv}</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!revealCard) return;
+                revealMutation.mutate({ id: revealCard.id, password: revealPassword, code: revealCode });
+              }}
+              className="space-y-3"
+            >
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">Account Password</label>
+                <Input
+                  type="password"
+                  required
+                  value={revealPassword}
+                  onChange={(e) => setRevealPassword(e.target.value)}
+                  placeholder="Enter password"
+                  data-testid="input-reveal-password"
+                />
+              </div>
+              {user?.twoFactorEnabled && (
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">Authenticator or Recovery Code</label>
+                  <Input
+                    value={revealCode}
+                    onChange={(e) => setRevealCode(e.target.value)}
+                    placeholder="6-digit code"
+                    data-testid="input-reveal-2fa"
+                  />
+                </div>
+              )}
+              <DialogFooter>
+                <Button type="button" variant="outline" size="sm" onClick={() => setRevealCard(null)}>Cancel</Button>
+                <Button type="submit" size="sm" disabled={revealMutation.isPending} data-testid="button-confirm-reveal">
+                  {revealMutation.isPending ? "Verifying…" : "Reveal Details"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Set Card PIN Dialog */}
+      <Dialog open={Boolean(pinCard)} onOpenChange={(o) => !o && setPinCard(null)}>
+        <DialogContent className="sm:max-w-md bg-white dark:bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Set 4-Digit Card PIN</DialogTitle>
+            <DialogDescription className="text-xs">
+              Update the ATM &amp; point-of-sale PIN for {pinCard?.label} (••{pinCard?.last4}).
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!pinCard) return;
+              pinMutation.mutate({ id: pinCard.id, password: pinPassword, pin: pinValue });
+            }}
+            className="space-y-3"
+          >
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">Account Password</label>
+              <Input
+                type="password"
+                required
+                value={pinPassword}
+                onChange={(e) => setPinPassword(e.target.value)}
+                placeholder="Enter password"
+                data-testid="input-pin-password"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">New 4-Digit PIN</label>
+              <Input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                pattern="\d{4}"
+                required
+                value={pinValue}
+                onChange={(e) => setPinValue(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                placeholder="••••"
+                data-testid="input-new-card-pin"
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setPinCard(null)}>Cancel</Button>
+              <Button type="submit" size="sm" disabled={pinMutation.isPending || pinValue.length !== 4} data-testid="button-confirm-pin">
+                {pinMutation.isPending ? "Saving…" : "Update PIN"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </LayoutShell>
   );
 }
+

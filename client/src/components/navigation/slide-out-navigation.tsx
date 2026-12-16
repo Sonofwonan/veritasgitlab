@@ -8,18 +8,20 @@ import { useAuth } from "@/hooks/use-auth";
 import { useClientUnreadCounts } from "@/hooks/use-chat";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { VeritasLogo } from "@/components/veritas-logo";
+import { useLanguage } from "@/lib/i18n";
+import { PWAInstallButton } from "@/lib/pwa";
 import "./slide-out-navigation.css";
 
 export const accountRoutes = [
-  { icon: LayoutDashboard, label: "Dashboard", href: "/dashboard" },
-  { icon: Wallet, label: "Accounts", href: "/accounts" },
-  { icon: ChartNoAxesCombined, label: "Investments", href: "/investments" },
-  { icon: ArrowLeftRight, label: "Transfers", href: "/transfers" },
-  { icon: CreditCard, label: "Cards", href: "/cards" },
-  { icon: Clock3, label: "Transaction history", href: "/transactions" },
+  { icon: LayoutDashboard, label: "Dashboard", i18nKey: "nav.dashboard", href: "/dashboard" },
+  { icon: Wallet, label: "Accounts", i18nKey: "nav.accounts", href: "/accounts" },
+  { icon: ChartNoAxesCombined, label: "Investments", i18nKey: "nav.investments", href: "/investments" },
+  { icon: ArrowLeftRight, label: "Transfers", i18nKey: "nav.transfers", href: "/transfers" },
+  { icon: CreditCard, label: "Cards", i18nKey: "nav.cards", href: "/cards" },
+  { icon: Clock3, label: "Transaction history", i18nKey: "nav.transactions", href: "/transactions" },
 ];
 export const personalRoutes = [
-  { icon: Settings, label: "Settings", href: "/settings" },
+  { icon: Settings, label: "Settings", i18nKey: "nav.settings", href: "/settings" },
 ];
 
 type Props = {
@@ -73,6 +75,7 @@ export function DesktopSidebar({
   onLogout?: () => void;
 }) {
   const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard } = useVisibleRoutes();
+  const { t } = useLanguage();
 
   const renderLinks = (routes: typeof accountRoutes) =>
     routes.map(item => {
@@ -87,7 +90,7 @@ export function DesktopSidebar({
           data-funds-action={["/transfers", "/investments"].includes(item.href) ? "" : undefined}
         >
           <item.icon size={17} strokeWidth={1.8} aria-hidden="true" />
-          <span className="whitespace-nowrap">{item.label}</span>
+          <span className="whitespace-nowrap">{t(item.i18nKey, item.label)}</span>
         </button>
       );
     });
@@ -128,6 +131,7 @@ export function DesktopSidebar({
             </div>
           </section>
         )}
+        <PWAInstallButton compact className="mb-2 text-white/90 [&>button]:w-full [&>button]:justify-start [&>button]:text-white/85 [&>button:hover]:bg-white/10" />
         {onLogout && (
           <button
             type="button"
@@ -136,7 +140,7 @@ export function DesktopSidebar({
             data-testid="sidebar-signout"
           >
             <LogOut size={15} aria-hidden="true" />
-            <span>Sign out</span>
+            <span>{t("nav.signOut", "Sign out")}</span>
           </button>
         )}
       </div>
@@ -148,6 +152,7 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
   const previousLocation = useRef(location);
   const { user } = useAuth();
   const { features } = useClientControls();
+  const { t } = useLanguage();
   const { visibleAccountRoutes, portalName, portalTagline, advisorName, advisorEmail, showAdvisorContactCard } = useVisibleRoutes();
   const canOpenAlertsInbox = features.canViewInboxTab || features.canEditPreferences;
   const { totalUnread } = useClientUnreadCounts(Boolean(user && canOpenAlertsInbox));
@@ -170,12 +175,17 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
         aria-current={active ? "page" : undefined} onClick={() => navigate(item.href)}
         data-funds-action={["/transfers", "/investments"].includes(item.href) ? "" : undefined}>
         <item.icon size={17} strokeWidth={1.8} aria-hidden="true" />
-        <span>{item.label}</span>
+        <span>{t(item.i18nKey, item.label)}</span>
       </button>
     );
   });
-  const pageLabel = location === "/profile" ? "Profile" : [...accountRoutes, ...personalRoutes].find(item =>
-    location === item.href || location.startsWith(item.href + "/"))?.label ?? "Client portal";
+  const matchedRoute = [...accountRoutes, ...personalRoutes].find(item =>
+    location === item.href || location.startsWith(item.href + "/"));
+  const pageLabel = location === "/profile"
+    ? "Profile"
+    : matchedRoute
+      ? t(matchedRoute.i18nKey, matchedRoute.label)
+      : "Client portal";
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -264,6 +274,7 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
                   aria-label="Email your advisor"><Mail size={16} aria-hidden="true" /></a>
               </section>
             )}
+            <PWAInstallButton compact className="mb-2 text-white/90 [&>button]:w-full [&>button]:justify-start [&>button]:text-white/85 [&>button:hover]:bg-white/10" />
             {onLogout && (
               <button
                 type="button"
@@ -275,7 +286,7 @@ export function SlideOutNavigation({ location, open, onOpenChange, onNavigate, o
                 data-testid="drawer-signout"
               >
                 <LogOut size={15} aria-hidden="true" />
-                <span>Sign out</span>
+                <span>{t("nav.signOut", "Sign out")}</span>
               </button>
             )}
           </div>

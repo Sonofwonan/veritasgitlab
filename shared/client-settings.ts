@@ -52,11 +52,15 @@ export type ContactDetails = z.infer<typeof contactDetailsSchema>;
 export const contactDetailsPath = "/api/client/contact-details";
 export const bankingPreferencesPath = "/api/client/preferences";
 
+export const SUPPORTED_LANGUAGES = ["en", "fr", "de", "es"] as const;
+export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+
 export const bankingPreferencesSchema = z.object({
   statementDelivery: z.enum(["electronic", "electronic_and_mail"]),
   transactionAlerts: z.boolean(),
   loginAlerts: z.boolean(),
   sessionTimeoutMinutes: z.union([z.literal(5), z.literal(10), z.literal(15), z.literal(25)]),
+  preferredLanguage: z.enum(SUPPORTED_LANGUAGES).optional().default("en"),
 }).strict();
 
 export type BankingPreferences = z.infer<typeof bankingPreferencesSchema>;
@@ -65,6 +69,7 @@ export const DEFAULT_BANKING_PREFERENCES: BankingPreferences = {
   transactionAlerts: true,
   loginAlerts: true,
   sessionTimeoutMinutes: 25,
+  preferredLanguage: "en",
 };
 
 export type RecoveryRequest = {

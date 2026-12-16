@@ -305,6 +305,10 @@ export type ClientCardRecord = {
   onlinePayments: boolean;
   internationalSpend: boolean;
   adminNotes: string | null;
+  shippingStatus?: "ordered" | "manufacturing" | "shipped" | "delivered";
+  shippingCarrier?: string | null;
+  shippingTrackingNumber?: string | null;
+  estimatedDelivery?: string | null;
   createdAt: string;
   userName?: string;
   userEmail?: string;

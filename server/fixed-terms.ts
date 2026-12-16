@@ -34,6 +34,7 @@ import { hasDatabaseConfig } from "./db";
 import { getEffectiveClientControls, getPlatformSettings, updatePlatformSettings } from "./admin-controls";
 import { recordTransactionAudit } from "./admin-ledger";
 import { dispatchNotificationToClient } from "./notifications";
+import { fetchLiveFxRate } from "./market/live-market";
 import { isInvestmentFixedTermLocked } from "./storage";
 import { audit, rateLimit, recordComplianceAudit } from "./security/store";
 
@@ -174,6 +175,17 @@ function enrichPosition(raw: any, options?: { forfeitAccruedYield?: boolean }): 
     apyPercent,
     termMonths,
     compounding,
+    payoutFrequency: (raw.payout_frequency ?? raw.payoutFrequency ?? "at_maturity") as any,
+    lastInterestPayoutAt:
+      raw.last_interest_payout_at || raw.lastInterestPayoutAt
+        ? new Date(raw.last_interest_payout_at ?? raw.lastInterestPayoutAt).toISOString()
+        : null,
+    lastPayoutAmount:
+      raw.last_payout_amount != null
+        ? String(raw.last_payout_amount)
+        : raw.lastPayoutAmount != null
+          ? String(raw.lastPayoutAmount)
+          : null,
     payoutOverride,
     earlyWithdrawalAllowed: Boolean(raw.early_withdrawal_allowed ?? raw.earlyWithdrawalAllowed),
     earlyPenaltyPercent,
@@ -289,6 +301,9 @@ export async function ensureFixedTermTables(pool: Pool): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE fixed_term_positions ADD COLUMN IF NOT EXISTS payout_frequency TEXT NOT NULL DEFAULT 'at_maturity';
+    ALTER TABLE fixed_term_positions ADD COLUMN IF NOT EXISTS last_interest_payout_at TIMESTAMPTZ;
+    ALTER TABLE fixed_term_positions ADD COLUMN IF NOT EXISTS last_payout_amount NUMERIC;
     CREATE INDEX IF NOT EXISTS fixed_term_positions_user_idx ON fixed_term_positions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS fixed_term_positions_status_idx ON fixed_term_positions(status, maturity_date);
 
@@ -630,16 +645,16 @@ export async function subscribeClientFixedTerm(
     const { rows: posRows } = await c.query(
       `INSERT INTO fixed_term_positions (
         user_id, account_id, product_id, product_name, category, currency,
-        principal_amount, apy_percent, term_months, compounding,
+        principal_amount, apy_percent, term_months, compounding, payout_frequency,
         early_withdrawal_allowed, early_penalty_percent, auto_renew, locked_by_admin,
         status, start_date, maturity_date, source_transaction_id,
         agreement_accepted_at, agreement_snapshot
       ) VALUES (
         $1,$2,$3,$4,$5,$6,
-        $7,$8,$9,$10,
-        $11,$12,$13,FALSE,
-        'active',$14,$15,$16,
-        $14,$17
+        $7,$8,$9,$10,$11,
+        $12,$13,$14,FALSE,
+        'active',$15,$16,$17,
+        $15,$18
       ) RETURNING id`,
       [
         user.id,
@@ -652,6 +667,7 @@ export async function subscribeClientFixedTerm(
         product.apyPercent,
         product.termMonths,
         product.compounding,
+        product.payoutFrequency || "at_maturity",
         product.earlyWithdrawalAllowed,
         product.earlyPenaltyPercent,
         product.autoRenewAllowed ? Boolean(input.autoRenew) : false,
@@ -804,13 +820,6 @@ export async function redeemClientMaturedPosition(
       throw Object.assign(new Error("Destination account is currently frozen."), { status: 403 });
     }
     const accCurr = accountCurrency({ currency: acc.currency }, user);
-    if (accCurr !== pos.currency) {
-      throw Object.assign(
-        new Error(`Maturity payout must settle into a ${pos.currency} account (selected account is ${accCurr}).`),
-        { status: 400 },
-      );
-    }
-
     const calc = calculateMaturityValue({
       principalAmount: pos.principalAmount,
       apyPercent: pos.apyPercent,
@@ -818,7 +827,24 @@ export async function redeemClientMaturedPosition(
       compounding: pos.compounding,
       payoutOverride: pos.payoutOverride,
     });
-    const nextBalance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + calc.maturityValueCents);
+    let settlementFormatted = calc.maturityValueFormatted;
+    let settlementCents = calc.maturityValueCents;
+    let fxClause = "";
+    if (accCurr !== pos.currency) {
+      const fxRate = await fetchLiveFxRate(pos.currency, accCurr);
+      if (!fxRate || !Number.isFinite(fxRate) || fxRate <= 0) {
+        throw Object.assign(
+          new Error(`Live FX rate for ${pos.currency}/${accCurr} is temporarily unavailable for cross-currency redemption.`),
+          { status: 503 },
+        );
+      }
+      const converted = (Number(calc.maturityValueFormatted) * fxRate).toFixed(2);
+      settlementCents = moneyToCents(converted);
+      settlementFormatted = centsToMoney(settlementCents);
+      fxClause = ` · FX ${pos.currency} ${calc.maturityValueFormatted} → ${accCurr} ${settlementFormatted} @ ${fxRate.toFixed(4)}`;
+    }
+
+    const nextBalance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + settlementCents);
     await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBalance, acc.id]);
 
     const { rows: txnRows } = await c.query(
@@ -826,7 +852,7 @@ export async function redeemClientMaturedPosition(
         from_account_id, to_account_id, amount, description, transaction_type, status, entry_origin, is_demo
       ) VALUES (NULL, $1, $2, $3, 'sell', 'completed', 'client', FALSE)
       RETURNING id`,
-      [acc.id, calc.maturityValueFormatted, `Fixed-Term Maturity Payout · ${pos.productName}`],
+      [acc.id, settlementFormatted, `Fixed-Term Maturity Payout · ${pos.productName}${fxClause}`],
     );
     txnId = Number(txnRows[0].id);
     await c.query(`SELECT record_cash_posting($1, $2)`, [txnId, acc.id]);
@@ -839,10 +865,10 @@ export async function redeemClientMaturedPosition(
            payout_transaction_id = $2,
            updated_at = NOW()
        WHERE id = $3`,
-      [calc.maturityValueFormatted, txnId, positionId],
+      [settlementFormatted, txnId, positionId],
     );
-    payoutCurrency = pos.currency;
-    payoutFormatted = formatBalance(calc.maturityValueFormatted, payoutCurrency as any);
+    payoutCurrency = accCurr;
+    payoutFormatted = formatBalance(settlementFormatted, payoutCurrency as any);
     destAccLabel = accountLabel({ accountType: acc.account_type, displayName: acc.display_name });
     await c.query("COMMIT");
   } catch (err) {
@@ -1670,6 +1696,214 @@ export async function processMaturedAutoRenewPositions(
   }
 
   return { processedCount: renewals.length, renewals };
+}
+
+export async function processFixedTermLifecycle(
+  pool: Pool,
+  options: { now?: Date; staffName?: string; notifyClient?: boolean } = {},
+): Promise<{
+  renewals: AutoRenewRunResult;
+  autoSettledCount: number;
+  periodicInterestPayouts: number;
+}> {
+  const now = options.now ?? new Date();
+  const staffName = options.staffName ?? "System Fixed-Term Lifecycle";
+  const notifyClient = options.notifyClient !== false;
+
+  const renewals = await processMaturedAutoRenewPositions(pool, { now, staffName, notifyClient });
+  let autoSettledCount = 0;
+  let periodicInterestPayouts = 0;
+
+  if (!hasDatabaseConfig) {
+    // Auto-settle matured non-renewing memory positions with a valid linked account
+    for (const pos of Array.from(memoryPositions.values())) {
+      if (
+        !pos.autoRenew &&
+        !pos.lockedByAdmin &&
+        ["active", "matured"].includes(pos.status) &&
+        new Date(pos.maturityDate).getTime() <= now.getTime() &&
+        pos.accountId
+      ) {
+        const acc = memoryContext?.accounts.get(pos.accountId);
+        if (acc && !acc.isFrozen) {
+          const calc = calculateMaturityValue({
+            principalAmount: pos.principalAmount,
+            apyPercent: pos.apyPercent,
+            termMonths: pos.termMonths,
+            compounding: pos.compounding,
+            payoutOverride: pos.payoutOverride,
+          });
+          acc.balance = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + calc.maturityValueCents);
+          const txnId = memoryContext ? memoryContext.nextTransactionId() : memoryPositionNextId + 5000;
+          if (memoryContext) {
+            memoryContext.transactions.set(txnId, {
+              id: txnId,
+              fromAccountId: null,
+              toAccountId: acc.id,
+              amount: calc.maturityValueFormatted,
+              transactionType: "sell",
+              status: "completed",
+              description: `Fixed-Term Auto-Settlement · ${pos.productName}`,
+              createdAt: now,
+            });
+          }
+          memoryPositions.set(
+            pos.id,
+            enrichPosition({
+              ...pos,
+              status: "redeemed",
+              redeemedAt: now.toISOString(),
+              redeemedAmount: calc.maturityValueFormatted,
+              payoutTransactionId: txnId,
+              updatedByStaffName: staffName,
+              updatedAt: now.toISOString(),
+            }),
+          );
+          autoSettledCount++;
+        }
+      }
+    }
+    return { renewals, autoSettledCount, periodicInterestPayouts };
+  }
+
+  // 1. Periodic interest payouts (monthly / quarterly / annual) for active non-maturity positions
+  const periodDaysMap: Record<string, number> = { monthly: 30, quarterly: 90, annual: 365 };
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    const { rows: periodicRows } = await c.query(
+      `SELECT fp.*
+       FROM fixed_term_positions fp
+       WHERE fp.status = 'active'
+         AND fp.locked_by_admin = FALSE
+         AND fp.account_id IS NOT NULL
+         AND fp.payout_frequency IN ('monthly', 'quarterly', 'annual')
+         AND fp.maturity_date > $1
+       FOR UPDATE SKIP LOCKED`,
+      [now],
+    );
+    for (const raw of periodicRows) {
+      const intervalDays = periodDaysMap[String(raw.payout_frequency)] ?? 365;
+      const lastAnchor = raw.last_interest_payout_at
+        ? new Date(raw.last_interest_payout_at)
+        : new Date(raw.start_date);
+      const elapsedDays = (now.getTime() - lastAnchor.getTime()) / 86_400_000;
+      if (elapsedDays < intervalDays) continue;
+
+      const { rows: accRows } = await c.query(
+        `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [raw.account_id, raw.user_id],
+      );
+      if (!accRows[0] || accRows[0].is_frozen) continue;
+      const acc = accRows[0];
+      const principal = Number(raw.principal_amount || 0);
+      const apy = Number(raw.apy_percent || 0);
+      const coupon = (principal * (apy / 100) * (intervalDays / 365)).toFixed(2);
+      const couponCents = moneyToCents(coupon);
+      if (couponCents <= 0n) continue;
+
+      const nextBal = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + couponCents);
+      await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBal, acc.id]);
+      const { rows: txnRows } = await c.query(
+        `INSERT INTO transactions (
+          from_account_id, to_account_id, amount, description, transaction_type, status,
+          entry_origin, created_by_staff_name, audit_reason, is_demo
+        ) VALUES (NULL, $1, $2, $3, 'deposit', 'completed', 'staff', $4, $5, FALSE)
+        RETURNING id`,
+        [
+          acc.id,
+          coupon,
+          `Fixed-Term ${raw.payout_frequency} Interest Distribution · ${raw.product_name}`,
+          staffName,
+          `Periodic coupon FT-${raw.id}`,
+        ],
+      );
+      await c.query(`SELECT record_cash_posting($1, $2)`, [Number(txnRows[0].id), acc.id]);
+      await c.query(
+        `UPDATE fixed_term_positions
+         SET last_interest_payout_at = $1,
+             last_payout_amount = $2,
+             updated_by_staff_name = $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [now, coupon, staffName, raw.id],
+      );
+      periodicInterestPayouts++;
+    }
+
+    // 2. Auto-settle matured non-renewing contracts into linked cash accounts
+    const { rows: maturedRows } = await c.query(
+      `SELECT fp.*
+       FROM fixed_term_positions fp
+       WHERE fp.auto_renew = FALSE
+         AND fp.locked_by_admin = FALSE
+         AND fp.account_id IS NOT NULL
+         AND fp.status IN ('active', 'matured')
+         AND fp.maturity_date <= $1
+       ORDER BY fp.maturity_date ASC, fp.id ASC
+       FOR UPDATE SKIP LOCKED`,
+      [now],
+    );
+    for (const raw of maturedRows) {
+      const { rows: accRows } = await c.query(
+        `SELECT * FROM accounts WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [raw.account_id, raw.user_id],
+      );
+      if (!accRows[0] || accRows[0].is_frozen) continue;
+      const acc = accRows[0];
+      const accCurr = accountCurrency({ currency: acc.currency });
+      if (accCurr !== String(raw.currency || "CAD")) {
+        // Skip automatic cross-currency sweep if account currency differs; client/admin can pick destination
+        continue;
+      }
+      const calc = calculateMaturityValue({
+        principalAmount: String(raw.principal_amount),
+        apyPercent: String(raw.apy_percent),
+        termMonths: Number(raw.term_months),
+        compounding: raw.compounding,
+        payoutOverride: raw.payout_override != null ? String(raw.payout_override) : null,
+      });
+      const nextBal = centsToMoney(moneyToCents(String(acc.balance ?? "0")) + calc.maturityValueCents);
+      await c.query(`UPDATE accounts SET balance = $1 WHERE id = $2`, [nextBal, acc.id]);
+      const { rows: txnRows } = await c.query(
+        `INSERT INTO transactions (
+          from_account_id, to_account_id, amount, description, transaction_type, status,
+          entry_origin, created_by_staff_name, approved_by_staff_name, approved_at, audit_reason, is_demo
+        ) VALUES (NULL, $1, $2, $3, 'sell', 'completed', 'staff', $4, $4, NOW(), $5, FALSE)
+        RETURNING id`,
+        [
+          acc.id,
+          calc.maturityValueFormatted,
+          `Fixed-Term Auto-Settlement · ${raw.product_name}`,
+          staffName,
+          `Automatic maturity cash payout FT-${raw.id}`,
+        ],
+      );
+      const payoutTxnId = Number(txnRows[0].id);
+      await c.query(`SELECT record_cash_posting($1, $2)`, [payoutTxnId, acc.id]);
+      await c.query(
+        `UPDATE fixed_term_positions
+         SET status = 'redeemed',
+             redeemed_at = NOW(),
+             redeemed_amount = $1,
+             payout_transaction_id = $2,
+             updated_by_staff_name = $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [calc.maturityValueFormatted, payoutTxnId, staffName, raw.id],
+      );
+      autoSettledCount++;
+    }
+
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+
+  return { renewals, autoSettledCount, periodicInterestPayouts };
 }
 
 export function registerFixedTermRoutes(
@@ -3858,13 +4092,19 @@ export function registerFixedTermRoutes(
 
   app.post("/api/admin/fixed-terms/process-auto-renew", requireAdmin, async (req, res) => {
     try {
-      const result = await processMaturedAutoRenewPositions(pool, {
+      const result = await processFixedTermLifecycle(pool, {
         staffName: staffLabel(req),
         notifyClient: req.body?.notifyClient !== false,
       });
-      res.json({ ok: true, ...result });
+      res.json({
+        ok: true,
+        ...result.renewals,
+        autoSettledCount: result.autoSettledCount,
+        periodicInterestPayouts: result.periodicInterestPayouts,
+        totalLifecycleProcessed: result.renewals.processedCount + result.autoSettledCount,
+      });
     } catch (err: any) {
-      res.status(err?.status || 500).json({ message: err?.message || "Failed to process fixed-term auto-renewals." });
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to process fixed-term lifecycle." });
     }
   });
 
@@ -3874,8 +4114,8 @@ export function registerFixedTermRoutes(
     process.env.DISABLE_FIXED_TERM_SCHEDULER !== "true"
   ) {
     const runSafely = () => {
-      void processMaturedAutoRenewPositions(pool).catch((err) => {
-        console.warn("[fixed-terms] Auto-renew check skipped:", err?.message || err);
+      void processFixedTermLifecycle(pool).catch((err) => {
+        console.warn("[fixed-terms] Lifecycle check skipped:", err?.message || err);
       });
     };
     const startupTimer = setTimeout(runSafely, 30_000);

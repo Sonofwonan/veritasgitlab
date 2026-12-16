@@ -2,12 +2,12 @@ import { useAccounts, useAccountTransactions } from "@/hooks/use-finances";
 import { LayoutShell } from "@/components/layout-shell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardDescription } from "@/components/ui/card";
-import { ArrowLeft, Download, Info, ChevronDown } from "lucide-react";
-import { useLocation } from "wouter";
-import { useParams } from "wouter";
+import { ArrowLeft, Download, ChevronDown, FileText, Trash2, Loader2 } from "lucide-react";
+import { useLocation, useParams } from "wouter";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useEffect, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { ClientFees } from "@/components/fees/client-fees";
 import { accountCurrency, transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
@@ -17,6 +17,9 @@ import { useClientFeeSummary } from "@/hooks/use-fees";
 import { accountStatementCsv } from "@/lib/account-statement";
 import { accountLabel, maskAccountNumber, transactionDate, type CashPosting } from "@shared/account-display";
 import { TransactionAmountBalance } from "@/components/transaction-amount-balance";
+import { TransactionDetailModal } from "@/components/transaction-detail-modal";
+import { downloadMonthlyStatementPdf } from "@/lib/pdf-documents";
+import { useToast } from "@/hooks/use-toast";
 
 function exportStatement(account: { id: number; accountType: string; accountNumber?: string }, transactions: any[] = [], currency: BalanceCurrency = "CAD") {
   const number = account.accountNumber || "account-number-unavailable";
@@ -37,10 +40,34 @@ export default function AccountDetailPage() {
   const [, setLocation] = useLocation();
   const { data: accounts, isLoading: accountsLoading, isError: accountsError, refetch: refetchAccounts } = useAccounts();
   const feeSummary = useClientFeeSummary();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [selectedTxn, setSelectedTxn] = useState<any>(null);
   const [servicesOpen, setServicesOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const detailsTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const closeAccountMutation = useMutation({
+    mutationFn: async (targetId: number) => {
+      const res = await fetch(`/api/accounts/${targetId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || "Unable to close this account.");
+      }
+    },
+    onSuccess: () => {
+      toast({ title: "Account closed", description: "Your zero-balance account has been closed." });
+      void queryClient.invalidateQueries({ queryKey: ["/api/accounts"] });
+      setLocation("/accounts");
+    },
+    onError: (err: Error) => {
+      toast({ title: "Cannot close account", description: err.message, variant: "destructive" });
+    },
+  });
   
   const accountId = parseInt(params.id as string);
   const foundAccount = accounts?.find(a => a.id === accountId);
@@ -121,10 +148,27 @@ export default function AccountDetailPage() {
                 {accountLabel(account)}
               </h1>
               <p className="mt-1.5 font-mono text-xs tracking-wide text-slate-500 dark:text-muted-foreground">{maskAccountNumber(account.accountNumber)}</p>
-              <Button ref={detailsTriggerRef} type="button" variant="outline" size="sm" className="mt-4 w-fit rounded-md border-slate-200 dark:border-border text-xs"
-                aria-haspopup="dialog" aria-controls="account-details-dialog" onClick={() => setDetailsOpen(true)}>
-                Account details
-              </Button>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <Button ref={detailsTriggerRef} type="button" variant="outline" size="sm" className="w-fit rounded-md border-slate-200 dark:border-border text-xs"
+                  aria-haspopup="dialog" aria-controls="account-details-dialog" onClick={() => setDetailsOpen(true)}>
+                  Account details
+                </Button>
+                {features.canCloseOwnAccounts && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCloseConfirmOpen(true)}
+                    disabled={Math.abs(Number(account.balance || 0)) > 0.001 || Boolean((account as any).isFrozen)}
+                    title={Math.abs(Number(account.balance || 0)) > 0.001 ? "Transfer balance to 0.00 before closing" : "Close zero-balance account"}
+                    data-testid="button-close-account"
+                    className="w-fit rounded-md border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 text-xs gap-1.5"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Close Account
+                  </Button>
+                )}
+              </div>
             </div>
             <div className="min-w-0 [container-type:inline-size] pt-4 border-t border-slate-100 dark:border-border sm:border-t-0 sm:border-l sm:border-slate-200/80 sm:pl-6 sm:pt-0 sm:text-right" data-testid="account-detail-balance">
               {balanceError ? (
@@ -217,10 +261,49 @@ export default function AccountDetailPage() {
               <CardDescription className="mt-0.5 text-xs">Recorded activity for this account</CardDescription>
             </div>
             {features.canExportStatements && (
-              <Button data-testid="button-export-statement" aria-label="Export" title="Export statement" variant="outline" size="sm" className="h-9 w-9 shrink-0 rounded-md border-slate-200 dark:border-border p-0 sm:h-9 sm:w-auto sm:gap-2 sm:px-3" disabled={transactionsLoading || transactionsError} onClick={() => exportStatement(account, transactions || [], currency)}>
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline text-xs">Export CSV</span>
-              </Button>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button data-testid="button-export-statement" aria-label="Export CSV" title="Export CSV statement" variant="outline" size="sm" className="h-9 rounded-md border-slate-200 dark:border-border gap-1.5 px-3 text-xs" disabled={transactionsLoading || transactionsError} onClick={() => exportStatement(account, transactions || [], currency)}>
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">CSV</span>
+                </Button>
+                <Button
+                  data-testid="button-export-pdf-statement"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 rounded-md border-slate-200 dark:border-border gap-1.5 px-3 text-xs"
+                  disabled={transactionsLoading || transactionsError}
+                  onClick={() =>
+                    downloadMonthlyStatementPdf({
+                      statementPeriod: new Date().toISOString().slice(0, 7),
+                      generatedAt: new Date().toISOString(),
+                      client: { name: user?.name || "Client", email: user?.email || "" },
+                      accounts: [{
+                        id: account.id,
+                        accountNumber: account.accountNumber,
+                        accountType: account.accountType,
+                        displayName: account.displayName,
+                        currency,
+                        balance: String(account.balance || "0.00"),
+                      }],
+                      transactions: (transactions || []).map((t: any) => ({
+                        id: t.id,
+                        transactionType: t.transactionType || "transfer",
+                        status: t.status,
+                        amount: String(t.amount),
+                        currency,
+                        description: transactionDescription(t.description, currency, t.transactionType),
+                        createdAt: t.createdAt ? new Date(t.createdAt).toISOString() : new Date().toISOString(),
+                        fxRate: t.fxRate,
+                        fxFromCurrency: t.fxFromCurrency,
+                        fxToCurrency: t.fxToCurrency,
+                      })),
+                    })
+                  }
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">PDF Statement</span>
+                </Button>
+              </div>
             )}
           </CardHeader>
           <CardContent className="p-0">
@@ -289,65 +372,19 @@ export default function AccountDetailPage() {
               )}
             </div>
 
-            <Dialog open={!!selectedTxn} onOpenChange={(open) => !open && setSelectedTxn(null)}>
-              <DialogContent className="max-h-[90dvh] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-md border-slate-200 dark:border-border bg-white dark:bg-card">
-                <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2 font-sans font-semibold text-xl">
-                    <Info className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
-                    Transaction Details
-                  </DialogTitle>
-                  <DialogDescription className="text-xs">
-                    Review the recorded transaction details.
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="min-w-0 divide-y divide-slate-100 dark:divide-border py-2">
-                  <div className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                    <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Description</span>
-                    <span className="break-words text-sm font-medium sm:text-right">{transactionDescription(selectedTxn?.description,currency,selectedTxn?.transactionType)}</span>
-                  </div>
-                  <div className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                    <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Amount</span>
-                    <span className={cn("whitespace-nowrap font-sans text-base font-semibold tabular-nums sm:text-right", selectedTxn?.status === 'pending' ? "text-amber-700 dark:text-amber-300" : (selectedTxn?.toAccountId === accountId ? "text-emerald-700 dark:text-emerald-300" : "text-slate-900 dark:text-foreground"))}>
-                      {selectedTxn && `${selectedTxn.toAccountId === accountId ? "+" : "−"}${money(selectedTxn.amount)}`}
-                    </span>
-                  </div>
-                  {(selectedTxn?.cashPostings as CashPosting[] | undefined)?.filter(posting => posting.accountId === accountId).map(posting => (
-                    <div key={posting.accountId} className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                      <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Balance after transaction</span>
-                      <span className="font-sans text-sm font-semibold tabular-nums sm:text-right">{money(posting.balanceAfter)}</span>
-                    </div>
-                  ))}
-                  <div className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                    <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Status</span>
-                    <span className={cn(
-                      "text-xs font-semibold capitalize",
-                      selectedTxn?.status === 'completed'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : selectedTxn?.status === 'failed'
-                          ? 'text-rose-700 dark:text-rose-400'
-                          : 'text-amber-700 dark:text-amber-400'
-                    )}>
-                      {selectedTxn?.status}
-                    </span>
-                  </div>
-                  <div className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                    <span className="shrink-0 text-xs text-slate-500 dark:text-muted-foreground">Date</span>
-                    <span className="font-sans tabular-nums text-xs sm:text-right">{selectedTxn?.createdAt && transactionDate(selectedTxn.createdAt,true)}</span>
-                  </div>
-                  {selectedTxn?.status === 'pending' && (
-                    <div className="mt-2 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3">
-                      <p className="mb-1 text-xs font-semibold text-amber-800 dark:text-amber-300">Security Notice</p>
-                      <p className="text-xs leading-relaxed text-amber-800/85 dark:text-amber-200/80">
-                        This transaction is currently undergoing institutional verification and will remain pending until settlement.
-                      </p>
-                    </div>
-                  )}
-                </div>
-                <Button onClick={() => setSelectedTxn(null)} className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md">
-                  Close
-                </Button>
-              </DialogContent>
-            </Dialog>
+            <TransactionDetailModal
+              transaction={selectedTxn}
+              open={Boolean(selectedTxn)}
+              onOpenChange={(open) => {
+                if (!open) setSelectedTxn(null);
+              }}
+              holderName={user?.name || "Client"}
+              accountLabelText={accountLabel(account)}
+              currency={currency}
+              displayAmount={selectedTxn ? `${selectedTxn.toAccountId === accountId ? "+" : "−"}${money(selectedTxn.amount)}` : ""}
+              scopedAccountId={accountId}
+              hideBalances={features.forceHideBalances}
+            />
           </CardContent>
         </Card>
         )}
@@ -377,6 +414,32 @@ export default function AccountDetailPage() {
           </div>
         </section>
         )}
+        <Dialog open={closeConfirmOpen} onOpenChange={setCloseConfirmOpen}>
+          <DialogContent className="sm:max-w-md border-slate-200 dark:border-border bg-white dark:bg-card">
+            <DialogHeader>
+              <DialogTitle>Close Account</DialogTitle>
+              <DialogDescription className="text-xs">
+                Confirm permanent closure of <strong>{accountLabel(account)}</strong> ({maskAccountNumber(account.accountNumber)}).
+                Accounts must have a 0.00 cash balance, zero active holdings, and no active fixed-term contracts.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setCloseConfirmOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={closeAccountMutation.isPending}
+                onClick={() => closeAccountMutation.mutate(account.id)}
+                data-testid="confirm-close-account-btn"
+              >
+                {closeAccountMutation.isPending && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+                Confirm Account Closure
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     </LayoutShell>
   );

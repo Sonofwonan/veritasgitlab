@@ -11,6 +11,9 @@ import { applyThemeMode, normalizeThemeMode, readStoredThemeMode } from "@/lib/t
 import { useClientControls } from "@/hooks/use-client-controls";
 import { applySiteTheme, normalizeSiteThemeId } from "@/lib/site-theme";
 import { FloatingGuestSupport } from "@/components/floating-guest-support";
+import { LanguageProvider, normalizeLanguage, useLanguage } from "@/lib/i18n";
+import { OfflineIndicator } from "@/lib/pwa";
+import { bankingPreferencesPath } from "@shared/client-settings";
 
 import NotFound from "@/pages/not-found";
 import HomePage from "@/pages/home";
@@ -135,6 +138,29 @@ function ThemeSync() {
   return null;
 }
 
+function LanguageSync() {
+  const { user } = useAuth();
+  const { setLanguage } = useLanguage();
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    fetch(bankingPreferencesPath, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((prefs) => {
+        if (active && prefs?.preferredLanguage) {
+          setLanguage(normalizeLanguage(prefs.preferredLanguage));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, setLanguage]);
+
+  return null;
+}
+
 function PublicGuestSupport() {
   const { user, isLoading } = useAuth();
   const [location] = useLocation();
@@ -146,12 +172,16 @@ function PublicGuestSupport() {
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <ThemeSync />
-        <Toaster />
-        <Router />
-        <PublicGuestSupport />
-      </TooltipProvider>
+      <LanguageProvider>
+        <TooltipProvider>
+          <ThemeSync />
+          <LanguageSync />
+          <Toaster />
+          <OfflineIndicator />
+          <Router />
+          <PublicGuestSupport />
+        </TooltipProvider>
+      </LanguageProvider>
     </QueryClientProvider>
   );
 }

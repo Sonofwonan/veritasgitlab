@@ -80,6 +80,13 @@ export function HoldingsAndCardsPanel({
   const [editExpiry, setEditExpiry] = useState("");
   const [editLimit, setEditLimit] = useState("");
   const [editNotes, setEditNotes] = useState("");
+  const [editShippingStatus, setEditShippingStatus] = useState<"ordered" | "manufacturing" | "shipped" | "delivered">("ordered");
+  const [editShippingCarrier, setEditShippingCarrier] = useState("");
+  const [editTrackingNumber, setEditTrackingNumber] = useState("");
+  const [editEstimatedDelivery, setEditEstimatedDelivery] = useState("");
+  const [chargeMerchant, setChargeMerchant] = useState("");
+  const [chargeCategory, setChargeCategory] = useState("Retail & Dining");
+  const [chargeAmount, setChargeAmount] = useState("125.00");
   const [editingHoldingTerm, setEditingHoldingTerm] = useState<HoldingFixedTermTarget | null>(null);
 
   const openEditCard = (card: ClientCardRecord) => {
@@ -92,6 +99,13 @@ export function HoldingsAndCardsPanel({
     setEditExpiry(card.expiry || "");
     setEditLimit(String(Number(card.dailyLimit || 10000)));
     setEditNotes(card.adminNotes || "");
+    setEditShippingStatus((card.shippingStatus as any) || "ordered");
+    setEditShippingCarrier(card.shippingCarrier || "");
+    setEditTrackingNumber(card.shippingTrackingNumber || "");
+    setEditEstimatedDelivery(card.estimatedDelivery || "");
+    setChargeMerchant("");
+    setChargeCategory("Retail & Dining");
+    setChargeAmount("125.00");
   };
 
   const cardsQuery = useQuery<ClientCardRecord[]>({
@@ -159,6 +173,51 @@ export function HoldingsAndCardsPanel({
     onError: (err: any) => {
       toast({ title: "Update failed", description: err.message, variant: "destructive" });
     },
+  });
+
+  const updateShippingMutation = useMutation({
+    mutationFn: async (cardId: number) => {
+      const res = await adminFetch(`/api/admin/cards/${cardId}/shipping`, adminKey, {
+        method: "PATCH",
+        body: JSON.stringify({
+          shippingStatus: editShippingStatus,
+          shippingCarrier: editShippingCarrier.trim() || null,
+          shippingTrackingNumber: editTrackingNumber.trim() || null,
+          estimatedDelivery: editEstimatedDelivery.trim() || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to update card shipping");
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/api/admin/cards"] });
+      toast({ title: "Card shipping tracker updated" });
+    },
+    onError: (err: any) => toast({ title: "Shipping update failed", description: err.message, variant: "destructive" }),
+  });
+
+  const simulateChargeMutation = useMutation({
+    mutationFn: async (cardId: number) => {
+      const res = await adminFetch(`/api/admin/cards/${cardId}/charge`, adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          merchant: chargeMerchant.trim(),
+          category: chargeCategory.trim() || "Retail & Dining",
+          amount: Number(chargeAmount),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Card charge failed");
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["/api/admin/cards"] });
+      qc.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setChargeMerchant("");
+      toast({ title: "Card charge posted", description: "Linked account debited and card activity recorded." });
+    },
+    onError: (err: any) => toast({ title: "Card charge failed", description: err.message, variant: "destructive" }),
   });
 
   const deleteCardMutation = useMutation({
@@ -859,7 +918,7 @@ export function HoldingsAndCardsPanel({
       </Dialog>
 
       <Dialog open={Boolean(editingCard)} onOpenChange={(open) => !open && setEditingCard(null)}>
-        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-md" data-testid="dialog-edit-card">
+        <DialogContent className="bg-[#0E1623] border-slate-800 text-white sm:max-w-lg max-h-[90dvh] overflow-y-auto" data-testid="dialog-edit-card">
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">Edit Wealth Card</DialogTitle>
           </DialogHeader>
@@ -964,6 +1023,95 @@ export function HoldingsAndCardsPanel({
                       placeholder="Compliance or custody note…"
                       className="bg-slate-900 border-slate-700 text-white h-9"
                     />
+                  </div>
+
+                  {/* Physical Card Shipping Tracker */}
+                  <div className="pt-3 border-t border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-200">Physical Card Shipping Tracker</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={updateShippingMutation.isPending}
+                        onClick={() => updateShippingMutation.mutate(editingCard.id)}
+                        className="h-7 text-[11px] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+                      >
+                        {updateShippingMutation.isPending ? "Saving…" : "Update Shipping"}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={editShippingStatus}
+                        onChange={(e) => setEditShippingStatus(e.target.value as any)}
+                        className="h-8 rounded border border-slate-700 bg-slate-900 px-2 text-white"
+                      >
+                        <option value="ordered">Ordered</option>
+                        <option value="manufacturing">Manufacturing</option>
+                        <option value="shipped">Shipped</option>
+                        <option value="delivered">Delivered</option>
+                      </select>
+                      <Input
+                        value={editShippingCarrier}
+                        onChange={(e) => setEditShippingCarrier(e.target.value)}
+                        placeholder="Carrier (e.g. FedEx Priority)"
+                        className="h-8 bg-slate-900 border-slate-700 text-white"
+                      />
+                      <Input
+                        value={editTrackingNumber}
+                        onChange={(e) => setEditTrackingNumber(e.target.value)}
+                        placeholder="Tracking Number"
+                        className="h-8 bg-slate-900 border-slate-700 text-white font-mono"
+                      />
+                      <Input
+                        value={editEstimatedDelivery}
+                        onChange={(e) => setEditEstimatedDelivery(e.target.value)}
+                        placeholder="Est. Delivery (e.g. Dec 22)"
+                        className="h-8 bg-slate-900 border-slate-700 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Simulate Card Authorization / Spend */}
+                  <div className="pt-3 border-t border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-200">Post / Simulate Card Charge</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          chargeMerchant.trim().length < 2 ||
+                          !(Number(chargeAmount) > 0) ||
+                          simulateChargeMutation.isPending
+                        }
+                        onClick={() => simulateChargeMutation.mutate(editingCard.id)}
+                        className="h-7 text-[11px] border-sky-500/40 text-sky-300 hover:bg-sky-500/10"
+                      >
+                        {simulateChargeMutation.isPending ? "Posting…" : "Post Card Charge"}
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <Input
+                        value={chargeMerchant}
+                        onChange={(e) => setChargeMerchant(e.target.value)}
+                        placeholder="Merchant (e.g. Zurich Hotel)"
+                        className="h-8 bg-slate-900 border-slate-700 text-white"
+                      />
+                      <Input
+                        value={chargeCategory}
+                        onChange={(e) => setChargeCategory(e.target.value)}
+                        placeholder="Category"
+                        className="h-8 bg-slate-900 border-slate-700 text-white"
+                      />
+                      <Input
+                        value={chargeAmount}
+                        onChange={(e) => setChargeAmount(e.target.value)}
+                        inputMode="decimal"
+                        placeholder="Amount"
+                        className="h-8 bg-slate-900 border-slate-700 text-white font-mono"
+                      />
+                    </div>
                   </div>
                 </div>
                 <DialogFooter>

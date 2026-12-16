@@ -1,21 +1,38 @@
 import { useInvestments, useAccounts, useBuyInvestment, useSellInvestment } from "@/hooks/use-finances";
-import { useFixedTermProducts, useRequestHoldingEarlyRelease } from "@/hooks/use-fixed-terms";
+import {
+  useFixedTermPositions,
+  useFixedTermProducts,
+  useRedeemMaturedFixedTerm,
+  useRequestEarlyExitFixedTerm,
+  useRequestHoldingEarlyRelease,
+  useSubscribeFixedTerm,
+  useToggleFixedTermAutoRenew,
+} from "@/hooks/use-fixed-terms";
 import { DEFAULT_ETF_SYMBOLS, DEFAULT_STOCK_SYMBOLS } from "@shared/market";
 import { accountLabel } from "@shared/account-display";
 import { accountCurrency, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import {
   DEFAULT_EARLY_RELEASE_POLICY,
+  FIXED_TERM_CATEGORY_LABELS,
+  FIXED_TERM_STATUS_LABELS,
   addMonthsUtc,
   calculateHoldingEarlyExitPenalty,
   formatCompactRemainingCountdown,
   formatCompactTermShort,
+  type FixedTermPosition,
   type FixedTermProduct,
 } from "@shared/fixed-terms";
+import type { InvestmentOrderRecord, TaxLotRecord, WatchlistItemRecord } from "@shared/wealth-automation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@shared/routes";
+import { apiRequest } from "@/lib/queryClient";
+import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, PieChart, Pie, Cell } from "recharts";
 import { LayoutShell } from "@/components/layout-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -44,6 +61,10 @@ import {
   MessageSquare,
   ArrowUpRight,
   ShieldCheck,
+  BookmarkPlus,
+  Trash2,
+  XCircle,
+  Layers,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useLocation } from "wouter";
@@ -54,6 +75,9 @@ import { formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { formatBankingAmountOnBlur, validatePositiveAmount } from "@shared/banking-validation";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
+import { useLanguage } from "@/lib/i18n";
+
+const ALLOCATION_PALETTE = ["#0A1D37", "#0F766E", "#1D4ED8", "#B45309", "#6D28D9", "#0369A1"];
 
 const STOCKS = [...DEFAULT_STOCK_SYMBOLS];
 const ETFS = [...DEFAULT_ETF_SYMBOLS];
@@ -372,7 +396,17 @@ export default function InvestmentsPage() {
   const [earlyReleaseTarget, setEarlyReleaseTarget] = useState<NonNullable<typeof investments>[number] | null>(null);
   const [earlyReleaseReason, setEarlyReleaseReason] = useState("");
 
+  const queryClient = useQueryClient();
+  const { t } = useLanguage();
+  const subscribeFixedTerm = useSubscribeFixedTerm();
+  const toggleAutoRenew = useToggleFixedTermAutoRenew();
+  const requestFixedTermEarlyExit = useRequestEarlyExitFixedTerm();
+  const redeemFixedTerm = useRedeemMaturedFixedTerm();
+
   const fixedTermProductsQuery = useFixedTermProducts(
+    Boolean(user && features.canViewInvestments && features.canViewFixedTerms),
+  );
+  const fixedTermPositionsQuery = useFixedTermPositions(
     Boolean(user && features.canViewInvestments && features.canViewFixedTerms),
   );
   const activeFixedTermProducts = useMemo(
@@ -382,6 +416,35 @@ export default function InvestmentsPage() {
         .sort((a, b) => a.termMonths - b.termMonths || a.sortOrder - b.sortOrder),
     [fixedTermProductsQuery.data],
   );
+
+  const ordersQuery = useQuery<InvestmentOrderRecord[]>({
+    queryKey: ["/api/investment-orders"],
+    queryFn: async () => (await apiRequest("GET", "/api/investment-orders")).json(),
+    enabled: Boolean(user && features.canViewInvestments),
+  });
+  const watchlistQuery = useQuery<WatchlistItemRecord[]>({
+    queryKey: ["/api/watchlist"],
+    queryFn: async () => (await apiRequest("GET", "/api/watchlist")).json(),
+    enabled: Boolean(user && features.canViewInvestments),
+  });
+  const taxLotsQuery = useQuery<TaxLotRecord[]>({
+    queryKey: ["/api/investments/tax-lots"],
+    queryFn: async () => (await apiRequest("GET", "/api/investments/tax-lots")).json(),
+    enabled: Boolean(user && features.canViewInvestments),
+  });
+  const analyticsQuery = useQuery<{
+    cashTotal: number;
+    holdingsMarketValue: number;
+    fixedTermValue: number;
+    unrealizedPnl: number;
+    realizedPnl: number;
+    allocation: Array<{ name: string; value: number; kind: string }>;
+    valuationHistory: Array<{ month: string; netWorth: number }>;
+  }>({
+    queryKey: ["/api/investments/analytics"],
+    queryFn: async () => (await apiRequest("GET", "/api/investments/analytics")).json(),
+    enabled: Boolean(user && features.canViewInvestments),
+  });
 
   useEffect(() => {
     if (!features.canViewInvestments) {
@@ -394,7 +457,7 @@ export default function InvestmentsPage() {
     const param = new URLSearchParams(window.location.search).get("symbol")?.trim().toUpperCase();
     return param || "AAPL";
   }, []);
-  const [activeTab, setActiveTab] = useState<"stocks" | "etfs" | "cash">(
+  const [activeTab, setActiveTab] = useState<"stocks" | "etfs" | "cash" | "fixed-terms">(
     ETFS.includes(initialSymbol as (typeof ETFS)[number]) ? "etfs" : "stocks",
   );
   const [chartSymbol, setChartSymbol] = useState(initialSymbol);
@@ -408,6 +471,26 @@ export default function InvestmentsPage() {
   const [selectedAccount, setSelectedAccount] = useState<string>("");
   const [stockTermProductId, setStockTermProductId] = useState<string>("");
   const [stockTermAgreed, setStockTermAgreed] = useState(false);
+  const [stockOrderType, setStockOrderType] = useState<"market" | "limit" | "stop">("market");
+  const [stockLimitPrice, setStockLimitPrice] = useState("");
+  const [stockStopPrice, setStockStopPrice] = useState("");
+  const [stockTimeInForce, setStockTimeInForce] = useState<"gtc" | "day">("gtc");
+  const [stockCostBasisMethod, setStockCostBasisMethod] = useState<"fifo" | "lifo" | "average">("fifo");
+  const [orderSharesBuy, setOrderSharesBuy] = useState("");
+
+  // Watchlist add state
+  const [watchSymbol, setWatchSymbol] = useState("AAPL");
+  const [watchTargetPrice, setWatchTargetPrice] = useState("");
+
+  // Fixed-term standalone mandate state
+  const [ftProductId, setFtProductId] = useState<string>("");
+  const [ftAccountId, setFtAccountId] = useState<string>("");
+  const [ftAmount, setFtAmount] = useState("");
+  const [ftAutoRenew, setFtAutoRenew] = useState(false);
+  const [ftAgreed, setFtAgreed] = useState(false);
+  const [ftDestinationMap, setFtDestinationMap] = useState<Record<number, string>>({});
+  const [ftEarlyTarget, setFtEarlyTarget] = useState<FixedTermPosition | null>(null);
+  const [ftEarlyReason, setFtEarlyReason] = useState("");
 
   // ETF/Fractional Trading State
   const [selectedETF, setSelectedETF] = useState(
@@ -583,6 +666,66 @@ export default function InvestmentsPage() {
   const requiresInitialFixedTerm = features.canViewFixedTerms && eligibleStockTerms.length > 0;
   const requiresInitialEtfFixedTerm = features.canViewFixedTerms && eligibleEtfTerms.length > 0;
 
+  const createLimitStopOrder = useMutation({
+    mutationFn: async (payload: {
+      accountId: number;
+      symbol: string;
+      side: "buy" | "sell";
+      orderType: "market" | "limit" | "stop";
+      shares: number;
+      limitPrice?: number;
+      stopPrice?: number;
+      timeInForce: "gtc" | "day";
+      costBasisMethod: "fifo" | "lifo" | "average";
+    }) => (await apiRequest("POST", "/api/investment-orders", payload)).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/investment-orders"] });
+      queryClient.invalidateQueries({ queryKey: [api.investments.list.path] });
+      queryClient.invalidateQueries({ queryKey: [api.accounts.list.path] });
+      queryClient.invalidateQueries({ queryKey: ["/api/investments/tax-lots"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/investments/analytics"] });
+    },
+  });
+
+  const cancelOrderMutation = useMutation({
+    mutationFn: async (id: number) => (await apiRequest("DELETE", `/api/investment-orders/${id}`)).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/investment-orders"] });
+      toast({ title: "Order cancelled" });
+    },
+  });
+
+  const saveWatchlistMutation = useMutation({
+    mutationFn: async (payload: { symbol: string; targetAlertPrice?: number | null }) =>
+      (await apiRequest("POST", "/api/watchlist", payload)).json(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/watchlist"] });
+      setWatchTargetPrice("");
+      toast({ title: "Watchlist updated" });
+    },
+    onError: (err: any) => toast({ title: "Could not save watchlist item", description: err?.message, variant: "destructive" }),
+  });
+
+  const removeWatchlistMutation = useMutation({
+    mutationFn: async (symbol: string) => (await apiRequest("DELETE", `/api/watchlist/${encodeURIComponent(symbol)}`)).json(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/watchlist"] }),
+  });
+
+  const allVisibleCashAccounts = useMemo(
+    () => (accounts || []).filter((a: any) => !a.isHiddenFromClient),
+    [accounts],
+  );
+
+  useEffect(() => {
+    if (activeFixedTermProducts.length > 0 && !ftProductId) {
+      setFtProductId(String(activeFixedTermProducts[0].id));
+    }
+    if (allVisibleCashAccounts.length > 0 && !ftAccountId) {
+      const funded = allVisibleCashAccounts.find((a) => Number(a.balance) > 0) ?? allVisibleCashAccounts[0];
+      setFtAccountId(String(funded.id));
+    }
+  }, [activeFixedTermProducts, allVisibleCashAccounts, ftProductId, ftAccountId]);
+
   const handleBuy = () => {
     if (access.blocked) return;
     if (pricingBlocked || !canBuy) return rejectUnpricedOrder();
@@ -592,6 +735,49 @@ export default function InvestmentsPage() {
     }
     if (stockAccTradingBlocked) {
       toast({ title: "Trading paused", description: "Trading is disabled on the selected account.", variant: "destructive" });
+      return;
+    }
+    if (stockOrderType !== "market") {
+      const sh = Number(orderSharesBuy);
+      if (!Number.isFinite(sh) || sh <= 0) {
+        toast({ title: "Enter share quantity", description: "Share quantity must be greater than zero.", variant: "destructive" });
+        return;
+      }
+      const lp = stockOrderType === "limit" ? Number(stockLimitPrice) : undefined;
+      const sp = stockOrderType === "stop" ? Number(stockStopPrice) : undefined;
+      if (stockOrderType === "limit" && (!lp || !Number.isFinite(lp) || lp <= 0)) {
+        toast({ title: "Invalid limit price", variant: "destructive" });
+        return;
+      }
+      if (stockOrderType === "stop" && (!sp || !Number.isFinite(sp) || sp <= 0)) {
+        toast({ title: "Invalid stop price", variant: "destructive" });
+        return;
+      }
+      createLimitStopOrder.mutate(
+        {
+          accountId: parseInt(selectedAccount, 10),
+          symbol: selectedSymbol,
+          side: "buy",
+          orderType: stockOrderType,
+          shares: sh,
+          limitPrice: lp,
+          stopPrice: sp,
+          timeInForce: stockTimeInForce,
+          costBasisMethod: stockCostBasisMethod,
+        },
+        {
+          onSuccess: (created: any) => {
+            toast({
+              title: created?.status === "executed" ? "Order Executed" : `${stockOrderType.toUpperCase()} Buy Order Placed`,
+              description: `${sh} sh of ${selectedSymbol} (${stockTimeInForce.toUpperCase()})`,
+            });
+            setOrderSharesBuy("");
+            setStockLimitPrice("");
+            setStockStopPrice("");
+          },
+          onError: (err: any) => toast({ title: "Order Failed", description: err.message, variant: "destructive" }),
+        },
+      );
       return;
     }
     if (requiresInitialFixedTerm) {
@@ -617,6 +803,8 @@ export default function InvestmentsPage() {
       ...(selectedStockTerm ? { fixedTermProductId: selectedStockTerm.id, agreedToFixedTerm: true } : {}),
     }, {
       onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ["/api/investments/tax-lots"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/investments/analytics"] });
         toast({
           title: "Investment Placed",
           description: selectedStockTerm
@@ -656,13 +844,52 @@ export default function InvestmentsPage() {
       toast({ title: "Enter share quantity", description: "Shares to sell must be greater than zero.", variant: "destructive" });
       return;
     }
+    if (stockOrderType !== "market") {
+      const lp = stockOrderType === "limit" ? Number(stockLimitPrice) : undefined;
+      const sp = stockOrderType === "stop" ? Number(stockStopPrice) : undefined;
+      if (stockOrderType === "limit" && (!lp || !Number.isFinite(lp) || lp <= 0)) {
+        toast({ title: "Invalid limit price", variant: "destructive" });
+        return;
+      }
+      if (stockOrderType === "stop" && (!sp || !Number.isFinite(sp) || sp <= 0)) {
+        toast({ title: "Invalid stop price", variant: "destructive" });
+        return;
+      }
+      createLimitStopOrder.mutate(
+        {
+          accountId: parseInt(selectedAccount, 10),
+          symbol: selectedSymbol,
+          side: "sell",
+          orderType: stockOrderType,
+          shares: sharesNum,
+          limitPrice: lp,
+          stopPrice: sp,
+          timeInForce: stockTimeInForce,
+          costBasisMethod: stockCostBasisMethod,
+        },
+        {
+          onSuccess: (created: any) => {
+            toast({
+              title: created?.status === "executed" ? "Sell Order Executed" : `${stockOrderType.toUpperCase()} Sell Order Placed`,
+              description: `${sharesNum} sh of ${selectedSymbol} (${stockCostBasisMethod.toUpperCase()})`,
+            });
+            setShares("");
+            setStockLimitPrice("");
+            setStockStopPrice("");
+          },
+          onError: (err: any) => toast({ title: "Order Failed", description: err.message, variant: "destructive" }),
+        },
+      );
+      return;
+    }
     sellMutation.mutate({
       accountId: parseInt(selectedAccount, 10),
       symbol: selectedSymbol,
       shares,
+      costBasisMethod: stockCostBasisMethod,
     }, {
       onSuccess: () => {
-        toast({ title: "Sale Successful", description: `Sold ${shares} shares of ${selectedSymbol}` });
+        toast({ title: "Sale Successful", description: `Sold ${shares} shares of ${selectedSymbol} (${stockCostBasisMethod.toUpperCase()} tax lot basis)` });
         setShares("");
       },
       onError: (err) => {
@@ -812,8 +1039,89 @@ export default function InvestmentsPage() {
               />
             )}
 
-          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "stocks" | "etfs" | "cash")} className="w-full">
-            <TabsList className="grid w-full sm:w-auto sm:inline-grid grid-cols-3 mb-5 bg-slate-200/60 dark:bg-muted/40 p-1 rounded-lg">
+            {analyticsQuery.data && !features.forceHideBalances && (
+              <section className="rounded-lg border border-slate-200/90 dark:border-border bg-white dark:bg-card p-5 shadow-xs space-y-4" data-testid="investments-analytics-section">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-border pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                      {t("investments.portfolioAnalytics", "Portfolio Analytics & Asset Allocation")}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-muted-foreground">
+                      Consolidated cash, fixed-term custody, equity valuations, and tax-lot P&amp;L
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div className="rounded-md border border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3">
+                    <p className="text-[11px] text-slate-500">Liquid Cash</p>
+                    <p className="font-mono text-sm font-semibold tabular-nums mt-0.5">{formatVal(analyticsQuery.data.cashTotal)}</p>
+                  </div>
+                  <div className="rounded-md border border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3">
+                    <p className="text-[11px] text-slate-500">Fixed-Term Custody</p>
+                    <p className="font-mono text-sm font-semibold tabular-nums mt-0.5">{formatVal(analyticsQuery.data.fixedTermValue)}</p>
+                  </div>
+                  <div className="rounded-md border border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3">
+                    <p className="text-[11px] text-slate-500">Equities Market Value</p>
+                    <p className="font-mono text-sm font-semibold tabular-nums mt-0.5">{formatVal(analyticsQuery.data.holdingsMarketValue)}</p>
+                  </div>
+                  <div className="rounded-md border border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3">
+                    <p className="text-[11px] text-slate-500">Unrealized P&amp;L</p>
+                    <p className={cn("font-mono text-sm font-semibold tabular-nums mt-0.5", analyticsQuery.data.unrealizedPnl >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                      {analyticsQuery.data.unrealizedPnl >= 0 ? "+" : ""}{formatVal(analyticsQuery.data.unrealizedPnl)}
+                    </p>
+                  </div>
+                  <div className="rounded-md border border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3">
+                    <p className="text-[11px] text-slate-500">Realized Gains (YTD)</p>
+                    <p className={cn("font-mono text-sm font-semibold tabular-nums mt-0.5", analyticsQuery.data.realizedPnl >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                      {analyticsQuery.data.realizedPnl >= 0 ? "+" : ""}{formatVal(analyticsQuery.data.realizedPnl)}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="h-44 rounded-md border border-slate-100 dark:border-border p-3">
+                    <p className="text-[11px] font-medium text-slate-500 mb-2">6-Month Net Worth Trajectory</p>
+                    <ResponsiveContainer width="100%" height="85%">
+                      <AreaChart data={analyticsQuery.data.valuationHistory}>
+                        <XAxis dataKey="month" tick={{ fontSize: 10 }} />
+                        <YAxis hide />
+                        <Tooltip formatter={(val: any) => formatBalance(val, clientCurrency)} />
+                        <Area type="monotone" dataKey="netWorth" stroke="#0A1D37" fill="#0A1D37" fillOpacity={0.14} strokeWidth={2} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="h-44 rounded-md border border-slate-100 dark:border-border p-3 flex items-center gap-4">
+                    <div className="w-36 h-36 shrink-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie data={analyticsQuery.data.allocation} dataKey="value" nameKey="name" innerRadius={28} outerRadius={56} paddingAngle={2}>
+                            {analyticsQuery.data.allocation.map((entry, idx) => (
+                              <Cell key={entry.name} fill={ALLOCATION_PALETTE[idx % ALLOCATION_PALETTE.length]} />
+                            ))}
+                          </Pie>
+                          <Tooltip formatter={(val: any) => formatBalance(val, clientCurrency)} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1.5 overflow-y-auto max-h-36">
+                      {analyticsQuery.data.allocation.length === 0 ? (
+                        <p className="text-xs text-slate-500">No allocated positions yet.</p>
+                      ) : analyticsQuery.data.allocation.map((item, idx) => (
+                        <div key={item.name} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            <span className="h-2.5 w-2.5 rounded-xs shrink-0" style={{ backgroundColor: ALLOCATION_PALETTE[idx % ALLOCATION_PALETTE.length] }} />
+                            <span className="truncate">{item.name}</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-700 dark:text-foreground shrink-0">{formatVal(item.value)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
+
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "stocks" | "etfs" | "cash" | "fixed-terms")} className="w-full">
+            <TabsList className={cn("grid w-full sm:w-auto sm:inline-grid mb-5 bg-slate-200/60 dark:bg-muted/40 p-1 rounded-lg", features.canViewFixedTerms ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3")}>
               <TabsTrigger value="stocks" aria-label="Stocks" className="gap-2 text-xs sm:text-sm rounded-md whitespace-nowrap">
                 <TrendingUp className="w-3.5 h-3.5" />
                 <span>Stocks</span>
@@ -826,6 +1134,12 @@ export default function InvestmentsPage() {
                 <DollarSign className="w-3.5 h-3.5" />
                 <span>Cash</span>
               </TabsTrigger>
+              {features.canViewFixedTerms && (
+                <TabsTrigger value="fixed-terms" data-testid="tab-fixed-terms" className="gap-2 text-xs sm:text-sm rounded-md whitespace-nowrap">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Fixed-Term Custody</span>
+                </TabsTrigger>
+              )}
             </TabsList>
 
             {/* Stock Trading */}
@@ -903,6 +1217,63 @@ export default function InvestmentsPage() {
                         </div>
                       )}
 
+                      <div className="mb-4 grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-medium text-slate-600 dark:text-muted-foreground">Order Type</Label>
+                          <Select value={stockOrderType} onValueChange={(v) => setStockOrderType(v as "market" | "limit" | "stop")}>
+                            <SelectTrigger className="h-9 rounded-md border-slate-200 dark:border-border text-xs" data-testid="select-order-type">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="market">Market</SelectItem>
+                              <SelectItem value="limit">Limit</SelectItem>
+                              <SelectItem value="stop">Stop Trigger</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-medium text-slate-600 dark:text-muted-foreground">Duration</Label>
+                          <Select value={stockTimeInForce} onValueChange={(v) => setStockTimeInForce(v as "gtc" | "day")} disabled={stockOrderType === "market"}>
+                            <SelectTrigger className="h-9 rounded-md border-slate-200 dark:border-border text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="gtc">GTC (Good Til Cancelled)</SelectItem>
+                              <SelectItem value="day">Day Order</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      {stockOrderType === "limit" && (
+                        <div className="mb-4 space-y-1.5">
+                          <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Limit Price ({stockAccCurrency})</Label>
+                          <Input
+                            type="number"
+                            step="0.01"
+                            placeholder="0.00"
+                            value={stockLimitPrice}
+                            onChange={(e) => setStockLimitPrice(e.target.value)}
+                            className="h-9 rounded-md tabular-nums"
+                            data-testid="input-order-limit-price"
+                          />
+                        </div>
+                      )}
+                      {stockOrderType === "stop" && (
+                        <div className="mb-4 space-y-1.5">
+                          <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Stop Trigger Price ({stockAccCurrency})</Label>
+                          <Input
+                            type="number"
+                            step="0.01"
+                            placeholder="0.00"
+                            value={stockStopPrice}
+                            onChange={(e) => setStockStopPrice(e.target.value)}
+                            className="h-9 rounded-md tabular-nums"
+                            data-testid="input-order-stop-price"
+                          />
+                        </div>
+                      )}
+
                       <Tabs defaultValue={canBuy ? "buy" : "sell"} className="w-full">
                         <TabsList className={cn("grid w-full mb-4 bg-slate-100 dark:bg-muted/40 rounded-md p-1", canBuy && canSell ? "grid-cols-2" : "grid-cols-1")}>
                           {canBuy && <TabsTrigger value="buy" className="rounded-sm text-xs">Buy</TabsTrigger>}
@@ -911,6 +1282,7 @@ export default function InvestmentsPage() {
 
                         {canBuy && (
                         <TabsContent value="buy" className="space-y-4">
+                          {stockOrderType === "market" ? (
                           <div className="space-y-1.5">
                             <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Amount ({stockAccCurrency})</Label>
                             <Input
@@ -928,8 +1300,22 @@ export default function InvestmentsPage() {
                               </p>
                             )}
                           </div>
+                          ) : (
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Shares to Buy</Label>
+                            <Input
+                              type="number"
+                              step="0.01"
+                              placeholder="0"
+                              className="h-10 rounded-md border-slate-200 dark:border-border tabular-nums"
+                              value={orderSharesBuy}
+                              onChange={(e) => setOrderSharesBuy(e.target.value)}
+                              data-testid="input-order-buy-shares"
+                            />
+                          </div>
+                          )}
 
-                          {requiresInitialFixedTerm && (
+                          {stockOrderType === "market" && requiresInitialFixedTerm && (
                             <div className="space-y-2.5 rounded-md border border-slate-200/90 dark:border-border bg-slate-50/75 dark:bg-muted/20 p-3">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-1.5">
@@ -992,10 +1378,15 @@ export default function InvestmentsPage() {
                               (pricingBlocked && !access.blocked) ||
                               stockAccTradingBlocked ||
                               buyMutation.isPending ||
-                              (requiresInitialFixedTerm && (!selectedStockTerm || !stockTermAgreed))
+                              createLimitStopOrder.isPending ||
+                              (stockOrderType === "market" && requiresInitialFixedTerm && (!selectedStockTerm || !stockTermAgreed))
                             }
                           >
-                            {buyMutation.isPending ? "Processing..." : "Buy & Lock Custody"}
+                            {buyMutation.isPending || createLimitStopOrder.isPending
+                              ? "Processing..."
+                              : stockOrderType === "market"
+                                ? "Buy & Lock Custody"
+                                : `Submit ${stockOrderType.toUpperCase()} Buy Order`}
                           </Button>
                         </TabsContent>
                         )}
@@ -1084,6 +1475,19 @@ export default function InvestmentsPage() {
                                 </p>
                               )}
                               <div className="space-y-1.5">
+                                <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Tax Lot Cost Basis</Label>
+                                <Select value={stockCostBasisMethod} onValueChange={(v) => setStockCostBasisMethod(v as "fifo" | "lifo" | "average")}>
+                                  <SelectTrigger className="h-9 rounded-md border-slate-200 dark:border-border text-xs">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="fifo">FIFO (First-In, First-Out)</SelectItem>
+                                    <SelectItem value="lifo">LIFO (Last-In, First-Out)</SelectItem>
+                                    <SelectItem value="average">Average Cost Basis</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                              <div className="space-y-1.5">
                                 <Label className="text-xs font-medium text-slate-600 dark:text-muted-foreground">Shares</Label>
                                 <Input
                                   type="number"
@@ -1097,9 +1501,13 @@ export default function InvestmentsPage() {
                                 data-funds-action=""
                                 className="w-full bg-rose-800 hover:bg-rose-900 text-white rounded-md"
                                 onClick={handleSell}
-                                disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || sellMutation.isPending}
+                                disabled={(pricingBlocked && !access.blocked) || stockAccTradingBlocked || sellMutation.isPending || createLimitStopOrder.isPending}
                               >
-                                {sellMutation.isPending ? "Processing..." : "Sell Shares"}
+                                {sellMutation.isPending || createLimitStopOrder.isPending
+                                  ? "Processing..."
+                                  : stockOrderType === "market"
+                                    ? "Sell Shares"
+                                    : `Submit ${stockOrderType.toUpperCase()} Sell Order`}
                               </Button>
                             </>
                           )}
@@ -1381,6 +1789,170 @@ export default function InvestmentsPage() {
                     </CardContent>
                   </Card>
                   )}
+
+                  {/* Custom Price-Alert Watchlist */}
+                  <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden" data-testid="card-custom-watchlist">
+                    <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <CardTitle className="text-sm font-semibold text-slate-900 dark:text-foreground">
+                          {t("investments.watchlist", "Price-Alert Watchlist")}
+                        </CardTitle>
+                        <CardDescription className="text-xs">Track target price levels across equities and ETFs</CardDescription>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select value={watchSymbol} onValueChange={setWatchSymbol}>
+                          <SelectTrigger className="h-8 w-28 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[...STOCKS, ...ETFS].map((s) => (
+                              <SelectItem key={s} value={s}>{s}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          placeholder="Target $"
+                          value={watchTargetPrice}
+                          onChange={(e) => setWatchTargetPrice(e.target.value)}
+                          className="h-8 w-24 text-xs tabular-nums"
+                          data-testid="input-watchlist-target"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={saveWatchlistMutation.isPending}
+                          onClick={() =>
+                            saveWatchlistMutation.mutate({
+                              symbol: watchSymbol,
+                              targetAlertPrice: watchTargetPrice ? Number(watchTargetPrice) : null,
+                            })
+                          }
+                          data-testid="button-add-watchlist"
+                          className="h-8 gap-1.5 text-xs bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+                        >
+                          <BookmarkPlus className="w-3.5 h-3.5" /> Save
+                        </Button>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      {(watchlistQuery.data?.length ?? 0) === 0 ? (
+                        <p className="px-5 py-4 text-xs text-slate-500">No saved symbols in your price-alert watchlist yet.</p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-border/50">
+                          {watchlistQuery.data!.map((w) => {
+                            const q = liveQuoteMap.get(w.symbol.toUpperCase());
+                            const hit = Boolean(w.targetAlertPrice && q && q.price >= Number(w.targetAlertPrice));
+                            return (
+                              <div key={w.id} className="flex items-center justify-between gap-3 px-5 py-3 text-xs">
+                                <div className="min-w-0">
+                                  <button type="button" onClick={() => { setChartSymbol(w.symbol); setSelectedSymbol(w.symbol); }} className="font-mono font-semibold text-sm text-slate-900 dark:text-foreground hover:underline">
+                                    {w.symbol}
+                                  </button>
+                                  <p className="text-[11px] text-slate-500">
+                                    {w.targetAlertPrice ? `Target: $${Number(w.targetAlertPrice).toFixed(2)}` : "No price target"}
+                                    {hit && <span className="ml-2 text-emerald-700 font-semibold">· Target Reached</span>}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0">
+                                  <span className="font-mono font-semibold tabular-nums">
+                                    {q ? formatMarketPrice(q.price, q.currency) : "—"}
+                                  </span>
+                                  <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-slate-400 hover:text-destructive" onClick={() => removeWatchlistMutation.mutate(w.symbol)}>
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Limit / Stop Orders Ledger */}
+                  {(ordersQuery.data?.length ?? 0) > 0 && (
+                    <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden" data-testid="card-investment-orders">
+                      <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3.5">
+                        <CardTitle className="text-sm font-semibold">{t("investments.limitOrders", "Limit & Stop Orders")}</CardTitle>
+                      </CardHeader>
+                      <CardContent className="p-0 overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className="border-slate-100 dark:border-border">
+                              <TableHead className="text-xs">Order</TableHead>
+                              <TableHead className="text-xs text-right">Shares</TableHead>
+                              <TableHead className="text-xs text-right">Trigger / Limit</TableHead>
+                              <TableHead className="text-xs text-right">Status</TableHead>
+                              <TableHead className="text-xs text-right">Action</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {ordersQuery.data!.map((o) => (
+                              <TableRow key={o.id} className="border-slate-100 dark:border-border/50 text-xs">
+                                <TableCell className="font-mono font-semibold">
+                                  {o.side.toUpperCase()} {o.symbol} <span className="text-[11px] font-normal text-slate-500">({o.orderType.toUpperCase()} · {o.timeInForce.toUpperCase()})</span>
+                                </TableCell>
+                                <TableCell className="text-right font-mono tabular-nums">{Number(o.shares).toFixed(4)}</TableCell>
+                                <TableCell className="text-right font-mono tabular-nums">
+                                  {o.limitPrice ? `LMT $${Number(o.limitPrice).toFixed(2)}` : o.stopPrice ? `STP $${Number(o.stopPrice).toFixed(2)}` : "MKT"}
+                                </TableCell>
+                                <TableCell className="text-right uppercase font-medium text-[11px]">{o.status}</TableCell>
+                                <TableCell className="text-right">
+                                  {o.status === "open" && (
+                                    <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-rose-700" onClick={() => cancelOrderMutation.mutate(o.id)}>
+                                      <XCircle className="w-3.5 h-3.5 mr-1" /> Cancel
+                                    </Button>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </CardContent>
+                    </Card>
+                  )}
+
+                  {/* Tax Lots & Realized Cost Basis */}
+                  {(taxLotsQuery.data?.length ?? 0) > 0 && (
+                    <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs overflow-hidden" data-testid="card-tax-lots">
+                      <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-3.5">
+                        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                          <Layers className="w-4 h-4 text-[var(--site-brand)]" /> Tax Lots &amp; Cost Basis
+                        </CardTitle>
+                      </CardHeader>
+                      <CardContent className="p-0 overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className="border-slate-100 dark:border-border">
+                              <TableHead className="text-xs">Symbol</TableHead>
+                              <TableHead className="text-xs">Acquired</TableHead>
+                              <TableHead className="text-xs text-right">Remaining / Orig.</TableHead>
+                              <TableHead className="text-xs text-right">Cost / Sh</TableHead>
+                              <TableHead className="text-xs text-right">Realized P&amp;L</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {taxLotsQuery.data!.map((lot) => {
+                              const realized = (lot.realizedEvents || []).reduce((s, ev) => s + Number(ev.realizedPnl || 0), 0);
+                              return (
+                                <TableRow key={lot.id} className="border-slate-100 dark:border-border/50 text-xs">
+                                  <TableCell className="font-mono font-semibold">{lot.symbol}</TableCell>
+                                  <TableCell className="font-mono text-slate-500">{lot.acquiredAt.slice(0, 10)}</TableCell>
+                                  <TableCell className="text-right font-mono tabular-nums">{Number(lot.remainingShares).toFixed(4)} / {Number(lot.originalShares).toFixed(4)}</TableCell>
+                                  <TableCell className="text-right font-mono tabular-nums">{formatBalance(lot.costPerShare, lot.currency as any)}</TableCell>
+                                  <TableCell className={cn("text-right font-mono tabular-nums font-medium", realized >= 0 ? "text-emerald-700" : "text-rose-700")}>
+                                    {realized >= 0 ? "+" : ""}{formatBalance(realized.toFixed(2), lot.currency as any)}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </CardContent>
+                    </Card>
+                  )}
                 </div>
               </div>
             </TabsContent>
@@ -1644,10 +2216,267 @@ export default function InvestmentsPage() {
                 </CardContent>
               </Card>
             </TabsContent>
+
+            {/* Fixed-Term Custody Mandates */}
+            {features.canViewFixedTerms && (
+              <TabsContent value="fixed-terms" className="space-y-6" data-testid="panel-fixed-terms">
+                <div className="grid gap-5 lg:grid-cols-3 items-start">
+                  <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs lg:col-span-1">
+                    <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
+                      <CardTitle className="text-sm font-semibold">Subscribe Fixed-Term Certificate</CardTitle>
+                      <CardDescription className="text-xs">Lock cash principal at a guaranteed institutional APY</CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-5 space-y-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-medium">Mandate Product</Label>
+                        <Select value={ftProductId} onValueChange={(v) => { setFtProductId(v); setFtAgreed(false); }}>
+                          <SelectTrigger className="h-9 text-xs" data-testid="select-ft-product">
+                            <SelectValue placeholder="Choose mandate" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {activeFixedTermProducts.map((p) => (
+                              <SelectItem key={p.id} value={String(p.id)}>
+                                {p.name} ({Number(p.apyPercent).toFixed(2)}% APY · {formatCompactTermShort(p.termMonths)})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-medium">Funding Account</Label>
+                        <Select value={ftAccountId} onValueChange={setFtAccountId}>
+                          <SelectTrigger className="h-9 text-xs" data-testid="select-ft-account">
+                            <SelectValue placeholder="Select cash account" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {allVisibleCashAccounts.map((a) => (
+                              <SelectItem key={a.id} value={String(a.id)}>
+                                {accountLabel(a)} ({formatVal(a.balance, accountCurrency(a, user))})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-medium">Principal Amount</Label>
+                        <Input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="1000.00"
+                          value={ftAmount}
+                          onChange={(e) => setFtAmount(e.target.value)}
+                          onBlur={() => setFtAmount((p) => formatBankingAmountOnBlur(p))}
+                          className="h-9 tabular-nums"
+                          data-testid="input-ft-amount"
+                        />
+                      </div>
+                      {(() => {
+                        const prod = activeFixedTermProducts.find((p) => String(p.id) === ftProductId);
+                        if (!prod) return null;
+                        return (
+                          <div className="space-y-3 rounded-md border border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 p-3 text-xs">
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Category</span>
+                              <span className="font-medium">{FIXED_TERM_CATEGORY_LABELS[prod.category]}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Payout Schedule</span>
+                              <span className="font-mono capitalize">{prod.payoutFrequency.replace(/_/g, " ")}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-muted-foreground leading-relaxed">{prod.agreementText}</p>
+                            {prod.autoRenewAllowed && (
+                              <div className="flex items-center justify-between pt-1">
+                                <Label htmlFor="ft-auto-renew" className="text-xs">Auto-renew at maturity</Label>
+                                <Switch id="ft-auto-renew" checked={ftAutoRenew} onCheckedChange={setFtAutoRenew} />
+                              </div>
+                            )}
+                            <label className="flex items-start gap-2 pt-1 cursor-pointer">
+                              <Checkbox checked={ftAgreed} onCheckedChange={(c) => setFtAgreed(Boolean(c))} data-testid="checkbox-ft-agree" />
+                              <span className="text-[11px] text-slate-700 dark:text-foreground">I accept the {formatCompactTermShort(prod.termMonths)} custody schedule and early exit terms.</span>
+                            </label>
+                          </div>
+                        );
+                      })()}
+                      <Button
+                        type="button"
+                        data-testid="button-subscribe-fixed-term"
+                        disabled={!ftProductId || !ftAccountId || !ftAgreed || subscribeFixedTerm.isPending}
+                        onClick={() => {
+                          const amt = validatePositiveAmount(ftAmount, { label: "Principal amount" });
+                          if (!amt.valid) {
+                            toast({ title: "Invalid amount", description: amt.message, variant: "destructive" });
+                            return;
+                          }
+                          subscribeFixedTerm.mutate(
+                            {
+                              productId: Number(ftProductId),
+                              accountId: Number(ftAccountId),
+                              amount: amt.canonical,
+                              autoRenew: ftAutoRenew,
+                              agreedToTerms: true,
+                            },
+                            {
+                              onSuccess: () => {
+                                toast({ title: "Fixed-Term Certificate Active", description: `Locked ${amt.canonical} into custody mandate.` });
+                                setFtAmount("");
+                                setFtAgreed(false);
+                              },
+                              onError: (err: any) => toast({ title: "Subscription Failed", description: err?.message, variant: "destructive" }),
+                            },
+                          );
+                        }}
+                        className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white"
+                      >
+                        {subscribeFixedTerm.isPending ? "Locking Mandate..." : "Confirm & Lock Mandate"}
+                      </Button>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border border-slate-200/90 dark:border-border bg-white dark:bg-card rounded-lg shadow-xs lg:col-span-2 overflow-hidden">
+                    <CardHeader className="border-b border-slate-100 dark:border-border bg-slate-50/70 dark:bg-muted/20 px-5 py-4">
+                      <CardTitle className="text-sm font-semibold">Active &amp; Matured Fixed-Term Certificates</CardTitle>
+                      <CardDescription className="text-xs">Manage auto-renewal, periodic payouts, early-exit requests, and cross-currency cash redemption</CardDescription>
+                    </CardHeader>
+                    <CardContent className="p-0 divide-y divide-slate-100 dark:divide-border/50">
+                      {(fixedTermPositionsQuery.data?.length ?? 0) === 0 ? (
+                        <p className="p-6 text-xs text-slate-500">You have no active fixed-term certificates.</p>
+                      ) : fixedTermPositionsQuery.data!.map((pos) => {
+                        const isMatured = pos.status === "matured" || (pos.status === "active" && pos.isMaturedByDate);
+                        const destAccountId = ftDestinationMap[pos.id] ?? (pos.accountId ? String(pos.accountId) : String(allVisibleCashAccounts[0]?.id || ""));
+                        return (
+                          <div key={pos.id} className="p-4 sm:p-5 space-y-3" data-testid={`ft-position-${pos.id}`}>
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div>
+                                <p className="text-sm font-semibold text-slate-900 dark:text-foreground">{pos.productName}</p>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                  Principal <span className="font-mono font-semibold text-slate-800 dark:text-foreground">{formatVal(pos.principalAmount, pos.currency as BalanceCurrency)}</span>
+                                  {" · "}APY <span className="font-mono">{Number(pos.apyPercent).toFixed(2)}%</span>
+                                  {" · "}Mat. <span className="font-mono">{pos.maturityDate.slice(0, 10)}</span>
+                                </p>
+                              </div>
+                              <span className="text-xs font-medium px-2.5 py-1 rounded border border-slate-200 dark:border-border bg-slate-50 dark:bg-muted/30">
+                                {FIXED_TERM_STATUS_LABELS[pos.status] ?? pos.status}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
+                              <div className="flex items-center gap-4">
+                                <span className="text-slate-500">Projected Maturity: <strong className="font-mono text-slate-900 dark:text-foreground">{formatVal(pos.projectedMaturityValue || pos.principalAmount, pos.currency as BalanceCurrency)}</strong></span>
+                                {pos.status === "active" && !isMatured && (
+                                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                                    <Switch
+                                      checked={pos.autoRenew}
+                                      onCheckedChange={(checked) => toggleAutoRenew.mutate({ id: pos.id, autoRenew: checked })}
+                                    />
+                                    <span>Auto-Renew</span>
+                                  </label>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {isMatured && (pos.status === "active" || pos.status === "matured") && (
+                                  <>
+                                    <Select
+                                      value={destAccountId}
+                                      onValueChange={(val) => setFtDestinationMap((prev) => ({ ...prev, [pos.id]: val }))}
+                                    >
+                                      <SelectTrigger className="h-8 w-44 text-xs" data-testid={`select-ft-dest-${pos.id}`}>
+                                        <SelectValue placeholder="Destination account" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {allVisibleCashAccounts.map((a) => (
+                                          <SelectItem key={a.id} value={String(a.id)}>
+                                            {accountLabel(a)} ({accountCurrency(a, user)})
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      disabled={redeemFixedTerm.isPending}
+                                      onClick={() =>
+                                        redeemFixedTerm.mutate(
+                                          { id: pos.id, destinationAccountId: destAccountId ? Number(destAccountId) : undefined },
+                                          {
+                                            onSuccess: () => toast({ title: "Certificate Redeemed", description: "Proceeds credited to your selected account." }),
+                                            onError: (err: any) => toast({ title: "Redemption Failed", description: err?.message, variant: "destructive" }),
+                                          },
+                                        )
+                                      }
+                                      data-testid={`button-redeem-ft-${pos.id}`}
+                                      className="h-8 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
+                                    >
+                                      Redeem to Cash
+                                    </Button>
+                                  </>
+                                )}
+                                {pos.status === "active" && !isMatured && pos.earlyWithdrawalAllowed && features.canRequestEarlyFixedTermExit && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => { setFtEarlyTarget(pos); setFtEarlyReason(""); }}
+                                    className="h-8 text-xs"
+                                  >
+                                    Request Early Exit
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </CardContent>
+                  </Card>
+                </div>
+              </TabsContent>
+            )}
           </Tabs>
           </div>
         )}
       </div>
+
+      <Dialog open={Boolean(ftEarlyTarget)} onOpenChange={(o) => { if (!o) { setFtEarlyTarget(null); setFtEarlyReason(""); } }}>
+        <DialogContent className="sm:max-w-md bg-white dark:bg-card">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Request Early Fixed-Term Exit</DialogTitle>
+            <DialogDescription className="text-xs">
+              {ftEarlyTarget ? `Request early redemption review for ${ftEarlyTarget.productName} (${ftEarlyTarget.earlyPenaltyPercent}% exit penalty applies unless waived).` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            rows={3}
+            value={ftEarlyReason}
+            onChange={(e) => setFtEarlyReason(e.target.value)}
+            placeholder="Reason for early liquidity request..."
+            className="text-xs"
+          />
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setFtEarlyTarget(null)}>Cancel</Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={ftEarlyReason.trim().length < 5 || requestFixedTermEarlyExit.isPending}
+              onClick={() => {
+                if (!ftEarlyTarget) return;
+                requestFixedTermEarlyExit.mutate(
+                  { id: ftEarlyTarget.id, reason: ftEarlyReason.trim() },
+                  {
+                    onSuccess: () => {
+                      toast({ title: "Early Exit Requested" });
+                      setFtEarlyTarget(null);
+                      setFtEarlyReason("");
+                    },
+                    onError: (err: any) => toast({ title: "Request Failed", description: err?.message, variant: "destructive" }),
+                  },
+                );
+              }}
+              className="bg-[var(--site-brand)] text-white"
+            >
+              Submit Request
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={Boolean(earlyReleaseTarget)}

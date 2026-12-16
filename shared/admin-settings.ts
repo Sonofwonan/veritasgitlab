@@ -32,6 +32,33 @@ export interface AdminPreferences {
   selectorStyle: AdminSelectorStyle;
 }
 
+export const STAFF_ROLES = [
+  "super_admin",
+  "operations_maker",
+  "compliance_approver",
+  "read_only_auditor",
+] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+export const STAFF_ROLE_LABELS: Record<StaffRole, { label: string; description: string }> = {
+  super_admin: {
+    label: "Super Administrator",
+    description: "Full platform controls, staff administration, approvals, and ledger operations.",
+  },
+  operations_maker: {
+    label: "Operations Maker",
+    description: "Manage client servicing, initiate postings, and process onboarding or cards.",
+  },
+  compliance_approver: {
+    label: "Compliance & Risk Approver",
+    description: "Review and approve wires, KYC files, dual-control requests, and freezes.",
+  },
+  read_only_auditor: {
+    label: "Read-Only Auditor",
+    description: "Inspect ledgers, compliance audit logs, and statements without mutation access.",
+  },
+};
+
 export const DEFAULT_ADMIN_PREFERENCES: AdminPreferences = {
   theme: "obsidian",
   compactTables: false,

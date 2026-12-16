@@ -5,6 +5,7 @@ import {
   ADMIN_LANDING_SECTIONS,
   ADMIN_REFRESH_OPTIONS,
   ADMIN_SELECTOR_STYLES,
+  STAFF_ROLE_LABELS,
   type AdminFontSize,
   type AdminLandingSection,
   type AdminPreferences,
@@ -101,12 +102,26 @@ export function AdminSettingsPanel({
   const [revokeOthersOnPassword, setRevokeOthersOnPassword] = useState(true);
   const [showPasswords, setShowPasswords] = useState(false);
 
+  // ── Staff TOTP 2FA state ──
+  const [twoFaSetupPassword, setTwoFaSetupPassword] = useState("");
+  const [twoFaSetupData, setTwoFaSetupData] = useState<{
+    secret: string;
+    qrCodeDataUrl: string;
+    expiresAt: string;
+    serverTime?: string;
+  } | null>(null);
+  const [twoFaConfirmCode, setTwoFaConfirmCode] = useState("");
+  const [twoFaRecoveryCodes, setTwoFaRecoveryCodes] = useState<string[] | null>(null);
+  const [twoFaDisablePassword, setTwoFaDisablePassword] = useState("");
+  const [twoFaDisableCode, setTwoFaDisableCode] = useState("");
+
   // ── Queries ──
   const meQuery = useQuery<{
     staff: AdminStaff | null;
     createdAt?: string | null;
     preferences?: AdminPreferences;
     legacyKeyMode: boolean;
+    recoveryCodesRemaining?: number;
   }>({
     queryKey: ["/api/admin/me"],
     queryFn: async () => {
@@ -259,6 +274,76 @@ export function AdminSettingsPanel({
     },
   });
 
+  const startTwoFaSetupMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch("/api/admin/me/two-factor/setup", adminKey, {
+        method: "POST",
+        body: JSON.stringify({ currentPassword: twoFaSetupPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to start 2FA enrollment");
+      return data as { secret: string; qrCodeDataUrl: string; expiresAt: string; serverTime?: string };
+    },
+    onSuccess: (data) => {
+      setTwoFaSetupData(data);
+      setTwoFaSetupPassword("");
+      setTwoFaRecoveryCodes(null);
+      toast({ title: "Authenticator QR ready", description: "Scan the QR code and enter a 6-digit code to finish." });
+    },
+    onError: (err: any) => toast({ title: "2FA setup failed", description: err.message, variant: "destructive" }),
+  });
+
+  const confirmTwoFaMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch("/api/admin/me/two-factor/confirm", adminKey, {
+        method: "POST",
+        body: JSON.stringify({ code: twoFaConfirmCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Verification failed");
+      return data as { ok: boolean; twoFactorEnabled: boolean; recoveryCodes: string[] };
+    },
+    onSuccess: (data) => {
+      setTwoFaSetupData(null);
+      setTwoFaConfirmCode("");
+      setTwoFaRecoveryCodes(data.recoveryCodes ?? []);
+      if (currentStaff) {
+        onStaffUpdated({ ...currentStaff, twoFactorEnabled: true });
+      }
+      qc.invalidateQueries({ queryKey: ["/api/admin/me"] });
+      qc.invalidateQueries({ queryKey: ["/api/admin/staff"] });
+      toast({ title: "Staff 2FA Enabled", description: "Save your one-time recovery codes in a secure vault." });
+    },
+    onError: (err: any) => toast({ title: "Confirmation failed", description: err.message, variant: "destructive" }),
+  });
+
+  const disableTwoFaMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch("/api/admin/me/two-factor/disable", adminKey, {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: twoFaDisablePassword,
+          totpCode: twoFaDisableCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to disable 2FA");
+      return data;
+    },
+    onSuccess: () => {
+      setTwoFaDisablePassword("");
+      setTwoFaDisableCode("");
+      setTwoFaRecoveryCodes(null);
+      if (currentStaff) {
+        onStaffUpdated({ ...currentStaff, twoFactorEnabled: false });
+      }
+      qc.invalidateQueries({ queryKey: ["/api/admin/me"] });
+      qc.invalidateQueries({ queryKey: ["/api/admin/staff"] });
+      toast({ title: "Staff 2FA Disabled" });
+    },
+    onError: (err: any) => toast({ title: "Disable failed", description: err.message, variant: "destructive" }),
+  });
+
   const themeList = (Object.keys(ADMIN_THEMES) as AdminThemeId[]).map(id => ADMIN_THEMES[id]);
 
   return (
@@ -275,7 +360,15 @@ export function AdminSettingsPanel({
                 {currentStaff ? currentStaff.displayName : "Shared Admin Key Session"}
               </h2>
               {currentStaff ? (
-                <StatusLabel tone="emerald">@{currentStaff.username}</StatusLabel>
+                <>
+                  <StatusLabel tone="emerald">@{currentStaff.username}</StatusLabel>
+                  <StatusLabel tone="sky">
+                    {STAFF_ROLE_LABELS[currentStaff.role ?? "super_admin"].label}
+                  </StatusLabel>
+                  <StatusLabel tone={currentStaff.twoFactorEnabled ? "emerald" : "amber"}>
+                    {currentStaff.twoFactorEnabled ? "2FA Active" : "2FA Off"}
+                  </StatusLabel>
+                </>
               ) : (
                 <StatusLabel tone="amber">Legacy Key Mode</StatusLabel>
               )}
@@ -629,6 +722,7 @@ export function AdminSettingsPanel({
               </div>
             </section>
           ) : (
+            <>
             <div className="grid gap-6 lg:grid-cols-2">
               {/* Profile Details */}
               <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
@@ -783,6 +877,140 @@ export function AdminSettingsPanel({
                 </form>
               </section>
             </div>
+
+            {/* Staff TOTP Two-Factor Authentication */}
+            <section className="rounded-lg border border-slate-800 bg-[#0E1623] overflow-hidden">
+              <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Staff Authenticator 2FA (TOTP)</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Protect administrator sign-in and dual-control approvals with an authenticator app and one-time recovery codes.
+                  </p>
+                </div>
+                <StatusLabel tone={currentStaff?.twoFactorEnabled ? "emerald" : "amber"}>
+                  {currentStaff?.twoFactorEnabled ? "Authenticator Enabled" : "Not Enrolled"}
+                </StatusLabel>
+              </div>
+              <div className="p-3.5 sm:p-5 space-y-4 text-xs">
+                {twoFaRecoveryCodes && twoFaRecoveryCodes.length > 0 && (
+                  <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-2">
+                    <p className="font-semibold text-emerald-300">
+                      Save your one-time Staff Recovery Codes now (shown once):
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-white">
+                      {twoFaRecoveryCodes.map((rc) => (
+                        <code key={rc} className="rounded bg-[#080D15] border border-slate-800 px-2 py-1 text-center">
+                          {rc}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!currentStaff?.twoFactorEnabled ? (
+                  twoFaSetupData ? (
+                    <div className="grid gap-5 md:grid-cols-[auto_1fr] items-start">
+                      <div className="rounded-lg bg-white p-2.5 w-fit">
+                        <img src={twoFaSetupData.qrCodeDataUrl} alt="Staff 2FA QR Code" className="w-36 h-36" />
+                      </div>
+                      <div className="space-y-3">
+                        <div>
+                          <p className="font-medium text-white">Scan with Google Authenticator, 1Password, or Authy</p>
+                          <p className="text-slate-400 mt-1">
+                            Manual secret key: <code className="font-mono text-emerald-300 select-all">{twoFaSetupData.secret}</code>
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Input
+                            value={twoFaConfirmCode}
+                            onChange={(e) => setTwoFaConfirmCode(e.target.value)}
+                            placeholder="Enter 6-digit code"
+                            maxLength={10}
+                            className="w-44 h-9 bg-[#080D15] border-[#1E293B] text-white font-mono"
+                            data-testid="input-admin-2fa-confirm-code"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={confirmTwoFaMutation.isPending || twoFaConfirmCode.trim().length < 6}
+                            onClick={() => confirmTwoFaMutation.mutate()}
+                            className="bg-emerald-600 hover:bg-emerald-500 text-white h-9"
+                            data-testid="button-admin-2fa-confirm"
+                          >
+                            {confirmTwoFaMutation.isPending ? "Verifying…" : "Verify & Enable 2FA"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setTwoFaSetupData(null)}
+                            className="text-slate-400 h-9"
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                      <Input
+                        type="password"
+                        value={twoFaSetupPassword}
+                        onChange={(e) => setTwoFaSetupPassword(e.target.value)}
+                        placeholder="Confirm your staff password to generate QR…"
+                        className="sm:max-w-xs h-9 bg-[#080D15] border-[#1E293B] text-white"
+                        data-testid="input-admin-2fa-setup-password"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!twoFaSetupPassword || startTwoFaSetupMutation.isPending}
+                        onClick={() => startTwoFaSetupMutation.mutate()}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white h-9"
+                        data-testid="button-admin-2fa-start"
+                      >
+                        {startTwoFaSetupMutation.isPending ? "Generating QR…" : "Enable Staff 2FA"}
+                      </Button>
+                    </div>
+                  )
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-slate-300">
+                      Two-factor authentication is active on your staff account.
+                      {typeof meQuery.data?.recoveryCodesRemaining === "number" && (
+                        <> Recovery codes remaining: <strong className="text-white">{meQuery.data.recoveryCodesRemaining}</strong>.</>
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Input
+                        type="password"
+                        value={twoFaDisablePassword}
+                        onChange={(e) => setTwoFaDisablePassword(e.target.value)}
+                        placeholder="Current password"
+                        className="w-48 h-9 bg-[#080D15] border-[#1E293B] text-white"
+                      />
+                      <Input
+                        value={twoFaDisableCode}
+                        onChange={(e) => setTwoFaDisableCode(e.target.value)}
+                        placeholder="6-digit or recovery code"
+                        className="w-48 h-9 bg-[#080D15] border-[#1E293B] text-white font-mono"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!twoFaDisablePassword || twoFaDisableCode.trim().length < 6 || disableTwoFaMutation.isPending}
+                        onClick={() => disableTwoFaMutation.mutate()}
+                        className="h-9 border-rose-500/40 text-rose-300 hover:bg-rose-500/10"
+                      >
+                        {disableTwoFaMutation.isPending ? "Disabling…" : "Disable 2FA"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
           )}
         </TabsContent>
 

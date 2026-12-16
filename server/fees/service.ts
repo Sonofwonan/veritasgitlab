@@ -1814,4 +1814,107 @@ export class FeeService {
       });
     }
   }
+
+  async payUnpaidFees(userId: number, paymentAccountId: number, assessmentId?: number) {
+    return this.atomic(async c => {
+      const { rows: [u] } = await c.query("SELECT id, account_frozen, debt_clearance_required FROM users WHERE id=$1 FOR UPDATE", [userId]);
+      if (!u) throw new FeeError("Client not found", 404);
+      if (u.account_frozen) throw new FeeError("Account profile is frozen", 403);
+
+      const { rows: [paymentAccount] } = await c.query(
+        "SELECT * FROM accounts WHERE id=$1 AND user_id=$2 FOR UPDATE",
+        [paymentAccountId, userId],
+      );
+      if (!paymentAccount) throw new FeeError("Payment account not found", 404);
+      if (paymentAccount.is_frozen) throw new FeeError("Selected payment account is frozen", 403);
+
+      const availCents = availableCashCents(paymentAccount.balance);
+      if (availCents === null) throw new FeeError("Payment account balance is not a finite decimal", 409);
+
+      const { rows: unpaidRows } = await c.query(
+        `SELECT f.*
+         FROM fee_assessments f
+         JOIN accounts a ON a.id = f.account_id
+         WHERE a.user_id = $1
+           AND f.status = 'unpaid'
+           AND ($2::integer IS NULL OR f.id = $2)
+         ORDER BY f.id
+         FOR UPDATE OF f`,
+        [userId, assessmentId ?? null],
+      );
+      if (unpaidRows.length === 0) {
+        throw new FeeError("There are no unpaid fee assessments to settle.", 400);
+      }
+
+      const totalCents = unpaidRows.reduce((sum, r) => sum + moneyToCents(String(r.total)), 0n);
+      if (totalCents <= 0n) {
+        throw new FeeError("Unpaid fee balance is already settled.", 400);
+      }
+      if (availCents < totalCents) {
+        throw new FeeError(`Insufficient available cash in selected account (${centsToMoney(totalCents)} required).`, 400);
+      }
+
+      const totalFormatted = centsToMoney(totalCents);
+      await c.query("UPDATE accounts SET balance = balance - $2::numeric WHERE id = $1", [paymentAccountId, totalFormatted]);
+
+      const assessmentIds = unpaidRows.map(r => Number(r.id));
+      const accCurrency = String(paymentAccount.currency || "CAD");
+      const { rows: [txn] } = await c.query(
+        `INSERT INTO transactions(from_account_id, amount, description, transaction_type, status, is_demo)
+         VALUES($1, $2, $3, 'fee', 'completed', false)
+         RETURNING id`,
+        [
+          paymentAccountId,
+          totalFormatted,
+          `${accCurrency} self-service fee settlement · ${unpaidRows.length} assessment(s) (${assessmentIds.join(",")})`,
+        ],
+      );
+      await c.query("SELECT record_cash_posting($1::integer, $2::integer)", [txn.id, paymentAccountId]);
+
+      await c.query(
+        `UPDATE fee_assessments
+         SET status = 'paid', reason = NULL, transaction_id = $2
+         WHERE id = ANY($1::integer[])`,
+        [assessmentIds, txn.id],
+      );
+
+      for (const row of unpaidRows) {
+        await this.audit(
+          c,
+          `client:${userId}`,
+          "assessment_paid",
+          {
+            total: row.total,
+            transactionId: txn.id,
+            paymentAccountId,
+            kind: row.kind,
+            selfService: true,
+          },
+          row.enrollment_id ?? undefined,
+          row.id,
+          row.contract_id ?? undefined,
+        );
+      }
+
+      const { rows: [owedRow] } = await c.query(
+        `SELECT
+           (SELECT COALESCE(SUM(GREATEST(-a.balance,0)),0) FROM accounts a WHERE a.user_id=$1) +
+           (SELECT COALESCE(SUM(f.total),0) FROM fee_assessments f JOIN accounts a ON a.id=f.account_id
+             WHERE a.user_id=$1 AND f.status='unpaid') AS owed`,
+        [userId],
+      );
+      const remainingOwed = String(owedRow?.owed ?? "0");
+      if (u.debt_clearance_required && Number(remainingOwed) <= 0) {
+        await c.query("UPDATE users SET debt_payment_confirmed_at = COALESCE(debt_payment_confirmed_at, NOW()) WHERE id = $1", [userId]);
+      }
+
+      return {
+        ok: true,
+        transactionId: Number(txn.id),
+        paidCount: unpaidRows.length,
+        paidTotal: totalFormatted,
+        remainingOwed: centsToMoney(moneyToCents(remainingOwed)),
+      };
+    });
+  }
 }

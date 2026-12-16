@@ -1,4 +1,5 @@
 import { useInvestments, useAccountTransactions, usePortfolioTransactions } from "@/hooks/use-finances";
+import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { LayoutShell } from "@/components/layout-shell";
 import { useAuth } from "@/hooks/use-auth";
@@ -6,24 +7,26 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useActiveLiquidation } from "@/hooks/use-liquidation-status";
 import {
-  TrendingUp, ArrowLeftRight, Clock, Info, ChevronRight, Landmark,
+  TrendingUp, ArrowLeftRight, Clock, ChevronRight, Landmark,
   BarChart3, Building2, Lock
 } from "lucide-react";
+import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, PieChart, Pie, Cell } from "recharts";
 import { accountCurrency, accountHasCurrencyOverride, transactionDescription, clientBalanceCurrency, formatBalance, type BalanceCurrency } from "@shared/balance-currency";
 import { useFundsAccess } from "@/hooks/use-funds-access";
 import { useClientAccountSnapshot } from "@/hooks/use-fees";
 import { DebtAccountSummary } from "@/components/fees/debt-account-summary";
 import { DebtRestrictionStatus } from "@/components/fees/debt-restriction-status";
-import { accountLabel, transactionDate, maskAccountNumber, transactionTypeLabel, TOTAL_OWED_LABEL, type CashPosting } from "@shared/account-display";
+import { accountLabel, transactionDate, maskAccountNumber, TOTAL_OWED_LABEL, type CashPosting } from "@shared/account-display";
 import { TransactionAmountBalance } from "@/components/transaction-amount-balance";
+import { TransactionDetailModal } from "@/components/transaction-detail-modal";
 import { InitialDepositBanner } from "@/components/initial-deposit-banner";
 import { useClientControls } from "@/hooks/use-client-controls";
 import { resolveEffectiveLiveValuation } from "@shared/client-controls";
 import { formatBenchmarkLabel, formatMarketPrice, useLiveMarketQuotes } from "@/hooks/use-market";
 import { evaluateHoldingValuation, fxSymbolsNeededForCurrency, resolveClientFxFactor } from "@/lib/live-valuation";
+import { apiRequest } from "@/lib/queryClient";
 
 const QUICK_ACTIONS = [
   { label: 'Transfer',    icon: ArrowLeftRight, href: '/transfers' },
@@ -103,6 +106,21 @@ export default function DashboardPage() {
   const liveQuoteMap = new Map(
     (liveMarketQuery.data?.quotes ?? []).map((q) => [q.symbol.toUpperCase(), q]),
   );
+
+  const analyticsQuery = useQuery<{
+    cashTotal: number;
+    holdingsMarketValue: number;
+    fixedTermValue: number;
+    unrealizedPnl: number;
+    realizedPnl: number;
+    allocation: Array<{ name: string; value: number; kind: string }>;
+    valuationHistory: Array<{ month: string; netWorth: number }>;
+  }>({
+    queryKey: ["/api/investments/analytics"],
+    queryFn: async () => (await apiRequest("GET", "/api/investments/analytics")).json(),
+    enabled: Boolean(user && !needsInitialDeposit && features.canViewInvestments && features.canViewPortfolioPerformance),
+    staleTime: 60_000,
+  });
 
   const fmt = (n: number | string, curr: BalanceCurrency = currency) => features.forceHideBalances ? "••••••" : formatBalance(n, curr);
   const toPortfolioCurrency = (value: number, fromCurr: BalanceCurrency) => {
@@ -185,80 +203,31 @@ export default function DashboardPage() {
           onKycAction={() => setLocation("/settings?tab=kyc")}
         />
 
-        {/* ── Transaction Detail Dialog ───────────────────────────────────── */}
-        <Dialog open={!!selectedTxn} onOpenChange={o => !o && setSelectedTxn(null)}>
-          <DialogContent className="w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[88dvh] overflow-y-auto border-slate-200 dark:border-border bg-white dark:bg-card text-slate-900 dark:text-foreground">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2 font-sans font-semibold text-xl">
-                <Info className="w-4 h-4 text-[var(--site-brand)] dark:text-primary" />
-                Transaction Detail
-              </DialogTitle>
-              <DialogDescription className="text-slate-500 font-mono text-xs">
-                REF: TXN-{selectedTxn?.id?.toString().padStart(6, '0')}
-              </DialogDescription>
-            </DialogHeader>
-            {(() => {
-              const txnOut = selectedTxn?.fromAccountId == null ? undefined : accountById.get(selectedTxn.fromAccountId);
-              const txnIn = selectedTxn?.toAccountId == null ? undefined : accountById.get(selectedTxn.toAccountId);
-              const selectedTxnCurr = accountCurrency(txnOut && txnIn ? txnOut : (txnIn || txnOut), user);
-              return (
-            <div className="space-y-0 divide-y divide-slate-100 dark:divide-border py-2">
-              {[
-                { label: 'Description', val: transactionDescription(selectedTxn?.description, selectedTxnCurr, selectedTxn?.transactionType) },
-                { label: 'Amount', val: fmt(Number(selectedTxn?.amount), selectedTxnCurr), accent: true },
-                { label: 'Status', val: selectedTxn?.status, statusText: true },
-                { label: 'Type', val: selectedTxn?.transactionType ? transactionTypeLabel(selectedTxn.transactionType) : undefined },
-                { label: 'Date', val: selectedTxn?.createdAt && transactionDate(selectedTxn.createdAt, true) },
-              ].map(row => row.val !== undefined && (
-                <div key={row.label} className="flex items-start justify-between gap-4 py-3 text-sm">
-                  <span className="text-slate-500 dark:text-muted-foreground text-xs font-medium shrink-0 pt-0.5">{row.label}</span>
-                  {row.statusText ? (
-                    <span className={cn(
-                      'text-xs font-semibold capitalize shrink-0',
-                      selectedTxn?.status === 'pending'
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : selectedTxn?.status === 'failed'
-                          ? 'text-rose-700 dark:text-rose-400'
-                          : 'text-emerald-700 dark:text-emerald-400'
-                    )}>
-                      {row.val}
-                    </span>
-                  ) : (
-                    <span className={cn('min-w-0 text-right font-semibold [overflow-wrap:anywhere]', row.accent && 'font-sans text-slate-900 dark:text-foreground text-base tabular-nums')}>
-                      {row.val}
-                    </span>
-                  )}
-                </div>
-              ))}
-              {(selectedTxn?.cashPostings as CashPosting[] | undefined)?.map(posting => {
-                const postingCurr = accountCurrency({ currency: posting.currency }, { displayCurrency: selectedTxnCurr });
-                return (
-                <div key={posting.accountId} className="flex items-start justify-between gap-3 py-3 text-sm">
-                  <span className="min-w-0 text-xs font-medium text-slate-500 dark:text-muted-foreground [overflow-wrap:anywhere]">
-                    Balance after transaction · {posting.accountName}
-                  </span>
-                  <span className="shrink-0 font-sans font-semibold tabular-nums text-slate-900 dark:text-foreground">
-                    {fmt(posting.balanceAfter, postingCurr)}
-                  </span>
-                </div>
-                );
-              })}
-            </div>
-              );
-            })()}
-            {selectedTxn?.status === 'pending' && (
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md mb-2">
-                <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 mb-0.5">Compliance Review</p>
-                <p className="text-xs text-amber-700/90 dark:text-amber-200/80 leading-relaxed">
-                  This transaction is under review. Contact your advisor for an update.
-                </p>
-              </div>
-            )}
-            <Button onClick={() => setSelectedTxn(null)} className="w-full bg-[var(--site-brand)] hover:bg-[var(--site-brand-hover)] text-white rounded-md font-medium">
-              Close
-            </Button>
-          </DialogContent>
-        </Dialog>
+        {/* ── Transaction Detail & Provenance Modal ───────────────────────── */}
+        {(() => {
+          const txnOut = selectedTxn?.fromAccountId == null ? undefined : accountById.get(selectedTxn.fromAccountId);
+          const txnIn = selectedTxn?.toAccountId == null ? undefined : accountById.get(selectedTxn.toAccountId);
+          const selectedTxnCurr = accountCurrency(txnOut && txnIn ? txnOut : (txnIn || txnOut), user);
+          const acctText = txnOut && txnIn
+            ? `${accountLabel(txnOut)} → ${accountLabel(txnIn)}`
+            : txnOut
+              ? accountLabel(txnOut)
+              : txnIn
+                ? accountLabel(txnIn)
+                : "Portfolio Account";
+          return (
+            <TransactionDetailModal
+              transaction={selectedTxn}
+              open={Boolean(selectedTxn)}
+              onOpenChange={(open) => { if (!open) setSelectedTxn(null); }}
+              holderName={user?.name || "Private Client"}
+              accountLabelText={acctText}
+              currency={selectedTxnCurr}
+              displayAmount={selectedTxn ? fmt(Number(selectedTxn.amount), selectedTxnCurr) : ""}
+              hideBalances={features.forceHideBalances}
+            />
+          );
+        })()}
 
         {/* ── Greeting Header ─────────────────────────────────────────────── */}
         <div className="flex flex-wrap items-end justify-between gap-3 px-0.5">
@@ -927,6 +896,98 @@ export default function DashboardPage() {
           </div>
           )}
         </div>
+        )}
+
+        {/* ── Portfolio Allocation & Net-Worth Trend ─────────────────────── */}
+        {!needsInitialDeposit && features.canViewInvestments && features.canViewPortfolioPerformance && analyticsQuery.data && (
+          <section
+            aria-label="Portfolio Allocation and Net Worth Trend"
+            data-testid="dashboard-portfolio-analytics"
+            className="grid grid-cols-1 lg:grid-cols-2 gap-4"
+          >
+            <div className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg p-5 shadow-xs">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Net-Worth Trend (6M)</h2>
+                  <p className="text-xs text-slate-500 dark:text-muted-foreground">Historical liquid &amp; custody balance trajectory</p>
+                </div>
+                <div className="text-right text-xs">
+                  <span className="text-slate-500 dark:text-muted-foreground">Realized P&amp;L: </span>
+                  <span className={cn("font-mono font-semibold tabular-nums", analyticsQuery.data.realizedPnl >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400")}>
+                    {features.forceHideBalances ? "••••" : fmt(analyticsQuery.data.realizedPnl)}
+                  </span>
+                </div>
+              </div>
+              <div className="h-44 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={analyticsQuery.data.valuationHistory}>
+                    <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                    <YAxis hide domain={["auto", "auto"]} />
+                    <Tooltip formatter={(val: any) => (features.forceHideBalances ? "••••••" : fmt(Number(val)))} />
+                    <Area type="monotone" dataKey="netWorth" stroke="#0f3d6e" fill="#0f3d6e" fillOpacity={0.14} strokeWidth={2} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-card border border-slate-200/90 dark:border-border rounded-lg p-5 shadow-xs">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-foreground">Asset Allocation</h2>
+                  <p className="text-xs text-slate-500 dark:text-muted-foreground">Cash, fixed-term custody, and equity mix</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLocation("/investments")}
+                  className="text-xs font-medium text-[var(--site-brand)] dark:text-primary hover:underline inline-flex items-center gap-0.5"
+                >
+                  Analytics <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {analyticsQuery.data.allocation.length === 0 ? (
+                <p className="text-xs text-slate-500 py-12 text-center">No funded assets allocated yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] items-center gap-4">
+                  <div className="h-36 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={analyticsQuery.data.allocation}
+                          dataKey="value"
+                          nameKey="name"
+                          innerRadius={36}
+                          outerRadius={58}
+                          paddingAngle={2}
+                        >
+                          {analyticsQuery.data.allocation.map((entry, idx) => {
+                            const palette = ["#0f3d6e", "#b59449", "#15803d", "#0284c7", "#64748b", "#7c3aed"];
+                            return <Cell key={entry.name} fill={palette[idx % palette.length]} />;
+                          })}
+                        </Pie>
+                        <Tooltip formatter={(val: any) => (features.forceHideBalances ? "••••••" : fmt(Number(val)))} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                    {analyticsQuery.data.allocation.map((item, idx) => {
+                      const palette = ["#0f3d6e", "#b59449", "#15803d", "#0284c7", "#64748b", "#7c3aed"];
+                      return (
+                        <div key={item.name} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-2 truncate">
+                            <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: palette[idx % palette.length] }} />
+                            <span className="truncate font-medium text-slate-700 dark:text-foreground">{item.name}</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-900 dark:text-foreground shrink-0">
+                            {features.forceHideBalances ? "••••" : fmt(item.value)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
         )}
 
         {/* ── Live Market Watch (shown when permitted and public feed quotes load) ────── */}
