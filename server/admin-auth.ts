@@ -11,8 +11,8 @@ import {
   type AdminPreferences,
 } from "@shared/admin-settings";
 import { hasDatabaseConfig } from "./db";
-import { comparePasswords, digest, hashPassword } from "./security/crypto";
-import { recordComplianceAudit } from "./security/store";
+import { comparePasswords, digest, hashPassword, SecurityError } from "./security/crypto";
+import { rateLimit, recordComplianceAudit } from "./security/store";
 
 export interface AdminStaffIdentity {
   id: number;
@@ -389,6 +389,8 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
   app.post("/api/admin/auth/bootstrap", async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store");
+      const { ipAddress } = requestSessionMeta(req);
+      await rateLimit(`admin-bootstrap:${ipAddress || "unknown"}`, 10);
       if (getConfiguredAdminPassword()) {
         return void res.status(403).json({
           message: "Bootstrap is disabled when ADMIN_PASSWORD is configured. Sign in with your Admin Key to create staff accounts.",
@@ -449,6 +451,9 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
         client.release();
       }
     } catch (error: any) {
+      if (error instanceof SecurityError) {
+        return void res.status(error.status).json({ message: error.message });
+      }
       if (error instanceof z.ZodError) {
         return void res.status(400).json({ message: error.issues[0]?.message || "Invalid input" });
       }
@@ -461,6 +466,31 @@ export async function setupAdminAuth(app: Express, pool: Pool) {
     try {
       res.setHeader("Cache-Control", "no-store");
       const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
+      const { ipAddress } = requestSessionMeta(req);
+      const clientBucket = ipAddress || "unknown";
+      try {
+        await rateLimit(`admin-login-ip:${clientBucket}`, 25);
+        if (typeof username === "string" && username.trim().length > 0) {
+          await rateLimit(`admin-login-user:${clientBucket}:${normalizeUsername(username)}`, 10);
+        } else {
+          await rateLimit(`admin-login-key:${clientBucket}`, 10);
+        }
+      } catch (err) {
+        if (err instanceof SecurityError && err.status === 429) {
+          await recordComplianceAudit({
+            req,
+            category: "auth",
+            action: "admin_login_rate_limited",
+            outcome: "denied",
+            severity: "critical",
+            actorType: "admin",
+            actorLabel: typeof username === "string" && username.trim() ? `@${normalizeUsername(username)}` : "Admin Key",
+          });
+          return void res.status(429).json({ message: err.message });
+        }
+        throw err;
+      }
+
       if (typeof password !== "string" || !password) {
         return void res.status(400).json({ message: "Password is required" });
       }

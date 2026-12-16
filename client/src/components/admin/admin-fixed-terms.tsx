@@ -706,6 +706,41 @@ export function AdminFixedTermsPanel({
     onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
 
+  const dueAutoRenewCount = useMemo(
+    () =>
+      positions.filter(
+        (p) =>
+          p.autoRenew &&
+          !p.lockedByAdmin &&
+          (p.status === "active" || p.status === "matured") &&
+          p.isMaturedByDate,
+      ).length,
+    [positions],
+  );
+
+  const processAutoRenewMutation = useMutation({
+    mutationFn: async () => {
+      const res = await adminFetch("/api/admin/fixed-terms/process-auto-renew", adminKey, {
+        method: "POST",
+        body: JSON.stringify({ notifyClient: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Failed to process auto-renewals");
+      return data as { processedCount: number };
+    },
+    onSuccess: (data) => {
+      toast({
+        title: data.processedCount > 0 ? "Auto-renewals processed" : "No matured auto-renew positions due",
+        description:
+          data.processedCount > 0
+            ? `Rolled over ${data.processedCount} matured fixed-term position(s) into new terms.`
+            : "All auto-renew contracts are either active prior to maturity or locked by administration.",
+      });
+      invalidate();
+    },
+    onError: (err: any) => toast({ title: "Auto-renew failed", description: err.message, variant: "destructive" }),
+  });
+
   return (
     <div className="space-y-5" data-testid="admin-fixed-terms-panel">
       {/* Header Bar */}
@@ -739,15 +774,28 @@ export function AdminFixedTermsPanel({
             <Plus className="w-3.5 h-3.5" /> Assign Position
           </Button>
           {!scopedUserId && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={openCreateProduct}
-              data-testid="button-admin-create-fixed-term-product"
-              className="border-[#1E293B] text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" /> New Product Term
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => processAutoRenewMutation.mutate()}
+                disabled={processAutoRenewMutation.isPending}
+                data-testid="button-admin-process-auto-renew"
+                className="border-[#1E293B] text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${processAutoRenewMutation.isPending ? "animate-spin" : ""}`} />
+                {dueAutoRenewCount > 0 ? `Run Auto-Renew (${dueAutoRenewCount})` : "Run Auto-Renew"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={openCreateProduct}
+                data-testid="button-admin-create-fixed-term-product"
+                className="border-[#1E293B] text-slate-200 hover:bg-slate-800 text-xs gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" /> New Product Term
+              </Button>
+            </>
           )}
         </div>
       </div>

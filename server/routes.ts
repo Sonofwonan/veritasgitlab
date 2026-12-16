@@ -40,8 +40,10 @@ import {
   getClientExtraVerificationConfig,
   initializeSecurity,
   listClientActiveSessions,
+  markSessionRevoked,
   rateLimit,
   recordComplianceAudit,
+  registerMemorySecurityUserAdapter,
   resolveEffective2faPolicy,
   revokeSessions,
   safeUser,
@@ -78,6 +80,7 @@ import {
   getClientBankingPreferences,
   getClientControlRecord,
   getEffectiveClientControls,
+  getMemoryFallbackStores,
   getMemoryUserDetails,
   getMemoryUsersForAdmin,
   getPlatformSettings,
@@ -113,6 +116,7 @@ import {
   listClientFixedTermPositions,
   listFixedTermProducts,
   registerFixedTermRoutes,
+  setInMemoryFixedTermContext,
 } from "./fixed-terms";
 import { MIN_FIXED_TERM_MONTHS, addMonthsUtc } from "@shared/fixed-terms";
 
@@ -165,111 +169,342 @@ async function initializeTransferAutoCompletion() {
   console.log('Transfer auto-completion scheduler is disabled. External transfers require manual approval.');
 }
 
+async function ensureCoreTables(): Promise<void> {
+  if (!hasDatabaseConfig) return;
+  await pool.query(`
+    DO $$ BEGIN
+      CREATE TYPE transaction_type AS ENUM ('transfer', 'buy', 'sell', 'payment', 'withdrawal', 'fee', 'fee_refund');
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$;
+    DO $$ BEGIN
+      CREATE TYPE transaction_status AS ENUM ('completed', 'pending', 'failed');
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      client_ref TEXT UNIQUE,
+      display_currency TEXT NOT NULL DEFAULT 'CAD',
+      debt_clearance_required BOOLEAN NOT NULL DEFAULT FALSE,
+      debt_payment_account_id INTEGER,
+      debt_payment_confirmed_at TIMESTAMP,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      password TEXT NOT NULL,
+      phone_number TEXT,
+      avatar_url TEXT,
+      two_factor_enabled BOOLEAN DEFAULT FALSE,
+      marketing_emails BOOLEAN DEFAULT TRUE,
+      security_alerts BOOLEAN DEFAULT TRUE,
+      theme TEXT DEFAULT 'light',
+      login_restricted BOOLEAN DEFAULT FALSE,
+      login_restriction_message TEXT,
+      account_frozen BOOLEAN DEFAULT FALSE,
+      freeze_reason TEXT,
+      frozen_at TIMESTAMP,
+      initial_deposit_status TEXT NOT NULL DEFAULT 'completed',
+      selected_initial_deposit TEXT,
+      advisor_notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS accounts (
+      id SERIAL PRIMARY KEY,
+      account_number TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL,
+      account_type TEXT NOT NULL,
+      ownership_structure TEXT,
+      display_name TEXT,
+      balance NUMERIC NOT NULL DEFAULT 0,
+      currency TEXT,
+      is_hidden_from_client BOOLEAN NOT NULL DEFAULT FALSE,
+      is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
+      block_outgoing_transfers BOOLEAN NOT NULL DEFAULT FALSE,
+      block_trading BOOLEAN NOT NULL DEFAULT FALSE,
+      status_note TEXT,
+      is_demo BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS payees (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      account_number TEXT,
+      routing_number TEXT,
+      bank_name TEXT,
+      country TEXT,
+      currency TEXT,
+      type TEXT NOT NULL DEFAULT 'individual',
+      address_line_1 TEXT,
+      address_line_2 TEXT,
+      city TEXT,
+      state_province TEXT,
+      postal_code TEXT,
+      business_registration_id TEXT,
+      contact_person TEXT,
+      status TEXT NOT NULL DEFAULT 'pending_approval',
+      admin_notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS transactions (
+      id SERIAL PRIMARY KEY,
+      from_account_id INTEGER,
+      to_account_id INTEGER,
+      payee_id INTEGER,
+      amount NUMERIC NOT NULL,
+      description TEXT,
+      transaction_type transaction_type NOT NULL,
+      status transaction_status NOT NULL DEFAULT 'completed',
+      cash_debit_deferred BOOLEAN NOT NULL DEFAULT FALSE,
+      entry_origin TEXT NOT NULL DEFAULT 'client',
+      created_by_staff_id INTEGER,
+      created_by_staff_name TEXT,
+      approved_by_staff_id INTEGER,
+      approved_by_staff_name TEXT,
+      approved_at TIMESTAMP,
+      evidence_ref TEXT,
+      audit_reason TEXT,
+      reversal_of_transaction_id INTEGER,
+      replaces_transaction_id INTEGER,
+      admin_notes TEXT,
+      is_demo BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS investments (
+      id SERIAL PRIMARY KEY,
+      account_id INTEGER NOT NULL,
+      symbol TEXT NOT NULL,
+      shares NUMERIC NOT NULL,
+      purchase_price NUMERIC NOT NULL,
+      current_price NUMERIC,
+      fixed_term_product_id INTEGER,
+      fixed_term_label TEXT,
+      fixed_term_months INTEGER,
+      fixed_term_apy NUMERIC,
+      fixed_term_start_date TIMESTAMPTZ,
+      fixed_term_maturity_date TIMESTAMPTZ,
+      fixed_term_locked BOOLEAN NOT NULL DEFAULT FALSE,
+      fixed_term_admin_notes TEXT,
+      fixed_term_agreed_at TIMESTAMPTZ,
+      early_release_status TEXT NOT NULL DEFAULT 'none',
+      early_release_reason TEXT,
+      early_release_requested_at TIMESTAMPTZ,
+      early_release_reviewed_at TIMESTAMPTZ,
+      early_release_reviewed_by TEXT,
+      early_release_decision_reason TEXT,
+      early_withdrawal_allowed BOOLEAN NOT NULL DEFAULT TRUE,
+      early_penalty_percent NUMERIC NOT NULL DEFAULT 2.50,
+      early_release_penalty_waived BOOLEAN NOT NULL DEFAULT FALSE,
+      early_release_penalty_amount NUMERIC,
+      early_release_penalty_currency TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS institutional_transfers (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      account_id INTEGER,
+      institution_name TEXT NOT NULL,
+      institution_country TEXT,
+      destination_details TEXT,
+      institution_account_number TEXT NOT NULL,
+      account_type TEXT NOT NULL,
+      transfer_type TEXT NOT NULL,
+      transfer_scope TEXT NOT NULL,
+      partial_amount NUMERIC,
+      portfolio_snapshot TEXT,
+      account_holder_type TEXT,
+      account_holder_name TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      estimated_completion_date TIMESTAMP,
+      admin_notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS applications (
+      id SERIAL PRIMARY KEY,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      date_of_birth TEXT NOT NULL,
+      nationality TEXT,
+      address TEXT,
+      city TEXT,
+      country TEXT,
+      employment_status TEXT,
+      annual_income TEXT,
+      investment_experience TEXT,
+      risk_tolerance TEXT,
+      investment_goal TEXT,
+      initial_deposit TEXT,
+      source_of_funds TEXT,
+      preferred_currency TEXT DEFAULT 'CAD',
+      password TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+}
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
+  if (!hasDatabaseConfig) {
+    const stores = getMemoryFallbackStores();
+    setInMemoryFixedTermContext({
+      users: stores.users,
+      accounts: stores.accounts,
+      transactions: stores.transactions,
+      investments: stores.investments,
+      nextTransactionId: stores.nextTransactionId,
+    });
+    registerMemorySecurityUserAdapter({
+      getUser: (userId) => stores.users.get(userId),
+      updateUser: (userId, patch) => {
+        const existing = stores.users.get(userId);
+        if (existing) {
+          stores.users.set(userId, { ...existing, ...patch });
+        }
+      },
+    });
+  }
+
+  await ensureCoreTables();
   await initializeSecurity();
   console.log(encryptionConfigured() ? "Authenticator encryption is configured." :
     "Authenticator setup is disabled until MFA_ENCRYPTION_KEY is configured.");
   const { hashPassword, authenticateWsClient } = setupAuth(app);
 
   // Ensure new columns exist (safe on every startup)
-  try {
-    await pool.query(`
-      ALTER TABLE users
-        ADD COLUMN IF NOT EXISTS login_restricted BOOLEAN DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS login_restriction_message TEXT,
-        ADD COLUMN IF NOT EXISTS display_currency TEXT NOT NULL DEFAULT 'CAD',
-        ADD COLUMN IF NOT EXISTS debt_clearance_required BOOLEAN NOT NULL DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS debt_payment_account_id INTEGER,
-        ADD COLUMN IF NOT EXISTS debt_payment_confirmed_at TIMESTAMP,
-        ADD COLUMN IF NOT EXISTS initial_deposit_status TEXT NOT NULL DEFAULT 'completed',
-        ADD COLUMN IF NOT EXISTS selected_initial_deposit TEXT;
-      ALTER TABLE payees
-        ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending_approval',
-        ADD COLUMN IF NOT EXISTS admin_notes TEXT,
-        ADD COLUMN IF NOT EXISTS country TEXT,
-        ADD COLUMN IF NOT EXISTS currency TEXT,
-        ADD COLUMN IF NOT EXISTS address_line_1 TEXT,
-        ADD COLUMN IF NOT EXISTS address_line_2 TEXT,
-        ADD COLUMN IF NOT EXISTS city TEXT,
-        ADD COLUMN IF NOT EXISTS state_province TEXT,
-        ADD COLUMN IF NOT EXISTS postal_code TEXT,
-        ADD COLUMN IF NOT EXISTS business_registration_id TEXT,
-        ADD COLUMN IF NOT EXISTS contact_person TEXT;
-      ALTER TABLE accounts
-        ADD COLUMN IF NOT EXISTS currency TEXT,
-        ADD COLUMN IF NOT EXISTS is_hidden_from_client BOOLEAN NOT NULL DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS block_outgoing_transfers BOOLEAN NOT NULL DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS block_trading BOOLEAN NOT NULL DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS status_note TEXT;
-      ALTER TABLE transactions
-        ADD COLUMN IF NOT EXISTS admin_notes TEXT;
-      ALTER TABLE institutional_transfers
-        ADD COLUMN IF NOT EXISTS portfolio_snapshot TEXT;
-      ALTER TABLE institutional_transfers
-        ALTER COLUMN account_id DROP NOT NULL;
-      ALTER TABLE institutional_transfers
-        ADD COLUMN IF NOT EXISTS account_holder_type TEXT;
-      ALTER TABLE institutional_transfers
-        ADD COLUMN IF NOT EXISTS account_holder_name TEXT;
-      ALTER TABLE users
-        ADD COLUMN IF NOT EXISTS account_frozen BOOLEAN DEFAULT FALSE,
-        ADD COLUMN IF NOT EXISTS freeze_reason TEXT,
-        ADD COLUMN IF NOT EXISTS frozen_at TIMESTAMP;
-      ALTER TABLE applications
-        ADD COLUMN IF NOT EXISTS preferred_currency TEXT DEFAULT 'CAD';
-      ALTER TABLE applications ALTER COLUMN password DROP NOT NULL;
-      CREATE TABLE IF NOT EXISTS account_setup_tokens (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        token_hash TEXT NOT NULL UNIQUE,
-        purpose TEXT NOT NULL DEFAULT 'activation',
-        expires_at TIMESTAMP NOT NULL,
-        consumed_at TIMESTAMP,
-        created_at TIMESTAMP DEFAULT NOW()
-      );
-      ALTER TABLE account_setup_tokens
-        ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'activation';
-      CREATE INDEX IF NOT EXISTS account_setup_tokens_user_id_idx ON account_setup_tokens(user_id);
-      CREATE TABLE IF NOT EXISTS account_opening_requests (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        account_type TEXT NOT NULL,
-        requested_display_name TEXT,
-        ownership_structure TEXT NOT NULL,
-        investment_objective TEXT NOT NULL,
-        risk_tolerance TEXT NOT NULL,
-        funding_source TEXT NOT NULL,
-        expected_initial_funding TEXT NOT NULL,
-        jurisdiction TEXT NOT NULL,
-        additional_notes TEXT,
-        status TEXT NOT NULL DEFAULT 'pending',
-        admin_notes TEXT,
-        created_account_id INTEGER,
-        reviewed_by_staff_name TEXT,
-        reviewed_at TIMESTAMP,
-        created_at TIMESTAMP DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS account_opening_requests_user_id_idx ON account_opening_requests(user_id);
-    `);
-  } catch (_) { /* columns likely already exist */ }
-  // New request fields must be available; do not silently start with a schema
-  // that cannot persist or read international destinations.
-  await pool.query(`ALTER TABLE institutional_transfers
-    ADD COLUMN IF NOT EXISTS institution_country TEXT,
-    ADD COLUMN IF NOT EXISTS destination_details TEXT`);
+  if (hasDatabaseConfig) {
+    try {
+      await pool.query(`
+        DO $$ BEGIN
+          ALTER TYPE transaction_type ADD VALUE IF NOT EXISTS 'fee';
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END $$;
+        DO $$ BEGIN
+          ALTER TYPE transaction_type ADD VALUE IF NOT EXISTS 'fee_refund';
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END $$;
+        ALTER TABLE users
+          ADD COLUMN IF NOT EXISTS login_restricted BOOLEAN DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS login_restriction_message TEXT,
+          ADD COLUMN IF NOT EXISTS display_currency TEXT NOT NULL DEFAULT 'CAD',
+          ADD COLUMN IF NOT EXISTS debt_clearance_required BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS debt_payment_account_id INTEGER,
+          ADD COLUMN IF NOT EXISTS debt_payment_confirmed_at TIMESTAMP,
+          ADD COLUMN IF NOT EXISTS initial_deposit_status TEXT NOT NULL DEFAULT 'completed',
+          ADD COLUMN IF NOT EXISTS selected_initial_deposit TEXT;
+        ALTER TABLE payees
+          ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending_approval',
+          ADD COLUMN IF NOT EXISTS admin_notes TEXT,
+          ADD COLUMN IF NOT EXISTS country TEXT,
+          ADD COLUMN IF NOT EXISTS currency TEXT,
+          ADD COLUMN IF NOT EXISTS address_line_1 TEXT,
+          ADD COLUMN IF NOT EXISTS address_line_2 TEXT,
+          ADD COLUMN IF NOT EXISTS city TEXT,
+          ADD COLUMN IF NOT EXISTS state_province TEXT,
+          ADD COLUMN IF NOT EXISTS postal_code TEXT,
+          ADD COLUMN IF NOT EXISTS business_registration_id TEXT,
+          ADD COLUMN IF NOT EXISTS contact_person TEXT;
+        ALTER TABLE accounts
+          ADD COLUMN IF NOT EXISTS currency TEXT,
+          ADD COLUMN IF NOT EXISTS is_hidden_from_client BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS block_outgoing_transfers BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS block_trading BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS status_note TEXT;
+        ALTER TABLE transactions
+          ADD COLUMN IF NOT EXISTS admin_notes TEXT;
+        ALTER TABLE institutional_transfers
+          ADD COLUMN IF NOT EXISTS portfolio_snapshot TEXT;
+        ALTER TABLE institutional_transfers
+          ALTER COLUMN account_id DROP NOT NULL;
+        ALTER TABLE institutional_transfers
+          ADD COLUMN IF NOT EXISTS account_holder_type TEXT;
+        ALTER TABLE institutional_transfers
+          ADD COLUMN IF NOT EXISTS account_holder_name TEXT;
+        ALTER TABLE users
+          ADD COLUMN IF NOT EXISTS account_frozen BOOLEAN DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS freeze_reason TEXT,
+          ADD COLUMN IF NOT EXISTS frozen_at TIMESTAMP;
+        ALTER TABLE applications
+          ADD COLUMN IF NOT EXISTS preferred_currency TEXT DEFAULT 'CAD';
+        ALTER TABLE applications ALTER COLUMN password DROP NOT NULL;
+        CREATE TABLE IF NOT EXISTS account_setup_tokens (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL,
+          token_hash TEXT NOT NULL UNIQUE,
+          purpose TEXT NOT NULL DEFAULT 'activation',
+          expires_at TIMESTAMP NOT NULL,
+          consumed_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+        ALTER TABLE account_setup_tokens
+          ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'activation';
+        CREATE INDEX IF NOT EXISTS account_setup_tokens_user_id_idx ON account_setup_tokens(user_id);
+        CREATE TABLE IF NOT EXISTS account_opening_requests (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL,
+          account_type TEXT NOT NULL,
+          requested_display_name TEXT,
+          ownership_structure TEXT NOT NULL,
+          investment_objective TEXT NOT NULL,
+          risk_tolerance TEXT NOT NULL,
+          funding_source TEXT NOT NULL,
+          expected_initial_funding TEXT NOT NULL,
+          jurisdiction TEXT NOT NULL,
+          additional_notes TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          admin_notes TEXT,
+          created_account_id INTEGER,
+          reviewed_by_staff_name TEXT,
+          reviewed_at TIMESTAMP,
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS account_opening_requests_user_id_idx ON account_opening_requests(user_id);
+      `);
+    } catch (err) {
+      console.error("[startup] Core schema column alignment error:", err);
+      throw err;
+    }
+    // New request fields must be available; do not silently start with a schema
+    // that cannot persist or read international destinations.
+    await pool.query(`ALTER TABLE institutional_transfers
+      ADD COLUMN IF NOT EXISTS institution_country TEXT,
+      ADD COLUMN IF NOT EXISTS destination_details TEXT`);
+  }
 
   const INACTIVITY_LIMIT_MS = 25 * 60 * 1000;
 
   // Middleware to protect routes — enforces 25-minute inactivity timeout + freeze check
-  const requireAuth = (req: any, res: any, next: any) => {
+  const requireAuth = async (req: any, res: any, next: any) => {
     if (!req.isAuthenticated()) return res.status(401).send();
     const lastActivity = req.session?.lastActivity;
     if (lastActivity && Date.now() - lastActivity > INACTIVITY_LIMIT_MS) {
-      req.session.destroy(() => {});
+      const user = req.user as User | undefined;
+      if (req.sessionID) {
+        await markSessionRevoked(req.sessionID).catch(() => {});
+      }
+      if (user?.id) {
+        await audit(pool, user.id, "session_expired_inactivity", {
+          req,
+          category: "session",
+          outcome: "denied",
+          severity: "info",
+          actorType: "system",
+          actorLabel: user.clientRef || user.name,
+          targetClientRef: user.clientRef ?? null,
+        }).catch(() => {});
+        await clearUserSessionArtifacts(pool, user.id).catch(() => {});
+      }
+      await destroySession(req).catch(() => {});
       return res.status(401).json({ message: "Session expired due to inactivity" });
     }
     if ((req.user as any)?.accountFrozen) {

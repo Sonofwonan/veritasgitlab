@@ -12,8 +12,10 @@ import {
   consumeFactor,
   generateNumericOtp6,
   getClientExtraVerificationConfig,
+  getMemoryRecoveryCodeCount,
   getSecurity,
   listClientActiveSessions,
+  listMemoryClientSecurityEvents,
   rateLimit,
   recordComplianceAudit,
   resolveEffective2faPolicy,
@@ -118,7 +120,7 @@ export function registerSecurityRoutes(app: Express) {
     const [state, policy] = await Promise.all([getSecurity(user.id), resolveEffective2faPolicy(user.id)]);
     const { rows: [codes] } = hasDatabaseConfig
       ? await pool.query("SELECT COUNT(*)::INTEGER AS count FROM client_security_recovery WHERE user_id=$1 AND consumed_at IS NULL", [user.id])
-      : { rows: [{ count: 0 }] };
+      : { rows: [{ count: getMemoryRecoveryCodeCount(user.id) }] };
     res.json({
       twoFactorEnabled: state.mfa_enabled,
       setupRequired: user.twoFactorEnabled && !state.mfa_enabled,
@@ -516,7 +518,27 @@ export function registerSecurityRoutes(app: Express) {
       return res.json([]);
     }
     if (!hasDatabaseConfig) {
-      return res.json([]);
+      const showDeviceMeta = controls.platform.clientSecurityActivityShowDeviceMeta;
+      return res.json(
+        listMemoryClientSecurityEvents(userId, 25).map((row) => ({
+          id: row.id,
+          event: row.event,
+          label: SECURITY_EVENT_LABELS[row.event] || "Account security update",
+          category: row.category || "security",
+          outcome: row.outcome || "success",
+          actorType: row.actorType || "client",
+          actorLabel: row.actorLabel ?? null,
+          ipAddress: showDeviceMeta ? (row.ipAddress ?? null) : null,
+          location: showDeviceMeta ? (row.location ?? null) : null,
+          deviceSummary: showDeviceMeta ? (row.deviceSummary ?? null) : null,
+          browser: showDeviceMeta ? (row.browser ?? null) : null,
+          os: showDeviceMeta ? (row.os ?? null) : null,
+          deviceType: showDeviceMeta ? (row.deviceType ?? null) : null,
+          sessionPrefix: showDeviceMeta ? (row.sessionPrefix ?? null) : null,
+          metadata: row.metadata ?? {},
+          createdAt: row.createdAt,
+        })),
+      );
     }
     const { rows } = await pool.query(
       `SELECT id,

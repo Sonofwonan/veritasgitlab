@@ -30,8 +30,14 @@ function isPollingRequest(req: Request): boolean {
     req.path.startsWith("/api/market/");
 }
 
+const ephemeralDevSecret = randomBytes(32).toString("hex");
+
 export function setupAuth(app: Express) {
-  const sessionSecret = process.env.SESSION_SECRET || "veritas-dev-session-secret";
+  const configuredSecret = process.env.SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === "production" && (!configuredSecret || configuredSecret.length < 16)) {
+    throw new Error("SESSION_SECRET environment variable (minimum 16 characters) is required in production.");
+  }
+  const sessionSecret = configuredSecret || ephemeralDevSecret;
   const sessionStore = hasDatabaseConfig
     ? new PgSession({
         pool,

@@ -90,6 +90,15 @@ export async function verifyDatabaseConnection(): Promise<boolean> {
     await activePool.query("SELECT 1");
     return true;
   } catch (err: any) {
+    const allowFallback =
+      process.env.NODE_ENV !== "production" ||
+      process.env.ALLOW_IN_MEMORY_DB_FALLBACK === "true";
+    if (!allowFallback) {
+      console.error(
+        `[db] FATAL: Database connection failed in production (${err?.code || err?.message || "connection error"}). Refusing silent in-memory fallback.`,
+      );
+      throw err;
+    }
     console.warn(
       `[db] Database unreachable (${err?.code || err?.message || "connection error"}) — falling back to in-memory database mock`,
     );

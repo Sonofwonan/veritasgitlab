@@ -1377,6 +1377,301 @@ export async function adminReleaseFixedTermPosition(
   return updated;
 }
 
+export type AutoRenewRolloverEntry = {
+  previousPositionId: number;
+  newPositionId: number;
+  userId: number;
+  productName: string;
+  rolledAmount: string;
+  currency: string;
+  nextMaturityDate: string;
+};
+
+export type AutoRenewRunResult = {
+  processedCount: number;
+  renewals: AutoRenewRolloverEntry[];
+};
+
+export async function processMaturedAutoRenewPositions(
+  pool: Pool,
+  options: { now?: Date; staffName?: string; notifyClient?: boolean } = {},
+): Promise<AutoRenewRunResult> {
+  const now = options.now ?? new Date();
+  const staffName = options.staffName ?? "System Auto-Renewal";
+  const notifyClient = options.notifyClient !== false;
+  const renewals: AutoRenewRolloverEntry[] = [];
+
+  if (!hasDatabaseConfig) {
+    const due = Array.from(memoryPositions.values()).filter(
+      (p) =>
+        p.autoRenew === true &&
+        !p.lockedByAdmin &&
+        ["active", "matured"].includes(p.status) &&
+        new Date(p.maturityDate).getTime() <= now.getTime(),
+    );
+
+    for (const pos of due) {
+      const calc = calculateMaturityValue({
+        principalAmount: pos.principalAmount,
+        apyPercent: pos.apyPercent,
+        termMonths: pos.termMonths,
+        compounding: pos.compounding,
+        payoutOverride: pos.payoutOverride,
+      });
+      const prevMat = new Date(pos.maturityDate);
+      const nextStart = Number.isNaN(prevMat.getTime()) ? now : prevMat;
+      const nextMaturity = addMonthsUtc(nextStart, pos.termMonths);
+      const nowIso = now.toISOString();
+      const newId = memoryPositionNextId++;
+
+      const renewed = enrichPosition({
+        id: newId,
+        userId: pos.userId,
+        accountId: pos.accountId,
+        productId: pos.productId,
+        productName: pos.productName,
+        category: pos.category,
+        currency: pos.currency,
+        principalAmount: calc.maturityValueFormatted,
+        apyPercent: pos.apyPercent,
+        termMonths: pos.termMonths,
+        compounding: pos.compounding,
+        payoutOverride: null,
+        earlyWithdrawalAllowed: pos.earlyWithdrawalAllowed,
+        earlyPenaltyPercent: pos.earlyPenaltyPercent,
+        autoRenew: true,
+        lockedByAdmin: false,
+        status: "active",
+        startDate: nextStart.toISOString(),
+        maturityDate: nextMaturity.toISOString(),
+        redeemedAt: null,
+        redeemedAmount: null,
+        sourceTransactionId: pos.sourceTransactionId,
+        payoutTransactionId: null,
+        agreementAcceptedAt: pos.agreementAcceptedAt ?? nowIso,
+        agreementSnapshot: pos.agreementSnapshot,
+        earlyExitReason: null,
+        earlyExitRequestedAt: null,
+        adminNotes: `Auto-renewed from FT-${pos.id} (${pos.principalAmount} -> ${calc.maturityValueFormatted})`,
+        createdByStaffName: staffName,
+        updatedByStaffName: staffName,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        userName: pos.userName,
+        userEmail: pos.userEmail,
+        userClientRef: pos.userClientRef,
+        accountLabel: pos.accountLabel,
+        accountNumber: pos.accountNumber,
+      });
+      memoryPositions.set(newId, renewed);
+
+      const closed = enrichPosition({
+        ...pos,
+        status: "redeemed",
+        redeemedAt: nowIso,
+        redeemedAmount: calc.maturityValueFormatted,
+        adminNotes: pos.adminNotes
+          ? `${pos.adminNotes}\nAuto-renewed into FT-${newId}`
+          : `Auto-renewed into FT-${newId}`,
+        updatedByStaffName: staffName,
+        updatedAt: nowIso,
+      });
+      memoryPositions.set(pos.id, closed);
+
+      if (notifyClient) {
+        const clientUser = memoryContext?.users.get(pos.userId);
+        if (clientUser) {
+          const fmtAmt = formatBalance(calc.maturityValueFormatted, pos.currency as any);
+          await dispatchNotificationToClient(pool, clientUser, {
+            channels: ["in_app", "email"],
+            category: "account",
+            priority: "normal",
+            templateKey: "fixed_term_auto_renewed",
+            subject: `Fixed-Term Auto-Renewed · ${pos.productName}`,
+            body: `Your matured fixed-term position FT-${pos.id} ("${pos.productName}") automatically rolled over ${fmtAmt} into FT-${newId} for another ${formatTermDurationLabel(pos.termMonths)} (matures ${nextMaturity.toISOString().slice(0, 10)}).`,
+            amount: fmtAmt,
+            accountName: pos.accountLabel || "Fixed-Term Custody",
+            reference: `FT-${newId}`,
+            sentByStaffName: staffName,
+          }).catch(() => {});
+        }
+      }
+
+      renewals.push({
+        previousPositionId: pos.id,
+        newPositionId: newId,
+        userId: pos.userId,
+        productName: pos.productName,
+        rolledAmount: calc.maturityValueFormatted,
+        currency: pos.currency,
+        nextMaturityDate: nextMaturity.toISOString(),
+      });
+    }
+    return { processedCount: renewals.length, renewals };
+  }
+
+  const c = await pool.connect();
+  const auditQueue: Array<{
+    previousPositionId: number;
+    newPositionId: number;
+    userId: number;
+    productName: string;
+    rolledAmount: string;
+    currency: string;
+    nextMaturity: Date;
+  }> = [];
+
+  try {
+    await c.query("BEGIN");
+    const { rows: dueRows } = await c.query(
+      `SELECT *
+       FROM fixed_term_positions
+       WHERE auto_renew = TRUE
+         AND locked_by_admin = FALSE
+         AND status IN ('active', 'matured')
+         AND maturity_date <= $1
+       ORDER BY maturity_date ASC, id ASC
+       FOR UPDATE SKIP LOCKED`,
+      [now],
+    );
+
+    for (const raw of dueRows) {
+      const calc = calculateMaturityValue({
+        principalAmount: String(raw.principal_amount),
+        apyPercent: String(raw.apy_percent),
+        termMonths: Number(raw.term_months),
+        compounding: raw.compounding,
+        payoutOverride: raw.payout_override != null ? String(raw.payout_override) : null,
+      });
+      const prevMat = new Date(raw.maturity_date);
+      const nextStart = Number.isNaN(prevMat.getTime()) ? now : prevMat;
+      const nextMaturity = addMonthsUtc(nextStart, Number(raw.term_months));
+
+      const { rows: inserted } = await c.query(
+        `INSERT INTO fixed_term_positions (
+           user_id, account_id, product_id, product_name, category, currency,
+           principal_amount, apy_percent, term_months, compounding, payout_override,
+           early_withdrawal_allowed, early_penalty_percent, auto_renew, locked_by_admin,
+           status, start_date, maturity_date, source_transaction_id,
+           agreement_accepted_at, agreement_snapshot, admin_notes,
+           created_by_staff_name, updated_by_staff_name
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,
+           $7,$8,$9,$10,NULL,
+           $11,$12,TRUE,FALSE,
+           'active',$13,$14,$15,
+           $16,$17,$18,
+           $19,$19
+         ) RETURNING id`,
+        [
+          raw.user_id,
+          raw.account_id,
+          raw.product_id,
+          raw.product_name,
+          raw.category,
+          raw.currency,
+          calc.maturityValueFormatted,
+          raw.apy_percent,
+          raw.term_months,
+          raw.compounding,
+          Boolean(raw.early_withdrawal_allowed),
+          raw.early_penalty_percent,
+          nextStart,
+          nextMaturity,
+          raw.source_transaction_id,
+          raw.agreement_accepted_at ?? now,
+          raw.agreement_snapshot,
+          `Auto-renewed from FT-${raw.id} (${raw.principal_amount} -> ${calc.maturityValueFormatted})`,
+          staffName,
+        ],
+      );
+      const newId = Number(inserted[0].id);
+
+      await c.query(
+        `UPDATE fixed_term_positions
+         SET status = 'redeemed',
+             redeemed_at = NOW(),
+             redeemed_amount = $1,
+             admin_notes = CASE
+               WHEN admin_notes IS NULL OR admin_notes = '' THEN $2
+               ELSE admin_notes || E'\n' || $2
+             END,
+             updated_by_staff_name = $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [calc.maturityValueFormatted, `Auto-renewed into FT-${newId}`, staffName, raw.id],
+      );
+
+      auditQueue.push({
+        previousPositionId: Number(raw.id),
+        newPositionId: newId,
+        userId: Number(raw.user_id),
+        productName: String(raw.product_name),
+        rolledAmount: calc.maturityValueFormatted,
+        currency: String(raw.currency),
+        nextMaturity,
+      });
+    }
+
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+
+  for (const item of auditQueue) {
+    await recordComplianceAudit({
+      targetUserId: item.userId,
+      actorType: "admin",
+      actorLabel: staffName,
+      action: "fixed_term_auto_renewed",
+      category: "money_movement",
+      outcome: "success",
+      metadata: {
+        previousPositionId: item.previousPositionId,
+        newPositionId: item.newPositionId,
+        productName: item.productName,
+        rolledAmount: item.rolledAmount,
+        currency: item.currency,
+        nextMaturityDate: item.nextMaturity.toISOString(),
+      },
+    }).catch(() => {});
+
+    if (notifyClient) {
+      const { rows: uRows } = await pool.query(`SELECT * FROM users WHERE id = $1`, [item.userId]).catch(() => ({ rows: [] as any[] }));
+      if (uRows[0]) {
+        const fmtAmt = formatBalance(item.rolledAmount, item.currency as any);
+        await dispatchNotificationToClient(pool, uRows[0], {
+          channels: ["in_app", "email"],
+          category: "account",
+          priority: "normal",
+          templateKey: "fixed_term_auto_renewed",
+          subject: `Fixed-Term Auto-Renewed · ${item.productName}`,
+          body: `Your matured fixed-term position FT-${item.previousPositionId} ("${item.productName}") automatically rolled over ${fmtAmt} into FT-${item.newPositionId} (matures ${item.nextMaturity.toISOString().slice(0, 10)}).`,
+          amount: fmtAmt,
+          accountName: "Fixed-Term Custody",
+          reference: `FT-${item.newPositionId}`,
+          sentByStaffName: staffName,
+        }).catch(() => {});
+      }
+    }
+
+    renewals.push({
+      previousPositionId: item.previousPositionId,
+      newPositionId: item.newPositionId,
+      userId: item.userId,
+      productName: item.productName,
+      rolledAmount: item.rolledAmount,
+      currency: item.currency,
+      nextMaturityDate: item.nextMaturity.toISOString(),
+    });
+  }
+
+  return { processedCount: renewals.length, renewals };
+}
+
 export function registerFixedTermRoutes(
   app: Express,
   pool: Pool,
@@ -3560,4 +3855,32 @@ export function registerFixedTermRoutes(
       res.status(err?.status || 500).json({ message: err?.message || "Failed to process early release decision." });
     }
   });
+
+  app.post("/api/admin/fixed-terms/process-auto-renew", requireAdmin, async (req, res) => {
+    try {
+      const result = await processMaturedAutoRenewPositions(pool, {
+        staffName: staffLabel(req),
+        notifyClient: req.body?.notifyClient !== false,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ message: err?.message || "Failed to process fixed-term auto-renewals." });
+    }
+  });
+
+  if (
+    hasDatabaseConfig &&
+    process.env.NODE_ENV !== "test" &&
+    process.env.DISABLE_FIXED_TERM_SCHEDULER !== "true"
+  ) {
+    const runSafely = () => {
+      void processMaturedAutoRenewPositions(pool).catch((err) => {
+        console.warn("[fixed-terms] Auto-renew check skipped:", err?.message || err);
+      });
+    };
+    const startupTimer = setTimeout(runSafely, 30_000);
+    startupTimer.unref?.();
+    const periodic = setInterval(runSafely, 15 * 60 * 1000);
+    periodic.unref?.();
+  }
 }

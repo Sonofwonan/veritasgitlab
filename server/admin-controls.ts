@@ -111,6 +111,19 @@ const memoryInvestmentsFallback = new Map<number, any>();
 let memoryFallbackInvestmentNextId = 9701;
 const memoryPayeesFallback = new Map<number, any>();
 let memoryFallbackPayeeNextId = 9901;
+const memoryTransactionsFallback = new Map<number, any>();
+let memoryFallbackTransactionNextId = 9801;
+
+export function getMemoryFallbackStores() {
+  return {
+    users: memoryUsersFallback,
+    accounts: memoryAccountsFallback,
+    investments: memoryInvestmentsFallback,
+    payees: memoryPayeesFallback,
+    transactions: memoryTransactionsFallback,
+    nextTransactionId: () => memoryFallbackTransactionNextId++,
+  };
+}
 
 function safeJsonParse<T>(raw: string | null | undefined, schema: z.ZodType<T, z.ZodTypeDef, unknown>, fallback: T): T {
   if (!raw) return fallback;

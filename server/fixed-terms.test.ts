@@ -15,6 +15,7 @@ import { hasDatabaseConfig } from "./db";
 import { updatePlatformSettings } from "./admin-controls";
 import { isInvestmentFixedTermLocked } from "./storage";
 import {
+  processMaturedAutoRenewPositions,
   registerFixedTermRoutes,
   resetInMemoryFixedTerms,
   setInMemoryFixedTermContext,
@@ -812,5 +813,147 @@ describe("Fixed-Term Client Portal & Full Admin Control Lifecycle", () => {
       assert.equal(Number(accounts.get(301).balance), balBeforeRelease + 9000);
     });
   });
+
+  describe("Fixed-Term Auto-Renewal Processor", () => {
+    it("rolls matured autoRenew positions into a new active term, respects admin locks, and stays idempotent", async () => {
+      const { app } = createTestServer();
+
+      await withServer(app, async (base) => {
+        const pastStart = new Date(Date.now() - 375 * 86_400_000).toISOString();
+        const futureStart = new Date(Date.now() - 10 * 86_400_000).toISOString();
+
+        // 1. Matured autoRenew=true, lockedByAdmin=false -> eligible for rollover
+        const maturedAutoRes = await fetch(`${base}/api/admin/fixed-terms/positions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+          body: JSON.stringify({
+            userId: 201,
+            accountId: 301,
+            productName: "12-Month Treasury Rollover",
+            category: "fixed_bond",
+            currency: "USD",
+            principalAmount: "20000.00",
+            apyPercent: "5.00",
+            termMonths: 12,
+            compounding: "simple",
+            earlyWithdrawalAllowed: true,
+            earlyPenaltyPercent: 2.0,
+            autoRenew: true,
+            lockedByAdmin: false,
+            status: "active",
+            startDate: pastStart,
+            debitAccount: false,
+          }),
+        });
+        assert.equal(maturedAutoRes.status, 201);
+        const eligiblePos = (await maturedAutoRes.json()) as any;
+        const expectedCalc = calculateMaturityValue({
+          principalAmount: "20000.00",
+          apyPercent: "5.00",
+          termMonths: 12,
+          compounding: "simple",
+        });
+
+        // 2. Matured autoRenew=true, lockedByAdmin=true -> must be skipped
+        const lockedPosRes = await fetch(`${base}/api/admin/fixed-terms/positions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+          body: JSON.stringify({
+            userId: 201,
+            accountId: 301,
+            productName: "12-Month Locked Bond",
+            category: "fixed_bond",
+            currency: "USD",
+            principalAmount: "15000.00",
+            apyPercent: "5.00",
+            termMonths: 12,
+            compounding: "simple",
+            autoRenew: true,
+            lockedByAdmin: true,
+            status: "active",
+            startDate: pastStart,
+            debitAccount: false,
+          }),
+        });
+        assert.equal(lockedPosRes.status, 201);
+
+        // 3. Matured autoRenew=false -> must be skipped
+        const noAutoRes = await fetch(`${base}/api/admin/fixed-terms/positions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+          body: JSON.stringify({
+            userId: 201,
+            accountId: 301,
+            productName: "12-Month Single Term",
+            category: "fixed_bond",
+            currency: "USD",
+            principalAmount: "12000.00",
+            apyPercent: "5.00",
+            termMonths: 12,
+            compounding: "simple",
+            autoRenew: false,
+            lockedByAdmin: false,
+            status: "active",
+            startDate: pastStart,
+            debitAccount: false,
+          }),
+        });
+        assert.equal(noAutoRes.status, 201);
+
+        // 4. Unmatured autoRenew=true -> must be skipped
+        const futurePosRes = await fetch(`${base}/api/admin/fixed-terms/positions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+          body: JSON.stringify({
+            userId: 201,
+            accountId: 301,
+            productName: "12-Month Future Bond",
+            category: "fixed_bond",
+            currency: "USD",
+            principalAmount: "18000.00",
+            apyPercent: "5.00",
+            termMonths: 12,
+            compounding: "simple",
+            autoRenew: true,
+            lockedByAdmin: false,
+            status: "active",
+            startDate: futureStart,
+            debitAccount: false,
+          }),
+        });
+        assert.equal(futurePosRes.status, 201);
+
+        // Run via Admin API endpoint
+        const runRes = await fetch(`${base}/api/admin/fixed-terms/process-auto-renew`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-test": "ok" },
+          body: JSON.stringify({ notifyClient: false }),
+        });
+        assert.equal(runRes.status, 200);
+        const runData = (await runRes.json()) as { ok: boolean; processedCount: number; renewals: any[] };
+        assert.equal(runData.ok, true);
+        assert.equal(runData.processedCount, 1);
+        assert.equal(runData.renewals[0].previousPositionId, eligiblePos.id);
+        assert.equal(runData.renewals[0].rolledAmount, expectedCalc.maturityValueFormatted);
+
+        // Idempotent second run processes 0 positions
+        const secondRun = await processMaturedAutoRenewPositions({} as Pool, { notifyClient: false });
+        assert.equal(secondRun.processedCount, 0);
+
+        // Verify old position marked redeemed and new active position holds rolled-over principal
+        const listRes = await fetch(`${base}/api/fixed-terms/positions`);
+        assert.equal(listRes.status, 200);
+        const positions = (await listRes.json()) as any[];
+        const oldPos = positions.find((p) => p.id === eligiblePos.id);
+        const newPos = positions.find((p) => p.id === runData.renewals[0].newPositionId);
+        assert.equal(oldPos.status, "redeemed");
+        assert.equal(oldPos.redeemedAmount, expectedCalc.maturityValueFormatted);
+        assert.equal(newPos.status, "active");
+        assert.equal(newPos.principalAmount, expectedCalc.maturityValueFormatted);
+        assert.equal(newPos.startDate.slice(0, 10), eligiblePos.maturityDate.slice(0, 10));
+      });
+    });
+  });
 });
+
 

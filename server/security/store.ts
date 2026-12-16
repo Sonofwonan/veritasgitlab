@@ -91,6 +91,67 @@ const memorySecurityPolicies = new Map<number, {
   totpToleranceSeconds: number | null;
   pendingSetupExpiresAt: string | null;
 }>();
+const memorySecurityStates = new Map<number, SecurityState>();
+const memoryRecoveryCodes = new Map<number, Array<{ id: number; digest: string; consumedAt: string | null }>>();
+let memoryRecoveryNextId = 1;
+const memoryRateLimits = new Map<string, { attempts: number; expiresAt: number }>();
+const memorySecurityEvents: Array<{
+  id: number;
+  userId: number;
+  event: string;
+  category: string;
+  outcome: SecurityOutcome;
+  actorType: SecurityActorType;
+  actorLabel: string | null;
+  ipAddress: string | null;
+  location: string | null;
+  deviceSummary: string | null;
+  browser: string | null;
+  os: string | null;
+  deviceType: string | null;
+  sessionPrefix: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}> = [];
+let memorySecurityEventNextId = 1;
+
+export type MemorySecurityUserAdapter = {
+  getUser: (userId: number) => Promise<Partial<User> | undefined> | Partial<User> | undefined;
+  updateUser: (userId: number, patch: Partial<User>) => Promise<void> | void;
+};
+
+let memorySecurityUserAdapter: MemorySecurityUserAdapter | null = null;
+
+export function registerMemorySecurityUserAdapter(adapter: MemorySecurityUserAdapter | null) {
+  memorySecurityUserAdapter = adapter;
+}
+
+export function getMemoryRecoveryCodeCount(userId: number): number {
+  const rows = memoryRecoveryCodes.get(userId) ?? [];
+  return rows.filter((r) => r.consumedAt === null).length;
+}
+
+export function listMemoryClientSecurityEvents(userId: number, limit = 25) {
+  return memorySecurityEvents
+    .filter((e) => e.userId === userId && e.actorType === "client" && !e.event.startsWith("admin_"))
+    .slice(0, limit);
+}
+
+export function resetMemorySecurityState() {
+  memoryComplianceLogs.length = 0;
+  memoryComplianceNextId = 1;
+  memoryActiveSessions.clear();
+  memoryRevokedSessionDigests.clear();
+  lastTouchBySession.clear();
+  memorySecurityPolicies.clear();
+  memorySecurityStates.clear();
+  memoryRecoveryCodes.clear();
+  memoryRecoveryNextId = 1;
+  memoryRateLimits.clear();
+  memorySecurityEvents.length = 0;
+  memorySecurityEventNextId = 1;
+  memoryLoginVerifications.clear();
+}
 
 let globalMfaDefaultsCache: GlobalMfaDefaults = {
   totpToleranceSeconds: 60,
@@ -279,16 +340,19 @@ export async function initializeSecurity() {
 
 export async function getSecurity(userId: number): Promise<SecurityState> {
   const mem = memorySecurityPolicies.get(userId);
+  const memState = memorySecurityStates.get(userId);
   const globalDefaults = await getGlobalMfaDefaults();
   const defaults: SecurityState = {
     user_id: userId,
-    version: 0,
-    mfa_enabled: false,
-    secret: null,
-    last_totp_step: "-1",
-    pending_secret: null,
-    pending_expires: mem?.pendingSetupExpiresAt ? new Date(mem.pendingSetupExpiresAt) : null,
-    pending_session: null,
+    version: memState?.version ?? 0,
+    mfa_enabled: memState?.mfa_enabled ?? false,
+    secret: memState?.secret ?? null,
+    last_totp_step: memState?.last_totp_step ?? "-1",
+    pending_secret: memState?.pending_secret ?? null,
+    pending_expires:
+      memState?.pending_expires ??
+      (mem?.pendingSetupExpiresAt ? new Date(mem.pendingSetupExpiresAt) : null),
+    pending_session: memState?.pending_session ?? null,
     mfa_challenge_ttl_minutes: mem?.challengeTtlMinutes ?? globalDefaults.challengeTtlMinutes,
     mfa_setup_ttl_minutes: mem?.setupTtlMinutes ?? globalDefaults.setupTtlMinutes,
     mfa_session_ttl_hours: mem?.sessionTtlHours ?? globalDefaults.sessionTtlHours,
@@ -606,6 +670,103 @@ export async function safeUser(user: User) {
 }
 
 export async function withSecurity<T>(userId: number, action: (db: PoolClient, state: SecurityState, user: User) => Promise<T>) {
+  if (!hasDatabaseConfig) {
+    const rawUser = memorySecurityUserAdapter ? await memorySecurityUserAdapter.getUser(userId) : undefined;
+    if (!rawUser || (rawUser as any).accountFrozen || (rawUser as any).loginRestricted) {
+      throw new SecurityError(403, "Account access is restricted. Please contact your advisor.");
+    }
+    const baseState = await getSecurity(userId);
+    const workingState: SecurityState = {
+      ...baseState,
+      pending_expires: baseState.pending_expires ? new Date(baseState.pending_expires) : null,
+    };
+    const workingCodes = (memoryRecoveryCodes.get(userId) ?? []).map((r) => ({ ...r }));
+    const userPatch: Partial<User> = {};
+    const workingUser = { ...rawUser, id: userId, password: String(rawUser.password || "") } as User;
+
+    const memoryDb = {
+      query: async (sqlText: string, params: any[] = []) => {
+        const sql = sqlText.replace(/\s+/g, " ").trim();
+        if (/^UPDATE users SET password=\$2 WHERE id=\$1/i.test(sql)) {
+          userPatch.password = String(params[1]);
+          workingUser.password = String(params[1]);
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE users SET two_factor_enabled=(TRUE|FALSE) WHERE id=\$1/i.test(sql)) {
+          const enabled = /two_factor_enabled=TRUE/i.test(sql);
+          userPatch.twoFactorEnabled = enabled;
+          (workingUser as any).twoFactorEnabled = enabled;
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security SET last_totp_step=\$2 WHERE user_id=\$1/i.test(sql)) {
+          workingState.last_totp_step = String(params[1]);
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security SET pending_secret=\$2,pending_expires=\$3,pending_session=\$4 WHERE user_id=\$1/i.test(sql)) {
+          workingState.pending_secret = params[1] ?? null;
+          workingState.pending_expires = params[2] ? new Date(params[2]) : null;
+          workingState.pending_session = params[3] ?? null;
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security SET mfa_enabled=TRUE,secret=pending_secret,last_totp_step=\$2,version=version\+1,pending_secret=NULL,pending_expires=NULL,pending_session=NULL WHERE user_id=\$1/i.test(sql)) {
+          workingState.mfa_enabled = true;
+          workingState.secret = workingState.pending_secret;
+          workingState.last_totp_step = String(params[1]);
+          workingState.version += 1;
+          workingState.pending_secret = null;
+          workingState.pending_expires = null;
+          workingState.pending_session = null;
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security SET mfa_enabled=FALSE,secret=NULL,last_totp_step=-1,version=version\+1,pending_secret=NULL,pending_expires=NULL,pending_session=NULL WHERE user_id=\$1/i.test(sql)) {
+          workingState.mfa_enabled = false;
+          workingState.secret = null;
+          workingState.last_totp_step = "-1";
+          workingState.version += 1;
+          workingState.pending_secret = null;
+          workingState.pending_expires = null;
+          workingState.pending_session = null;
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security SET version=version\+1,pending_secret=NULL,pending_expires=NULL,pending_session=NULL WHERE user_id=\$1/i.test(sql)) {
+          workingState.version += 1;
+          workingState.pending_secret = null;
+          workingState.pending_expires = null;
+          workingState.pending_session = null;
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security SET version=version\+1 WHERE user_id=\$1/i.test(sql)) {
+          workingState.version += 1;
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^DELETE FROM client_security_recovery WHERE user_id=\$1/i.test(sql)) {
+          workingCodes.length = 0;
+          return { rows: [], rowCount: 0 };
+        }
+        if (/^INSERT INTO client_security_recovery\(user_id,digest\) VALUES\(\$1,\$2\)/i.test(sql)) {
+          workingCodes.push({ id: memoryRecoveryNextId++, digest: String(params[1]), consumedAt: null });
+          return { rows: [], rowCount: 1 };
+        }
+        if (/^UPDATE client_security_recovery SET consumed_at=NOW\(\) WHERE user_id=\$1 AND digest=\$2 AND consumed_at IS NULL RETURNING id/i.test(sql)) {
+          const match = workingCodes.find((r) => r.digest === String(params[1]) && r.consumedAt === null);
+          if (!match) return { rows: [], rowCount: 0 };
+          match.consumedAt = new Date().toISOString();
+          return { rows: [{ id: match.id }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => {},
+    } as unknown as PoolClient;
+
+    const result = await action(memoryDb, workingState, workingUser);
+    memorySecurityStates.set(userId, workingState);
+    memoryRecoveryCodes.set(userId, workingCodes);
+    if (Object.keys(userPatch).length > 0 && memorySecurityUserAdapter) {
+      await memorySecurityUserAdapter.updateUser(userId, userPatch);
+    }
+    return result;
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -626,7 +787,23 @@ export async function withSecurity<T>(userId: number, action: (db: PoolClient, s
 
 // Persistent, atomic limits also apply across workers and server restarts.
 export async function rateLimit(bucket: string, max = 12) {
-  if (!hasDatabaseConfig) return;
+  if (!hasDatabaseConfig) {
+    const key = digest(bucket);
+    const now = Date.now();
+    const existing = memoryRateLimits.get(key);
+    const nextAttempts = !existing || existing.expiresAt <= now ? 1 : existing.attempts + 1;
+    const nextExpiresAt = !existing || existing.expiresAt <= now ? now + 15 * 60 * 1000 : existing.expiresAt;
+    memoryRateLimits.set(key, { attempts: nextAttempts, expiresAt: nextExpiresAt });
+    if (nextAttempts > max) {
+      throw new SecurityError(429, "Too many attempts. Please try again in 15 minutes.");
+    }
+    if (memoryRateLimits.size > 2000) {
+      for (const [k, v] of memoryRateLimits.entries()) {
+        if (v.expiresAt <= now) memoryRateLimits.delete(k);
+      }
+    }
+    return;
+  }
   const { rows: [row] } = await pool.query(`
     INSERT INTO client_auth_limits(bucket,attempts,expires_at) VALUES($1,1,NOW()+INTERVAL '15 minutes')
     ON CONFLICT(bucket) DO UPDATE SET
@@ -1100,7 +1277,29 @@ export async function audit(db: PoolClient | typeof pool, userId: number, event:
   const actorLabel = opts?.actorLabel ?? (opts?.req?.adminStaff ? `${opts.req.adminStaff.displayName} (@${opts.req.adminStaff.username})` : null);
   const metadata = sanitizeAuditMetadata(opts?.metadata);
 
-  if (hasDatabaseConfig) {
+  if (!hasDatabaseConfig) {
+    memorySecurityEvents.unshift({
+      id: memorySecurityEventNextId++,
+      userId,
+      event,
+      category,
+      outcome,
+      actorType,
+      actorLabel,
+      ipAddress: ctx.ipAddress,
+      location: ctx.location,
+      deviceSummary: ctx.deviceSummary,
+      browser: ctx.browser,
+      os: ctx.os,
+      deviceType: ctx.deviceType,
+      sessionPrefix: ctx.sessionPrefix,
+      metadata,
+      createdAt: new Date().toISOString(),
+    });
+    if (memorySecurityEvents.length > 1000) {
+      memorySecurityEvents.length = 1000;
+    }
+  } else {
     await db.query(
       `INSERT INTO client_security_events (
          user_id, event, category, outcome, actor_type, actor_label,
@@ -1606,8 +1805,42 @@ export async function verifyAndClearExtraVerification(
       }
       rec.clearanceCodeHash = null;
       rec.clearanceCodeExpiresAt = null;
+    } else if (method === "authenticator") {
+      if (!rec.allowAuthenticator) {
+        throw new SecurityError(403, "Authenticator verification is disabled for this step-up check.");
+      }
+      const secState = await getSecurity(userId);
+      if (!secState.mfa_enabled || !secState.secret) {
+        throw new SecurityError(409, "Two-factor authenticator app is not enrolled on this profile.");
+      }
+      const normalizedAuthenticatorCode = normalizeTotpCodeCandidate(trimmed);
+      if (/^\d{6}$/.test(normalizedAuthenticatorCode)) {
+        const step = await verifyTotp(
+          decryptSecret(secState.secret, userId),
+          normalizedAuthenticatorCode,
+          Number(secState.last_totp_step),
+          Math.floor(Date.now() / 1000),
+          toleranceSeconds,
+        );
+        if (step === null) {
+          throw new SecurityError(400, "Enter a fresh 6-digit code from your authenticator app.");
+        }
+        memorySecurityStates.set(userId, { ...secState, last_totp_step: String(step) });
+      } else {
+        if (!/^[a-f0-9]{20}$/i.test(normalizedAuthenticatorCode.replace(/-/g, ""))) {
+          throw new SecurityError(400, "Enter a valid security or recovery code.");
+        }
+        const codes = memoryRecoveryCodes.get(userId) ?? [];
+        const match = codes.find(
+          (c) => c.consumedAt === null && c.digest === recoveryDigest(userId, normalizedAuthenticatorCode),
+        );
+        if (!match) {
+          throw new SecurityError(400, "This recovery code is invalid or has already been used.");
+        }
+        match.consumedAt = new Date().toISOString();
+      }
     } else {
-      throw new SecurityError(400, "Authenticator verification is unavailable in memory mode.");
+      throw new SecurityError(400, "Unsupported verification method.");
     }
     rec.required = false;
     rec.lastClearedAt = new Date().toISOString();
